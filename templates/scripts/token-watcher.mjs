@@ -1,7 +1,10 @@
 // Token watcher: prints (and saves) a small Markdown table of how many model turns and tokens each step of a run used,
 // so the pull request can show it. It reads usage numbers only and never prints the content of a transcript.
 //
-//   node scripts/token-watcher.mjs [--session <id or .jsonl path>] [--after "<text>"] [--project <dir>] [--no-write]
+//   node scripts/token-watcher.mjs [--session <id or .jsonl path>] [--current] [--after "<text>"] [--project <dir>] [--no-write]
+//
+// `--current` counts only the session the command runs in (CLAUDE_CODE_SESSION_ID) and exits with an error and no table
+// when there is none, for example in another tool: the pull request text uses it, so it never carries another session's numbers.
 //
 // Measured: the Claude Code session of this project and its subagents (paid models). Work done by other tools is NOT
 // measured here: the table says so. Each tool is read by an adapter that returns rows
@@ -86,7 +89,7 @@ export function projectsDir(env = process.env, home = homedir()) {
  * is null when nothing was found and `reason` says why; `warning` is set when another session was active at about the
  * same time as the newest one.
  */
-export function findSession({ project, projects, session = null, env = process.env }) {
+export function findSession({ project, projects, session = null, current = false, env = process.env }) {
   const wanted = projectFolderName(project);
   let folder = join(projects, wanted);
   if (!existsSync(folder) && existsSync(projects)) {
@@ -101,6 +104,8 @@ export function findSession({ project, projects, session = null, env = process.e
   // Claude Code gives the commands a session runs its own session id: that is the current session, no guessing.
   const own = env.CLAUDE_CODE_SESSION_ID ? join(folder, `${env.CLAUDE_CODE_SESSION_ID}.jsonl`) : null;
   if (own && existsSync(own)) return { transcript: own, warning: null, reason: null };
+  // `current` never falls back to another session: a pull request must not carry someone else's numbers.
+  if (current) return { transcript: null, warning: null, reason: 'This is not a Claude Code session of this project, so there is no current session to count.' };
   if (!existsSync(folder)) {
     return { transcript: null, warning: null, reason: `No Claude Code sessions found for ${project} under ${projects}. Pass --session <id or .jsonl path>.` };
   }
@@ -174,11 +179,12 @@ function byRole(rows) {
 }
 
 /** The Markdown block for a pull request: one small table per side (paid, local), a line per step. */
-export function renderTable(rows, { now = new Date() } = {}) {
+export function renderTable(rows, { now = new Date(), after = null } = {}) {
   const tools = [...new Set(rows.map((row) => TOOL_LABELS[row.tool] ?? row.tool))];
   const lines = ['## Token usage', ''];
+  const scope = after === null ? 'the whole session, including any planning before the run' : `what came after the message containing "${after}"`;
   lines.push(
-    `_Measured: ${tools.length ? tools.join(', ') : 'nothing'}. Counted up to ${now.toISOString()}; later turns are not included. ` +
+    `_Measured: ${tools.length ? tools.join(', ') : 'nothing'}. The main session line covers ${scope}. Counted up to ${now.toISOString()}; later turns are not included. ` +
       'Work done by other tools is not measured._',
   );
   for (const side of ['paid', 'local']) {
@@ -219,11 +225,12 @@ function main(argv) {
   const project = resolve(take('--project') ?? process.cwd());
   const projects = take('--projects') ?? projectsDir();
   const noWrite = flag('--no-write');
+  const current = flag('--current');
   if (args.length) {
-    console.error('usage: node scripts/token-watcher.mjs [--session <id or .jsonl path>] [--after "<text>"] [--project <dir>] [--no-write]');
+    console.error('usage: node scripts/token-watcher.mjs [--session <id or .jsonl path>] [--current] [--after "<text>"] [--project <dir>] [--no-write]');
     return 2;
   }
-  const found = findSession({ project, projects, session });
+  const found = findSession({ project, projects, session, current });
   if (!found.transcript) {
     console.error(found.reason);
     return 1;
@@ -234,7 +241,7 @@ function main(argv) {
     console.error(`Nothing to count in ${found.transcript}. Pass --session <id or .jsonl path> for another session.`);
     return 1;
   }
-  const table = renderTable(rows);
+  const table = renderTable(rows, { after });
   console.log(table);
   if (!noWrite) {
     const out = isAbsolute(project) ? join(project, '.claude', 'factory', 'token-usage.md') : resolve(project, '.claude', 'factory', 'token-usage.md');

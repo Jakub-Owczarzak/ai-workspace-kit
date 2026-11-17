@@ -75,6 +75,8 @@ Rules for the content:
 - Do not invent ticket numbers, links or test results.
 - A changelog entry is not part of the description; the commit hook or the release process handles it.
 
+If `scripts/token-watcher.mjs` exists, run `node scripts/token-watcher.mjs --current --no-write` from the repository root. If it succeeds, add its output unchanged as the last section of the description, before any attribution line. If it fails or prints nothing, leave the section out; never write token numbers yourself.
+
 ## 3. Deliver it
 
 1. Start the reply with one line naming the audience, for example "Written for: reviewers of ABC-123."

@@ -96,8 +96,8 @@
       "id": "token-consumption-watcher",
       "group": "factory",
       "title": "Token consumption watcher",
-      "what": "Counts the model turns and tokens of each step of a run (main session, builder, reviewer) and writes a small table for the pull request.",
-      "impact": "Installs one script that reads the Claude Code session logs on your machine and writes a git-ignored table. It never changes how the factory works. Only Claude Code is measured and tested; work done by other tools is not counted.",
+      "what": "Counts the model turns and tokens of each step of a run (main session, builder, reviewer) and adds a small table to the pull request text.",
+      "impact": "Installs one script that reads the Claude Code session logs on your machine. The PR description skill adds its table to the PR text (token counts and the tool name, visible to anyone who can see the PR). It never changes how the factory works. Only Claude Code is measured and tested; work done by other tools is not counted.",
       "options": ["check.token-watcher"],
       "controls": {}
     },

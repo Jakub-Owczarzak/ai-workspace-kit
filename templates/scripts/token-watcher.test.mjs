@@ -127,6 +127,18 @@ describe('finding the session', () => {
     assert.equal(found.transcript, join(folder, 'asked.jsonl'));
   });
 
+  it('with `current`, takes only the session the environment names and never falls back to another one', () => {
+    const project = join(root, 'proj');
+    const { projects, folder } = fakeSession({ project, id: 'mine' });
+    assert.equal(findSession({ project, projects, current: true, env: { CLAUDE_CODE_SESSION_ID: 'mine' } }).transcript, join(folder, 'mine.jsonl'));
+    const stranger = findSession({ project, projects, current: true, env: { CLAUDE_CODE_SESSION_ID: 'someone-else' } });
+    assert.equal(stranger.transcript, null);
+    assert.match(stranger.reason, /current session/i);
+    const none = findSession({ project, projects, current: true, env: {} });
+    assert.equal(none.transcript, null);
+    assert.match(none.reason, /current session/i);
+  });
+
   it('takes the session asked for, by id or by path', () => {
     const project = join(root, 'proj');
     const { projects, transcript } = fakeSession({ project, id: 'wanted' });
@@ -180,6 +192,15 @@ describe('rows and the table', () => {
     assert.match(table, /not measured/i);
     assert.doesNotMatch(table, /\$/);
     assert.doesNotMatch(table, new RegExp(SECRET));
+  });
+
+  it('says what the main session line covers: the whole session, or only what came after a marker', () => {
+    const rows = [{ role: 'orchestrator', tool: 'claude-code', side: 'paid', turns: 2, fresh: 1, cacheWrite: 0, cacheRead: 10, output: 1, processed: 12, cost: 7 }];
+    const whole = renderTable(rows, { now: new Date('2026-11-17T10:00:00Z') });
+    assert.match(whole, /whole session, including any planning/i);
+    const partial = renderTable(rows, { now: new Date('2026-11-17T10:00:00Z'), after: 'wk-run-factory' });
+    assert.match(partial, /after the message containing "wk-run-factory"/);
+    assert.doesNotMatch(partial, /whole session/i);
   });
 
   it('adds several runs of the same role into one line', () => {
@@ -243,6 +264,30 @@ describe('the command line', () => {
     assert.equal(result.status, 1);
     assert.match(result.stderr, /--session/);
     assert.equal(existsSync(join(project, '.claude', 'factory', 'token-usage.md')), false);
+  });
+
+  it('with --current prints the table of the current session and writes nothing when asked not to', () => {
+    const project = join(root, 'proj');
+    mkdirSync(project, { recursive: true });
+    const { projects } = fakeSession({ project, id: 'mine' });
+    const result = run(['--project', project, '--projects', projects, '--current', '--no-write'], { env: { ...process.env, CLAUDE_CODE_SESSION_ID: 'mine' } });
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stdout, /^## Token usage/);
+    assert.equal(existsSync(join(project, '.claude', 'factory', 'token-usage.md')), false);
+  });
+
+  it('with --current and no current session exits with an error and prints nothing on standard output', () => {
+    const project = join(root, 'proj');
+    mkdirSync(project, { recursive: true });
+    const { projects } = fakeSession({ project, id: 'other-session', mtimeSeconds: 5_000_000 });
+    const env = { ...process.env };
+    delete env.CLAUDE_CODE_SESSION_ID;
+    const without = run(['--project', project, '--projects', projects, '--current', '--no-write'], { env });
+    assert.equal(without.status, 1);
+    assert.equal(without.stdout, '', 'a newer transcript exists, but it is not this session\'s: no table');
+    const stranger = run(['--project', project, '--projects', projects, '--current', '--no-write'], { env: { ...env, CLAUDE_CODE_SESSION_ID: 'not-in-this-project' } });
+    assert.equal(stranger.status, 1);
+    assert.equal(stranger.stdout, '');
   });
 
   it('is started correctly through a directory link', () => {
