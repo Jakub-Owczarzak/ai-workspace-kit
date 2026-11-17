@@ -514,7 +514,7 @@
       "since": "0.6.0",
       "title": "Script-driven factory (experimental)",
       "what": "A script that carries an approved plan through build, checks and commit in local mode. The script is the orchestrator: it keeps no long conversation. It starts a worker (any command-line model, for example a local model) for each build or fix, in a fresh process with a small prompt file, and judges the result by the handoff file and the project's own checks, never by what the worker says. It stops with a report when it cannot decide.",
-      "impact": "Nothing runs until you start node scripts/factory-run.mjs. Needs .claude/orchestrator.json, which names the command of each worker. Local mode only for now: it never pushes, opens a pull request, merges or skips a commit hook. Experimental: tested with fake workers; the review step and the pull request text are not there yet. Only Claude Code and a local Qwen through OpenCode are planned to be tested; any other worker command is yours to check.",
+      "impact": "Nothing runs until you start node scripts/factory-run.mjs. Needs .claude/orchestrator.json, which names the command of each worker. Local mode only for now: it never pushes, opens a pull request, merges or skips a commit hook. Experimental: tested with fake workers, with a local Qwen through OpenCode and once with Claude Code workers (claude -p) on a tiny project; the pull request text is not there yet. Only Claude Code and a local Qwen through OpenCode are planned to be tested; any other worker command is yours to check.",
       "default": false,
       "requires": ["factory-core"],
       "installs": ["templates/scripts/factory-run.mjs"],
