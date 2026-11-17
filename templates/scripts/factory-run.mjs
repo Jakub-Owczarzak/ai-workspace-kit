@@ -16,6 +16,12 @@
 // (needed when `review.mode` is not off). Everything else comes from the same controls as the interactive factory
 // (`factory.mode`, `factory.prLayout`, `factory.untrustedText`, `review.mode`).
 //
+// Limits and escalation (optional): `limits.maxPromptTokens` (a prompt estimated above it is a failed attempt and no worker is
+// started; default 25,000 for a local worker, none for a paid one) and `limits.maxAttempts` (tries of the builder; default 2).
+// A worker called `escalation` (for example a strong paid model) builds the bucket once after the builder's attempts are used
+// up or its prompt was too large; without one the run stops with a report. A builder or fixer call that changes no files is
+// a failed attempt too.
+//
 // Review: the script stages the bucket, starts the reviewer worker on the staged change, checks that the reviewer changed
 // nothing, reads its `Blocking: <n>` line, sends blocking and [bug] findings to a fixer (at most three rounds), and records
 // the clean review with `scripts/check-review-gate.mjs record`. A reviewer started with the same command as the builder is
@@ -29,7 +35,7 @@
 // written); only Claude Code's result JSON is parsed for usage (other tools show `n/a`); the "Verify by" line of a bucket is
 // prose and is not run. The script never merges, deploys, pushes or skips a hook.
 import { spawn, spawnSync } from 'node:child_process';
-import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { cleanCiLog, handoffPath, handoffProblems, isProtectedBranch, planExcerpt, preflight, projectCommands, recordBaseline, writeFactoryText, writeReport } from './factory-guard.mjs';
@@ -38,6 +44,10 @@ import { loadWorkflowConfig } from './workflow-config.mjs';
 const FACTORY_DIR = join('.claude', 'factory');
 const MAX_FIX_ROUNDS = 3;
 const DEFAULT_TIMEOUT_SECONDS = 900;
+// A local worker is meant for a small context window (the design target is 32K, a prompt of about 25K tokens or less).
+const DEFAULT_LOCAL_PROMPT_TOKENS = 25000;
+// `maxPromptTokens: null` means the default above for a local worker and no limit for a paid one.
+const DEFAULT_LIMITS = { maxPromptTokens: null, maxAttempts: 2 };
 const CHECKS = ['lint', 'typecheck', 'test'];
 
 // ---- Settings --------------------------------------------------------------------------------------------------
@@ -45,12 +55,12 @@ const CHECKS = ['lint', 'typecheck', 'test'];
 /** `.claude/orchestrator.json`: `{ workers, problems }`. A worker is `{ command, tool, side, timeoutSeconds }`. */
 export function loadOrchestratorConfig(root) {
   const path = join(root, '.claude', 'orchestrator.json');
-  if (!existsSync(path)) return { workers: {}, problems: ['.claude/orchestrator.json not found. It names the command that runs each worker.'] };
+  if (!existsSync(path)) return { workers: {}, limits: { ...DEFAULT_LIMITS }, problems: ['.claude/orchestrator.json not found. It names the command that runs each worker.'] };
   let data;
   try {
     data = JSON.parse(readFileSync(path, 'utf8'));
   } catch {
-    return { workers: {}, problems: ['.claude/orchestrator.json is not valid JSON.'] };
+    return { workers: {}, limits: { ...DEFAULT_LIMITS }, problems: ['.claude/orchestrator.json is not valid JSON.'] };
   }
   const workers = {};
   const problems = [];
@@ -67,7 +77,14 @@ export function loadOrchestratorConfig(root) {
     }
   }
   if (!data?.workers?.builder) problems.push('.claude/orchestrator.json has no "builder" worker.');
-  return { workers, problems };
+  const limits = { ...DEFAULT_LIMITS };
+  for (const key of Object.keys(DEFAULT_LIMITS)) {
+    const value = data?.limits?.[key];
+    if (value === undefined || value === null) continue;
+    if (!Number.isInteger(value) || value < 1) problems.push(`.claude/orchestrator.json, limits.${key} must be a whole number of 1 or more.`);
+    else limits[key] = value;
+  }
+  return { workers, limits, problems };
 }
 
 const workerFor = (workers, role) => workers[role] ?? (role === 'fixer' ? workers.builder : undefined);
@@ -401,7 +418,7 @@ async function run({ root, env, out }) {
       const worker = workerFor(orchestrator.workers, role);
       entry.calls[role] = (entry.calls[role] ?? 0) + 1;
       const number = entry.calls[role];
-      const partly = role === 'builder' && number > 1 ? 'The files of this bucket may already be partly changed by an earlier attempt: run `git status` and `git diff` first and continue from there; do not start over.\n\n' : '';
+      const partly = (role === 'escalation' || (role === 'builder' && number > 1)) ?'The files of this bucket may already be partly changed by an earlier attempt: run `git status` and `git diff` first and continue from there; do not start over.\n\n' : '';
       const commands = Object.entries(projectCommands(agentsText)).map(([key, command]) => `- ${key}: ${command}`).join('\n') || '- (none found in AGENTS.md)';
       const task = role === 'fixer' ? `Fix bucket ${id} (${name}). The script found this wrong:\n\n${problemText}\n\nFix the cause, run the checks again and write the handoff file again (the whole report).`
         : role === 'reviewer' ? `Review bucket ${id} (${name}): the staged change (\`git diff --cached\`). Read the handoff file, then judge the change from the diff and the files.`
@@ -423,7 +440,7 @@ async function run({ root, env, out }) {
         '',
         '## Your task',
         '',
-        partly + (role === 'builder' ? 'Build the bucket whose plan follows.' : task),
+        partly + (role === 'builder' || role === 'escalation' ? 'Build the bucket whose plan follows.' : task),
         '',
         '## The plan for this bucket',
         '',
@@ -433,22 +450,55 @@ async function run({ root, env, out }) {
       const promptFile = writeFactoryText(join(root, FACTORY_DIR, 'prompts', `${String(id).replace(/[^\w.-]+/g, '-')}-${role}-${number}.md`), prompt);
       const values = { '{prompt_file}': promptFile, '{handoff}': handoff, '{bucket}': String(id), '{role}': role, '{cwd}': root };
       const args = worker.command.map((part) => Object.entries(values).reduce((text, [key, value]) => text.replaceAll(key, value), part));
+      // A prompt over the worker's context budget is a failed attempt before any worker is started: the same prompt would
+      // overflow again, so the caller does not retry it with the same worker.
+      const promptTokens = Math.ceil(prompt.length / 4);
+      const cap = orchestrator.limits.maxPromptTokens ?? (worker.side === 'local' ? DEFAULT_LOCAL_PROMPT_TOKENS : Infinity);
+      if (promptTokens > cap) {
+        return { tooLarge: true, reason: `the ${role} prompt is about ${promptTokens} tokens, over the limit of ${cap} for this worker, so no worker was started.`, details: `Prompt file: ${promptFile}` };
+      }
       writeState(root, state);
+      // Watchdog: a worker that is meant to change files (everything but the reviewer) and leaves both the tree and the handoff
+      // file as they were has done nothing. (The handoff file is git-ignored, so a retry that only finishes the report counts.)
+      const handoffTime = () => (existsSync(handoff) ? statSync(handoff).mtimeMs : null);
+      const treeBefore = role === 'reviewer' ? null : treeFingerprint(root);
+      const handoffBefore = handoffTime();
       const result = await runWorker({ root, args, timeoutSeconds: worker.timeoutSeconds });
       const logFile = join(root, FACTORY_DIR, 'logs', `${String(id).replace(/[^\w.-]+/g, '-')}-${role}-${number}.log`);
       mkdirSync(dirname(logFile), { recursive: true });
       writeFileSync(logFile, result.output);
       const parsed = parseWorkerOutput(result.output);
       lastText = parsed.text;
-      appendFileSync(join(root, FACTORY_DIR, 'usage.jsonl'), `${JSON.stringify({ at: new Date().toISOString(), bucket: String(id), role, round: number, tool: worker.tool, side: worker.side, exit: result.exit, timedOut: result.timedOut, seconds: result.seconds, promptChars: prompt.length, usage: parsed.usage })}\n`);
+      appendFileSync(join(root, FACTORY_DIR, 'usage.jsonl'), `${JSON.stringify({ at: new Date().toISOString(), bucket: String(id), role, round: number, tool: worker.tool, side: worker.side, exit: result.exit, timedOut: result.timedOut, seconds: result.seconds, promptChars: prompt.length, promptTokens, usage: parsed.usage })}\n`);
       if (result.timedOut) return { reason: `the ${role} worker ran past its time limit of ${worker.timeoutSeconds} s and was stopped.`, details: result.output };
       if (result.exit !== 0) return { reason: `the ${role} worker failed (exit code ${result.exit}).`, details: result.output };
+      if (treeBefore !== null && treeFingerprint(root) === treeBefore && handoffTime() === handoffBefore) return { reason: `the ${role} worker finished but changed no files and wrote no handoff.`, details: parsed.text || result.output };
       return null;
     };
 
     // 2. Build, then verify and fix.
     if (entry.step === 'build') {
-      const failure = await callWorker('builder', null);
+      // The builder gets `limits.maxAttempts` tries (a timeout, a crash or a call that changed no files is a failed try; a
+      // prompt that is too large is not tried again, and a blocked handoff is the worker's own decision, judged below).
+      // After that the `escalation` worker, when one is configured, builds the bucket once; otherwise the run stops.
+      let failure = null;
+      let tries = 0;
+      for (; tries < orchestrator.limits.maxAttempts; tries += 1) {
+        failure = await callWorker('builder', null);
+        if (!failure) break;
+        out(`Bucket ${id}: builder attempt ${tries + 1} of ${orchestrator.limits.maxAttempts} failed: ${failure.reason}`);
+        if (failure.tooLarge) {
+          tries += 1;
+          break;
+        }
+      }
+      if (failure && orchestrator.workers.escalation) {
+        out(`Bucket ${id}: escalating to the ${orchestrator.workers.escalation.tool} worker.`);
+        failure = await callWorker('escalation', null);
+        if (failure) failure = { ...failure, reason: `${failure.reason} (the escalation worker was tried after ${tries} builder attempt${tries === 1 ? '' : 's'})` };
+      } else if (failure && tries > 1) {
+        failure = { ...failure, reason: `${failure.reason} (after ${tries} attempts)` };
+      }
       if (failure) return stop(`Bucket ${id}: ${failure.reason}`, failure.details);
       entry.step = 'verify';
       writeState(root, state);

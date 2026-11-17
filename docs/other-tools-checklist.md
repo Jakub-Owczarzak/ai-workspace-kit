@@ -245,6 +245,23 @@ to your `claude` program; `{prompt_file}` is filled in by the script; no shell i
 The fixer falls back to the builder; give it its own entry to set its own budget. The reviewer gets no edit tools, because the
 script checks that the reviewer changed nothing. No permission bypass is used.
 
+Optional limits and an escalation worker in the same file (the driver reads them; all of this was tested with fake workers):
+
+```json
+{ "limits": { "maxAttempts": 2, "maxPromptTokens": 25000 },
+  "workers": { "escalation": { "tool": "claude", "side": "paid", "command": ["<path to claude>", "-p", "..."] } } }
+```
+
+- `maxAttempts` (default 2): tries of the builder. A timeout, a crash, or a call that changed no files and wrote no handoff is a
+  failed try. A blocked handoff is not retried: that is the worker's own decision.
+- `maxPromptTokens` (default 25,000 for a `local` worker, no limit for a `paid` one): the prompt size is estimated as characters
+  divided by 4. A prompt over the limit starts no worker, is not tried again with the same worker, and goes to the escalation
+  worker or stops the run. The prompt file stays in `.claude/factory/prompts/` for a look.
+- `escalation`: a worker (for example a strong paid model) that builds the bucket once after the builder's tries are used up or
+  its prompt was too large. Without one, the run stops with a report. Fix rounds (3) are unchanged and not escalated.
+- Every worker call is recorded with its estimated prompt size (`promptTokens` in `usage.jsonl`); escalated calls show as their
+  own row in the usage table.
+
 What one live run showed (a tiny plain-Node project, one bucket, `review.mode advisory`): 1 build, 3 reviews, 2 fixes, one
 commit, clean tree, project tests green, about $0.99 in total. The usage table now adds up the whole run from the `modelUsage`
 field of Claude Code's JSON result; the plain `usage` field alone covered 20 to 70 percent less. Things to know:

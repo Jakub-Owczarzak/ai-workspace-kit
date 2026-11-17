@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { afterEach, describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { markBucketDone, parseReview, parseWorkerOutput, renderUsage, runFactory } from './factory-run.mjs';
+import { loadOrchestratorConfig, markBucketDone, parseReview, parseWorkerOutput, renderUsage, runFactory } from './factory-run.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const DRIVER = join(HERE, 'factory-run.mjs');
@@ -63,7 +63,7 @@ afterEach(() => {
 const git = (root, ...args) => execFileSync('git', args, { cwd: root, encoding: 'utf8' }).trim();
 
 /** A git project with a two-bucket plan, a project check, the builder template and a worker config. */
-function makeProject({ names = ['Alpha', 'Beta'], scenario = {}, worker = {}, withWorker = true, agents = true, review = null, gateScript = true } = {}) {
+function makeProject({ names = ['Alpha', 'Beta'], scenario = {}, worker = {}, withWorker = true, agents = true, review = null, gateScript = true, limits = { maxAttempts: 1 }, extraWorkers = {} } = {}) {
   const base = mkdtempSync(join(tmpdir(), 'factory-run-'));
   roots.push(base);
   const root = join(base, 'project');
@@ -94,7 +94,9 @@ function makeProject({ names = ['Alpha', 'Beta'], scenario = {}, worker = {}, wi
     const workers = { builder: { command, tool: 'fake', side: 'local', timeoutSeconds: 20, ...worker } };
     // `review.same` runs the reviewer with exactly the builder's command; otherwise it differs by one extra argument.
     if (review) workers.reviewer = { ...workers.builder, command: review.same ? command : [...command, '--reviewer'], ...review.worker };
-    writeFileSync(join(root, '.claude', 'orchestrator.json'), JSON.stringify({ workers }, null, 2));
+    // `limits` defaults to one builder attempt here, so a test sees one failure as one stop; the retry tests ask for more.
+    for (const [role, extra] of Object.entries(extraWorkers)) workers[role] = { ...workers.builder, ...extra };
+    writeFileSync(join(root, '.claude', 'orchestrator.json'), JSON.stringify({ workers, limits }, null, 2));
   }
   git(root, 'init', '-q', '-b', 'main');
   git(root, 'config', 'user.email', 'test@example.invalid');
@@ -229,6 +231,104 @@ describe('what stops the run, with a report and nothing committed', () => {
     const project = makeProject({ names: ['Alpha'] });
     writeFileSync(join(project.root, '.git', 'hooks', 'pre-commit'), '#!/bin/sh\n[ -n "$CHANGELOG_BUMP" ] && [ -n "$CHANGELOG_ENTRY" ] || { echo "no changelog variables" >&2; exit 1; }\n', { mode: 0o755 });
     assert.equal((await project.run()).status, 'done');
+  });
+});
+
+describe('limits, retries and escalation', () => {
+  const reportOf = (project) => readFileSync(join(project.root, '.claude', 'factory', 'report.md'), 'utf8');
+  const roles = (project) => project.calls().map((call) => call.role);
+
+  it('tries the builder again after a crash; the second attempt may only finish the report and is told the files may be partly changed', async () => {
+    // The first attempt builds everything and dies before the handoff; the second writes the same file, so only the handoff is new.
+    const project = makeProject({ names: ['Alpha'], limits: { maxAttempts: 2 }, scenario: { '1:builder:1': { writes: { '1.txt': 'built 1' }, crashAfterWrite: true } } });
+    const result = await project.run();
+    assert.equal(result.status, 'done', JSON.stringify(result));
+    assert.deepEqual(roles(project), ['builder', 'builder']);
+    assert.match(project.calls()[1].prompt, /partly changed/);
+    assert.ok(project.output.some((line) => /builder attempt 1 of 2 failed/.test(line)));
+  });
+
+  it('stops with a report after the attempts are used up and says how many there were', async () => {
+    const project = makeProject({ names: ['Alpha'], limits: { maxAttempts: 2 }, scenario: { '1:builder': { exit: 3 } } });
+    assert.equal((await project.run()).status, 'stopped');
+    assert.deepEqual(roles(project), ['builder', 'builder']);
+    assert.match(reportOf(project), /exit code 3\)\. \(after 2 attempts\)/);
+    assert.equal(git(project.root, 'log', '--format=%s', 'main..HEAD'), '');
+  });
+
+  it('hands the bucket to the escalation worker once the builder attempts are used up, and shows it as its own row in the table', async () => {
+    const project = makeProject({
+      names: ['Alpha'], limits: { maxAttempts: 2 }, extraWorkers: { escalation: { tool: 'strong', side: 'paid' } },
+      scenario: { '1:builder': { exit: 3 }, '1:escalation': { writes: { '1.txt': 'built 1' } } }
+    });
+    const result = await project.run();
+    assert.equal(result.status, 'done', JSON.stringify(result));
+    assert.deepEqual(roles(project), ['builder', 'builder', 'escalation']);
+    assert.match(project.calls()[2].prompt, /partly changed/);
+    const usage = readFileSync(join(project.root, '.claude', 'factory', 'usage.md'), 'utf8');
+    assert.match(usage, /\| escalation \| strong \|/);
+  });
+
+  it('stops when the escalation worker fails too, and the report says it was tried', async () => {
+    const project = makeProject({
+      names: ['Alpha'], limits: { maxAttempts: 2 }, extraWorkers: { escalation: { tool: 'strong', side: 'paid' } },
+      scenario: { '1:builder': { exit: 3 }, '1:escalation': { exit: 4 } }
+    });
+    assert.equal((await project.run()).status, 'stopped');
+    assert.match(reportOf(project), /escalation worker failed \(exit code 4\)\. \(the escalation worker was tried after 2 builder attempts\)/);
+  });
+
+  it('does not start any worker when the prompt is over the limit, and does not try the same worker again', async () => {
+    const project = makeProject({ names: ['Alpha'], limits: { maxAttempts: 3, maxPromptTokens: 50 } });
+    assert.equal((await project.run()).status, 'stopped');
+    assert.equal(project.calls().length, 0, 'no worker was started');
+    assert.match(reportOf(project), /over the limit of 50/);
+    assert.equal(project.output.filter((line) => /builder attempt/.test(line)).length, 1, 'one attempt, not three');
+    assert.ok(readdirSync(join(project.root, '.claude', 'factory', 'prompts')).length === 1, 'the prompt file is kept for a look');
+  });
+
+  it('sends a prompt that is too large for the builder straight to the escalation worker, which has no limit of its own here', async () => {
+    const project = makeProject({
+      names: ['Alpha'], limits: { maxAttempts: 2 },
+      worker: { side: 'local' }, extraWorkers: { escalation: { tool: 'strong', side: 'paid' } },
+      scenario: { '1:escalation': { writes: { '1.txt': 'built 1' } } }
+    });
+    // The local default limit is 25,000 tokens; make the builder's prompt exceed it with a long goal in the plan.
+    const plan = readFileSync(join(project.root, 'PLAN.md'), 'utf8');
+    writeFileSync(join(project.root, 'PLAN.md'), plan.replace('- Goal: build Alpha.', `- Goal: build Alpha. ${'filler '.repeat(16000)}`));
+    git(project.root, 'commit', '-q', '-am', 'long plan');
+    const result = await project.run();
+    assert.equal(result.status, 'done', JSON.stringify(result));
+    assert.deepEqual(roles(project), ['escalation']);
+  });
+
+  it('counts a builder call that changes no file and writes no handoff as a failed attempt', async () => {
+    const project = makeProject({ names: ['Alpha'], scenario: { '1:builder': { writes: {}, handoff: 'none' } } });
+    assert.equal((await project.run()).status, 'stopped');
+    assert.match(reportOf(project), /changed no files and wrote no handoff/);
+  });
+
+  it('records the estimated prompt size in each usage record', async () => {
+    const project = makeProject({ names: ['Alpha'] });
+    assert.equal((await project.run()).status, 'done');
+    const record = JSON.parse(readFileSync(join(project.root, '.claude', 'factory', 'usage.jsonl'), 'utf8').split('\n').filter(Boolean)[0]);
+    assert.equal(record.promptTokens, Math.ceil(record.promptChars / 4));
+  });
+
+  it('reads the limits from the settings file, with the defaults of two attempts and no explicit prompt limit', () => {
+    const base = mkdtempSync(join(tmpdir(), 'factory-limits-'));
+    roots.push(base);
+    mkdirSync(join(base, '.claude'), { recursive: true });
+    const write = (data) => writeFileSync(join(base, '.claude', 'orchestrator.json'), JSON.stringify(data));
+    const workers = { builder: { command: ['x'], side: 'local' } };
+    write({ workers });
+    assert.deepEqual(loadOrchestratorConfig(base).limits, { maxPromptTokens: null, maxAttempts: 2 });
+    write({ workers, limits: { maxAttempts: 1, maxPromptTokens: 20000 } });
+    assert.deepEqual(loadOrchestratorConfig(base).limits, { maxPromptTokens: 20000, maxAttempts: 1 });
+    write({ workers, limits: { maxAttempts: 0, maxPromptTokens: 'many' } });
+    const bad = loadOrchestratorConfig(base);
+    assert.equal(bad.problems.filter((problem) => /limits\./.test(problem)).length, 2);
+    assert.deepEqual(bad.limits, { maxPromptTokens: null, maxAttempts: 2 });
   });
 });
 
