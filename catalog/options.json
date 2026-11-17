@@ -509,6 +509,17 @@
       "touches": ["scripts/factory-guard.mjs", ".claude/agents/factory-builder.md", ".claude/factory/ (git-ignored)"]
     },
     {
+      "id": "check.token-watcher",
+      "kind": "check",
+      "since": "0.6.0",
+      "title": "Token consumption watcher",
+      "what": "A script that counts the model turns and tokens of each step of a Claude Code run (the main session, the builder, the reviewer) from the session's own log and writes a small table to .claude/factory/token-usage.md, ready to paste into a pull request. It reads only usage numbers, never the conversation. The table says which tools it measured; work done by other tools is not counted.",
+      "impact": "Nothing runs until you run node scripts/token-watcher.mjs. It reads the Claude Code logs under your user folder (~/.claude/projects) and writes one git-ignored file. It works with or without the factory. Tested with Claude Code only; other tools are not measured.",
+      "default": false,
+      "installs": ["templates/scripts/token-watcher.mjs"],
+      "touches": ["scripts/token-watcher.mjs", ".claude/factory/token-usage.md (git-ignored)"]
+    },
+    {
       "id": "skill.e2e-tests",
       "kind": "skill",
       "source": "skills/e2e-tests",
