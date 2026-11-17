@@ -493,6 +493,18 @@ describe('the review', () => {
     assert.ok(project.output.some((line) => /self-review/i.test(line)));
   });
 
+  it('a strong paid reviewer for a local builder: the review is independent, and the two tables split the workers by side', async () => {
+    const project = makeProject({ names: ['Alpha'], review: { worker: { tool: 'strong', side: 'paid' } } });
+    const result = await project.run({ env: REVIEW_ENV });
+    assert.equal(result.status, 'done', JSON.stringify(result));
+    assert.ok(recordOf(project).length >= 1 && recordOf(project).every((text) => !/^Self-review: yes$/m.test(text)), 'recorded as an independent review');
+    assert.ok(!project.output.some((line) => /self-review/i.test(line)));
+    const usage = readFileSync(join(project.root, '.claude', 'factory', 'usage.md'), 'utf8');
+    assert.match(usage, /### Paid models[^#]*\| reviewer \| strong \|/);
+    assert.match(usage, /### Local models[^#]*\| builder \| fake \|/);
+    assert.doesNotMatch(usage.split('### Local models')[0], /\| builder \|/, 'the builder is not in the paid table');
+  });
+
   it('sends blocking and [bug] findings to a fixer, then reviews again; a [nit] alone does not stop anything', async () => {
     const project = makeProject({
       names: ['Alpha'],

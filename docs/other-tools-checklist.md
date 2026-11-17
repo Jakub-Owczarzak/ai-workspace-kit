@@ -262,6 +262,14 @@ Optional limits and an escalation worker in the same file (the driver reads them
 - Every worker call is recorded with its estimated prompt size (`promptTokens` in `usage.jsonl`); escalated calls show as their
   own row in the usage table.
 
+A strong reviewer for a local builder (opt-in): keep a local builder, add a `reviewer` worker whose command is a paid model
+(the `reviewer` entry above, with `"side": "paid"`), and set `review.mode` to `advisory` or `required`. Because its command
+differs from the builder's, the clean review is recorded as an independent review, not as `--self-review`, so a gate that wants
+an independent review accepts it; the usage tables then show the reviewer under paid models and the builder under local ones.
+Nothing is sent to a cloud model unless you configure such a reviewer: there is no default one. The reviewer receives the staged
+diff and the handoff file of the bucket, so do not enable it for code that must not leave your machine. Tested with fake
+workers; a live run with a local builder and a Claude reviewer is still to be done.
+
 What one live run showed (a tiny plain-Node project, one bucket, `review.mode advisory`): 1 build, 3 reviews, 2 fixes, one
 commit, clean tree, project tests green, about $0.99 in total. The usage table now adds up the whole run from the `modelUsage`
 field of Claude Code's JSON result; the plain `usage` field alone covered 20 to 70 percent less. Things to know:
