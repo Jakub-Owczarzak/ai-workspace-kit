@@ -513,12 +513,24 @@
       "kind": "agent",
       "since": "0.6.0",
       "title": "Script-driven factory (experimental)",
-      "what": "A script that carries an approved plan through build, checks and commit in local mode. The script is the orchestrator: it keeps no long conversation. It starts a worker (any command-line model, for example a local model) for each build or fix, in a fresh process with a small prompt file, and judges the result by the handoff file and the project's own checks, never by what the worker says. It stops with a report when it cannot decide.",
-      "impact": "Nothing runs until you start node scripts/factory-run.mjs. Needs .claude/orchestrator.json, which names the command of each worker. Local mode only for now: it never pushes, opens a pull request, merges or skips a commit hook. Experimental: tested with fake workers, with a local Qwen through OpenCode and once with Claude Code workers (claude -p) on a tiny project; the pull request text is not there yet. Only Claude Code and a local Qwen through OpenCode are planned to be tested; any other worker command is yours to check.",
+      "what": "A script that carries an approved plan through build, checks and commit in local mode. The script is the orchestrator: it keeps no long conversation. It starts a worker (any command-line model: a paid one such as Claude Code, or a local one) for each build or fix, in a fresh process with a small prompt file, and judges the result by the handoff file and the project's own checks, never by what the worker says. It stops with a report when it cannot decide.",
+      "impact": "Nothing runs until you start node scripts/factory-run.mjs. Needs .claude/orchestrator.json, which names the command of each worker. Local mode only for now: it never pushes, opens a pull request, merges or skips a commit hook. Optional limits in the same file: tries per builder, a prompt size limit and an escalation worker. Experimental: tested with fake workers, with a local Qwen through OpenCode and once with Claude Code workers (claude -p) on a tiny project; the pull request text is not there yet. A 32K local window is tight: one small bucket already used 32.4K tokens. Only Claude Code and a local Qwen through OpenCode are planned to be tested; any other worker command is yours to check. A reviewer worker that is a paid model receives the staged diff, so it is opt-in and there is no default one.",
       "default": false,
       "requires": ["factory-core"],
       "installs": ["templates/scripts/factory-run.mjs"],
       "touches": ["scripts/factory-run.mjs", ".claude/factory/ (git-ignored: prompts, logs, usage.jsonl, driver-state.json)"]
+    },
+    {
+      "id": "factory-driver-local-preset",
+      "kind": "template",
+      "since": "0.6.0",
+      "title": "Example worker file for a local model (experimental)",
+      "what": "An example .claude/orchestrator.json for the script-driven factory with a local model through OpenCode: the command, the limits and the notes from the one live run.",
+      "impact": "Writes one example file and nothing else; the driver does not read it until you copy it to .claude/orchestrator.json and fill in the placeholders. Created only if it does not exist. Tested once with a local Qwen on a tiny project.",
+      "default": false,
+      "requires": ["factory-driver"],
+      "installs": ["templates/orchestrator.opencode.example.json"],
+      "touches": [".claude/orchestrator.opencode.example.json (new file)"]
     },
     {
       "id": "check.token-watcher",

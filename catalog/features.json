@@ -84,21 +84,22 @@
       "group": "factory",
       "title": "The factory: automatic delivery after the plan",
       "what": "After you approve the plan, agents build, test, review and commit it without further prompts, one fresh builder per bucket.",
-      "impact": "on: runs locally and stops before any push. pr: also pushes feature branches, opens the pull request or a stack, watches CI and fixes a red run up to the CI fix limit. pr-watch: the same, but it only watches CI and reports. Nothing is ever merged or deployed.",
+      "impact": "on: runs locally and stops before any push. pr: also pushes feature branches, opens the pull request or a stack, watches CI and fixes a red run up to the CI fix limit. pr-watch: the same, but it only watches CI and reports. script-driven (experimental): installs a script that carries the plan through build, checks and commit and starts a worker (a paid model such as Claude Code, or a local one) only for each build, fix and review step; it needs .claude/orchestrator.json, runs in local mode only and never pushes. Nothing is ever merged or deployed.",
       "options": ["factory-core", "skill.run-factory"],
       "controls": { "factory.mode": { "on": "local", "off": "off" } },
       "levels": {
         "pr": { "controls": { "factory.mode": "pr", "factory.ciFixAttempts": "default" }, "note": "pr mode pushes feature branches and opens pull requests on your code host, and fixes red CI runs up to the CI fix limit. It never merges or deploys. factory.pushConfirm decides whether it asks before each push" },
-        "pr-watch": { "controls": { "factory.mode": "pr", "factory.ciFixAttempts": 0 }, "note": "pr mode pushes feature branches and opens pull requests on your code host. With the CI fixer off it only watches CI and reports. It never merges or deploys" }
+        "pr-watch": { "controls": { "factory.mode": "pr", "factory.ciFixAttempts": 0 }, "note": "pr mode pushes feature branches and opens pull requests on your code host. With the CI fixer off it only watches CI and reports. It never merges or deploys" },
+        "script-driven": { "options": ["factory-driver"], "note": "experimental: adds the script scripts/factory-run.mjs, which runs the approved plan through build, checks and commit and starts a worker only for each model step. It needs a worker file, .claude/orchestrator.json (see docs/other-tools-checklist.md for a Claude Code example). Local mode only: it never pushes or opens a pull request. The interactive factory stays installed and unchanged. Turning the factory off removes the script too" }
       }
     },
     {
       "id": "local-llm-orchestrator",
       "group": "factory",
-      "title": "Script-driven factory with local workers (experimental)",
-      "what": "A script, not a model, runs the factory flow (build, checks, commit) and starts a model only as a short-lived worker with a small prompt, so a small local model cannot fill its context or loop.",
-      "impact": "Installs one script and needs a worker file (.claude/orchestrator.json). Local mode only for now: it never pushes or opens a pull request. Your existing factory is not changed and keeps working. Experimental: tested with fake workers, a local Qwen through OpenCode and, once, Claude Code workers on a tiny project.",
-      "options": ["factory-driver"],
+      "title": "Local LLM workers for the script-driven factory (experimental)",
+      "what": "An example worker file that lets the script-driven factory use a local model through OpenCode. It needs the script-driven level of the factory (the script), and adds no code of its own.",
+      "impact": "Installs one example file, .claude/orchestrator.opencode.example.json, and the script-driven script if it is not there yet. You copy the example to .claude/orchestrator.json and fill in the placeholders. Experimental: one live run with a local Qwen on a tiny project; a 32K window was just big enough for one small bucket (32.4K tokens used), so expect trouble with larger buckets. Your existing factory is not changed.",
+      "options": ["factory-driver-local-preset"],
       "controls": {}
     },
     {
