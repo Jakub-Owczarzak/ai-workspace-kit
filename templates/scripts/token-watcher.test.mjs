@@ -101,6 +101,32 @@ describe('finding the session', () => {
     assert.match(found.warning, /--session/);
   });
 
+  it('takes the current session from the environment, even when another session is newer, and then has nothing to warn about', () => {
+    const project = join(root, 'proj');
+    const { projects, folder } = fakeSession({ project, id: 'mine', mtimeSeconds: 4_000_000 });
+    const other = join(folder, 'other.jsonl');
+    writeFileSync(other, turn('z', 1, 1, 1, 1) + '\n');
+    utimesSync(other, 4_000_030, 4_000_030);
+    const found = findSession({ project, projects, env: { CLAUDE_CODE_SESSION_ID: 'mine' } });
+    assert.equal(found.transcript, join(folder, 'mine.jsonl'));
+    assert.equal(found.warning, null);
+  });
+
+  it('falls back to the newest transcript when the environment names a session this project does not have', () => {
+    const project = join(root, 'proj');
+    const { projects, transcript } = fakeSession({ project, id: 'only' });
+    const found = findSession({ project, projects, env: { CLAUDE_CODE_SESSION_ID: 'from-another-project' } });
+    assert.equal(found.transcript, transcript);
+  });
+
+  it('prefers --session over the environment', () => {
+    const project = join(root, 'proj');
+    const { projects, folder } = fakeSession({ project, id: 'asked' });
+    writeFileSync(join(folder, 'env.jsonl'), turn('z', 1, 1, 1, 1) + '\n');
+    const found = findSession({ project, projects, session: 'asked', env: { CLAUDE_CODE_SESSION_ID: 'env' } });
+    assert.equal(found.transcript, join(folder, 'asked.jsonl'));
+  });
+
   it('takes the session asked for, by id or by path', () => {
     const project = join(root, 'proj');
     const { projects, transcript } = fakeSession({ project, id: 'wanted' });

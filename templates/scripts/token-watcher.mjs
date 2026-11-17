@@ -8,9 +8,10 @@
 // `{ role, tool, side: 'paid' | 'local', turns, fresh, cacheWrite, cacheRead, output, processed, cost }`; the table is
 // built from rows only, so another tool needs one adapter and nothing else.
 //
-// Which session: `--session`, otherwise the newest transcript of this project's folder under `~/.claude/projects`
-// (or `$CLAUDE_CONFIG_DIR/projects`). When another transcript of the same project was active at about the same time,
-// a warning says so, because the newest one may not be yours.
+// Which session: `--session`; otherwise the current session, named by the CLAUDE_CODE_SESSION_ID that Claude Code sets
+// for the commands it runs; otherwise the newest transcript of this project's folder under `~/.claude/projects` (or
+// `$CLAUDE_CONFIG_DIR/projects`). In that last case, when another transcript of the same project was active at about the
+// same time, a warning says so, because the newest one may not be yours.
 // The cost column is "input-token equivalents" with ASSUMED price ratios (cache read 0.1, cache write 1.25, output 5 times a
 // fresh input token). It is not money. Local models have no such ratio: their table shows raw counts only.
 import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs';
@@ -85,7 +86,7 @@ export function projectsDir(env = process.env, home = homedir()) {
  * is null when nothing was found and `reason` says why; `warning` is set when another session was active at about the
  * same time as the newest one.
  */
-export function findSession({ project, projects, session = null }) {
+export function findSession({ project, projects, session = null, env = process.env }) {
   const wanted = projectFolderName(project);
   let folder = join(projects, wanted);
   if (!existsSync(folder) && existsSync(projects)) {
@@ -97,6 +98,9 @@ export function findSession({ project, projects, session = null }) {
     if (existsSync(direct)) return { transcript: direct, warning: null, reason: null };
     return { transcript: null, warning: null, reason: `No transcript found for --session ${session}.` };
   }
+  // Claude Code gives the commands a session runs its own session id: that is the current session, no guessing.
+  const own = env.CLAUDE_CODE_SESSION_ID ? join(folder, `${env.CLAUDE_CODE_SESSION_ID}.jsonl`) : null;
+  if (own && existsSync(own)) return { transcript: own, warning: null, reason: null };
   if (!existsSync(folder)) {
     return { transcript: null, warning: null, reason: `No Claude Code sessions found for ${project} under ${projects}. Pass --session <id or .jsonl path>.` };
   }
