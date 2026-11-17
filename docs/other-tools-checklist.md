@@ -278,3 +278,12 @@ field of Claude Code's JSON result; the plain `usage` field alone covered 20 to 
 - Hooks and instructions in the user's own Claude settings also apply to a headless worker. A hook that blocks `Read` made
   the fixers spend extra turns (12 and 14) before reading a file.
 - Not tried: `pr` mode, a stronger paid reviewer, other paid tools, projects larger than one bucket.
+
+When a run stops, `.claude/factory/report.md` names the reason and says what to do next. Start `node scripts/factory-run.mjs`
+again and it continues at the bucket where it stopped (a stop in the build or check step builds that bucket again, with the
+files already changed left in place; a stop in the review or commit step only repeats that step). Two stops need you:
+- A builder that reports `Status: blocked: <question>` is asking something only you can answer. Write the answer as plain text
+  in `.claude/factory/answers/<bucket>.md`; the script puts it into the prompt of the next builder or fixer (never the
+  reviewer). A question about running a project command is not a real block: the prompt says no permission is needed for that.
+- A changed file that the handoff's `Changed:` lines do not name by its full path goes to a fixer (not a rebuild); the run
+  stops only if three fixer rounds do not list it.

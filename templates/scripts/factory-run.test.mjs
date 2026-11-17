@@ -210,12 +210,35 @@ describe('what stops the run, with a report and nothing committed', () => {
     assert.equal(git(project.root, 'log', '--format=%s', 'main..HEAD'), '');
   });
 
-  it('a file changed that the handoff does not list stops the run before anything is staged', async () => {
-    const project = makeProject({ scenario: { '1:builder:1': { writes: { '1.txt': 'built 1', 'sneaky.txt': 'x' }, hideFromHandoff: ['sneaky.txt'] } } });
+  it('a file changed that the handoff never lists, even after three fixer rounds, stops the run before anything is staged', async () => {
+    const project = makeProject({ scenario: { '1:builder:1': { writes: { '1.txt': 'built 1', 'sneaky.txt': 'x' }, hideFromHandoff: ['sneaky.txt'] }, '1:fixer': { hideFromHandoff: ['sneaky.txt'] } } });
     const result = await project.run();
     assert.equal(result.status, 'stopped');
     assert.match(reportOf(project), /sneaky\.txt/);
+    assert.equal(project.calls().length, 4, 'one build and three fixer rounds');
     assert.equal(git(project.root, 'diff', '--cached', '--name-only'), '');
+  });
+
+  it('a changed file the handoff does not list goes to a fixer that corrects the handoff; the bucket is not built again', async () => {
+    const project = makeProject({ names: ['Alpha'], scenario: { '1:builder:1': { writes: { '1.txt': 'built 1', 'sneaky.txt': 'x' }, hideFromHandoff: ['sneaky.txt'] } } });
+    const result = await project.run();
+    assert.equal(result.status, 'done', JSON.stringify(result));
+    assert.deepEqual(project.calls().map((call) => call.role), ['builder', 'fixer']);
+    assert.match(project.calls()[1].prompt, /does not list these changed files:\s*- sneaky\.txt/);
+    assert.match(project.calls()[1].prompt, /full path from the project folder/);
+  });
+
+  it('every stop report tells what to do next', async () => {
+    const project = makeProject({ scenario: { '1:builder:1': { exit: 3 } } });
+    assert.equal((await project.run()).status, 'stopped');
+    assert.match(reportOf(project), /What to do next: .*node scripts\/factory-run\.mjs/s);
+  });
+
+  it('tells the worker it never needs permission to run the project commands, and that blocked is for the user\'s questions only', async () => {
+    const project = makeProject({ names: ['Alpha'] });
+    assert.equal((await project.run()).status, 'done');
+    assert.match(project.calls()[0].prompt, /never need permission/);
+    assert.match(project.calls()[0].prompt, /only for a question that needs the user/);
   });
 
   it('a commit hook that refuses stops the run; the hook is never skipped', async () => {
@@ -308,6 +331,20 @@ describe('limits, retries and escalation', () => {
     assert.match(reportOf(project), /changed no files and wrote no handoff/);
   });
 
+  it('tells the worker to name each changed file by its full path in the handoff, and the stop message says so when it did not', async () => {
+    const project = makeProject({ names: ['Alpha'], scenario: { '1:builder:1': { writes: { '1.txt': 'built 1', 'sneaky.txt': 'x' }, hideFromHandoff: ['sneaky.txt'] }, '1:fixer': { hideFromHandoff: ['sneaky.txt'] } } });
+    assert.equal((await project.run()).status, 'stopped');
+    assert.match(project.calls()[0].prompt, /full path from the project folder/);
+    assert.match(readFileSync(join(project.root, '.claude', 'factory', 'report.md'), 'utf8'), /full path from the project folder; a short form/);
+  });
+
+  it('tells a fixer that the handoff must list every file of the bucket, not only the files of the fix', async () => {
+    const project = makeProject({ names: ['Alpha'], scenario: { '1:builder:1': { writes: { FAIL: 'x', '1.txt': 'built 1' } }, '1:fixer:1': { removes: ['FAIL'] } } });
+    assert.equal((await project.run()).status, 'done');
+    const fixer = project.calls().find((call) => call.role === 'fixer');
+    assert.match(fixer.prompt, /every file of this bucket that differs from the last commit/);
+  });
+
   it('records the estimated prompt size in each usage record', async () => {
     const project = makeProject({ names: ['Alpha'] });
     assert.equal((await project.run()).status, 'done');
@@ -329,6 +366,92 @@ describe('limits, retries and escalation', () => {
     const bad = loadOrchestratorConfig(base);
     assert.equal(bad.problems.filter((problem) => /limits\./.test(problem)).length, 2);
     assert.deepEqual(bad.limits, { maxPromptTokens: null, maxAttempts: 2 });
+  });
+});
+
+describe('recovery: a second run after each kind of stop', () => {
+  const REVIEWED = { ...ENV, REVIEW_MODE: 'required' };
+  const roles = (project) => project.calls().map((call) => call.role);
+  const commits = (project) => git(project.root, 'log', '--format=%s', 'main..HEAD').split('\n').filter(Boolean);
+
+  it('a handoff that leaves a changed file unlisted: a fixer corrects it in the same run, with no rebuild and one commit', async () => {
+    const project = makeProject({ names: ['Alpha'], scenario: { '1:builder:1': { writes: { '1.txt': 'built 1', 'sneaky.txt': 'x' }, hideFromHandoff: ['sneaky.txt'] } } });
+    const result = await project.run();
+    assert.equal(result.status, 'done', JSON.stringify(result));
+    assert.deepEqual(roles(project), ['builder', 'fixer']);
+    assert.equal(commits(project).length, 1);
+  });
+
+  it('the same after the unlisted file never gets listed: the stop leaves a state a second run can finish from', async () => {
+    const project = makeProject({ names: ['Alpha'], scenario: { '1:builder:1': { writes: { '1.txt': 'built 1', 'sneaky.txt': 'x' }, hideFromHandoff: ['sneaky.txt'] }, '1:fixer': { hideFromHandoff: ['sneaky.txt'] } } });
+    assert.equal((await project.run()).status, 'stopped');
+    project.setScenario({});
+    const second = await project.run();
+    assert.equal(second.status, 'done', JSON.stringify(second));
+    assert.equal(commits(project).length, 1);
+  });
+
+  it('a review fix round that leaves the handoff incomplete (the bucket is already staged): a fixer corrects it and the same run finishes with one commit', async () => {
+    const project = makeProject({
+      names: ['Alpha'], review: {},
+      scenario: {
+        '1:reviewer:1': { say: 'Other findings\n1. [bug] 1.txt:1 unhandled input\n\nBlocking: 0' },
+        '1:fixer:1': { writes: { '1.txt': 'fixed 1' }, hideFromHandoff: ['1.txt'] },
+      },
+    });
+    const first = await project.run({ env: REVIEWED });
+    assert.equal(first.status, 'done', JSON.stringify(first));
+    assert.deepEqual(roles(project), ['builder', 'reviewer', 'fixer', 'fixer', 'reviewer'], 'the second fixer only corrects the handoff, then the review runs again');
+    assert.match(project.calls()[3].prompt, /does not list these changed files:\s*- 1\.txt/);
+    assert.equal(commits(project).length, 1);
+    assert.equal(git(project.root, 'status', '--short', '--untracked-files=no'), '', 'no tracked file is left staged or modified');
+  });
+
+  it('a reviewer that crashed: the second run only reviews again, it does not rebuild', async () => {
+    const project = makeProject({ names: ['Alpha'], review: {}, scenario: { '1:reviewer:1': { exit: 3 } } });
+    assert.equal((await project.run({ env: REVIEWED })).status, 'stopped');
+    const second = await project.run({ env: REVIEWED });
+    assert.equal(second.status, 'done', JSON.stringify(second));
+    assert.deepEqual(roles(project), ['builder', 'reviewer', 'reviewer']);
+    assert.equal(commits(project).length, 1);
+  });
+
+  it('a commit hook that refused: once the hook lets it through, the second run only commits, it does not rebuild', async () => {
+    const project = makeProject({ names: ['Alpha'] });
+    const hook = join(project.root, '.git', 'hooks', 'pre-commit');
+    writeFileSync(hook, '#!/bin/sh\necho "hook says no" >&2\nexit 1\n', { mode: 0o755 });
+    assert.equal((await project.run()).status, 'stopped');
+    writeFileSync(hook, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+    const second = await project.run();
+    assert.equal(second.status, 'done', JSON.stringify(second));
+    assert.deepEqual(roles(project), ['builder']);
+    assert.equal(commits(project).length, 1);
+  });
+
+  it('a builder that is blocked: the report says where to write the answer, and a second run gives the answer to the worker', async () => {
+    const project = makeProject({ names: ['Alpha'], scenario: { '1:builder:1': { handoff: 'blocked' } } });
+    assert.equal((await project.run()).status, 'stopped');
+    const report = readFileSync(join(project.root, '.claude', 'factory', 'report.md'), 'utf8');
+    assert.match(report, /which format do you want\?/);
+    assert.match(report, /\.claude[\\/]factory[\\/]answers[\\/]1\.md/);
+    mkdirSync(join(project.root, '.claude', 'factory', 'answers'), { recursive: true });
+    writeFileSync(join(project.root, '.claude', 'factory', 'answers', '1.md'), 'Use the JSON format, one file per bucket.\n');
+    const second = await project.run();
+    assert.equal(second.status, 'done', JSON.stringify(second));
+    const prompts = project.calls().filter((call) => call.role === 'builder').map((call) => call.prompt);
+    assert.equal(prompts.length, 2);
+    assert.doesNotMatch(prompts[0], /Use the JSON format/);
+    assert.match(prompts[1], /The user's answers to your earlier questions[\s\S]*Use the JSON format, one file per bucket\./);
+  });
+
+  it('the answers file goes to a builder or a fixer, never to the reviewer', async () => {
+    const project = makeProject({ names: ['Alpha'], review: {} });
+    mkdirSync(join(project.root, '.claude', 'factory', 'answers'), { recursive: true });
+    writeFileSync(join(project.root, '.claude', 'factory', 'answers', '1.md'), 'Remember: the JSON format.\n');
+    assert.equal((await project.run({ env: REVIEWED })).status, 'done');
+    const byRole = Object.fromEntries(project.calls().map((call) => [call.role, call.prompt]));
+    assert.match(byRole.builder, /Remember: the JSON format\./);
+    assert.doesNotMatch(byRole.reviewer, /Remember: the JSON format\./);
   });
 });
 

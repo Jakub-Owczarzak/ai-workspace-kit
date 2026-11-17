@@ -384,10 +384,11 @@ async function run({ root, env, out }) {
     if (table) writeFactoryText(join(root, FACTORY_DIR, 'usage.md'), table);
     return table;
   };
-  const stop = (reason, details = '') => {
+  const NEXT_STEP = 'What to do next: remove the cause named above, then start `node scripts/factory-run.mjs` again. It continues with this bucket where the step stopped (a stop in the build or check step builds the bucket again; the files already changed stay, and the builder is told to continue from them).';
+  const stop = (reason, details = '', next = NEXT_STEP) => {
     writeState(root, state);
     writeUsage();
-    writeReport(root, { reason, details });
+    writeReport(root, { reason, details: `${next}\n\n${details}`.trim() });
     out(`Stopped: ${reason}`);
     out(`Report: ${join(FACTORY_DIR, 'report.md')}`);
     return { status: 'stopped', reason };
@@ -418,11 +419,14 @@ async function run({ root, env, out }) {
       const worker = workerFor(orchestrator.workers, role);
       entry.calls[role] = (entry.calls[role] ?? 0) + 1;
       const number = entry.calls[role];
-      const partly = (role === 'escalation' || (role === 'builder' && number > 1)) ?'The files of this bucket may already be partly changed by an earlier attempt: run `git status` and `git diff` first and continue from there; do not start over.\n\n' : '';
+      const partly = (role === 'escalation' || (role === 'builder' && number > 1)) ? 'The files of this bucket may already be partly changed by an earlier attempt: run `git status` and `git diff` first and continue from there; do not start over.\n\n' : '';
       const commands = Object.entries(projectCommands(agentsText)).map(([key, command]) => `- ${key}: ${command}`).join('\n') || '- (none found in AGENTS.md)';
-      const task = role === 'fixer' ? `Fix bucket ${id} (${name}). The script found this wrong:\n\n${problemText}\n\nFix the cause, run the checks again and write the handoff file again (the whole report).`
+      const task = role === 'fixer' ? `Fix bucket ${id} (${name}). The script found this wrong:\n\n${problemText}\n\nFix the cause, run the checks again and write the handoff file again (the whole report: its Changed lines must list every file of this bucket that differs from the last commit, by full path, not only the files you change now; git status shows them).`
         : role === 'reviewer' ? `Review bucket ${id} (${name}): the staged change (\`git diff --cached\`). Read the handoff file, then judge the change from the diff and the files.`
           : `Build bucket ${id} (${name}).`;
+      // What the user answered to an earlier "blocked" question of this bucket (a plain text file the user writes).
+      const answerFile = join(root, FACTORY_DIR, 'answers', `${String(id).replace(/[^\w.-]+/g, '-')}.md`);
+      const answers = role !== 'reviewer' && existsSync(answerFile) ? readFileSync(answerFile, 'utf8').trim() : '';
       const prompt = [
         `# Factory worker task: ${task.split('\n')[0]}`,
         '',
@@ -435,6 +439,8 @@ async function run({ root, env, out }) {
         `- Handoff file: ${handoffRelative}`,
         `- factory.untrustedText: ${untrusted}`,
         '- Do not edit CHANGELOG.md and do not run git add, git commit or the changelog skill: the script writes the changelog entry and makes the commit.',
+        '- In the handoff, write every file you changed or created on a `Changed:` line by its full path from the project folder, for example `src/locale/locales/pl.json`, never as `pl.json` or `en.json, pl.json`. The script compares the paths letter for letter and sends a changed file it cannot find in that list back to a fixer.',
+        '- You may run the project commands below (checks, build, e2e) as often as you need, and you never need permission for that. Report `Status: blocked: <question>` only for a question that needs the user (a product decision or information that is not in the plan or the project), never for permission to run a command.',
         '- Project commands:',
         commands,
         '',
@@ -446,6 +452,7 @@ async function run({ root, env, out }) {
         '',
         planExcerpt(planText, id),
         '',
+        ...(answers ? ['## The user\'s answers to your earlier questions', '', answers, ''] : []),
       ].join('\n');
       const promptFile = writeFactoryText(join(root, FACTORY_DIR, 'prompts', `${String(id).replace(/[^\w.-]+/g, '-')}-${role}-${number}.md`), prompt);
       const values = { '{prompt_file}': promptFile, '{handoff}': handoff, '{bucket}': String(id), '{role}': role, '{cwd}': root };
@@ -504,11 +511,11 @@ async function run({ root, env, out }) {
       writeState(root, state);
     }
     // A stop in this loop means the last attempt cannot be judged again as it is: the next run builds the bucket afresh.
-    const stopAndRestart = (reason, details) => {
+    const stopAndRestart = (reason, details, next) => {
       entry.step = 'build';
       entry.fixRounds = 0;
       entry.reviewRounds = 0;
-      return stop(reason, details);
+      return stop(reason, details, next);
     };
     // The plan row and the staging come before the review: the review record is tied to the staged content, which must be
     // exactly what is committed.
@@ -539,7 +546,10 @@ async function run({ root, env, out }) {
           writeState(root, state);
           continue;
         }
-        if (verdict.kind === 'blocked') return stopAndRestart(`Bucket ${id}: the builder is blocked: ${verdict.question}`, verdict.details);
+        if (verdict.kind === 'blocked') {
+          const answerFile = join(FACTORY_DIR, 'answers', `${String(id).replace(/[^\w.-]+/g, '-')}.md`);
+          return stopAndRestart(`Bucket ${id}: the builder is blocked: ${verdict.question}`, verdict.details, `What to do next: the builder asked a question that needs you. Write your answer as plain text in \`${answerFile}\` and start \`node scripts/factory-run.mjs\` again; the script puts the answer into the worker's prompt. (If the question was only about running a project command, tell it in the answer that it may run the command as often as it needs.)`);
+        }
         if (verdict.kind === 'stop') return stopAndRestart(`Bucket ${id}: ${verdict.reason}`, verdict.details);
         if (entry.fixRounds >= MAX_FIX_ROUNDS) return stopAndRestart(`Bucket ${id}: still failing after ${MAX_FIX_ROUNDS} fix rounds: ${verdict.summary}`, verdict.text);
         entry.fixRounds += 1;
@@ -635,7 +645,15 @@ function assess({ root, handoff, agentsText, baseline }) {
   const next = rest.slice(1).search(/^(Ran|Done when|Notes|Status):/m);
   const listed = (next === -1 ? rest : rest.slice(0, next + 1)).replaceAll('\\', '/');
   const unlisted = changedFiles(root).filter((file) => file !== 'PLAN.md' && !listed.includes(file.replaceAll('\\', '/')));
-  if (unlisted.length) return { kind: 'stop', reason: `files changed that the handoff does not list: ${unlisted.join(', ')}. Nothing was staged.`, details: text };
+  // A handoff that leaves out a changed file is a paperwork problem, not a failed build: a fixer corrects the handoff (or undoes a
+  // change that should not be there), so the bucket is not built again.
+  if (unlisted.length) {
+    return {
+      kind: 'fix',
+      summary: `the handoff does not list ${unlisted.length} changed file${unlisted.length === 1 ? '' : 's'}`,
+      text: `The handoff file does not list these changed files:\n${unlisted.map((file) => `- ${file}`).join('\n')}\n\nList each one in a Changed line by its full path from the project folder; a short form such as "en.json, pl.json" does not count. If one of them is a change that should not be there, undo it instead. Then write the handoff file again (the whole report).`,
+    };
+  }
   return { kind: 'ok' };
 }
 
