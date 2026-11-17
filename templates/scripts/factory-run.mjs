@@ -12,13 +12,22 @@
 //
 // Settings: `.claude/orchestrator.json` names the command of each worker as a list (the program and its arguments, no
 // shell), with `tool`, `side` ("paid" or "local") and `timeoutSeconds`. Placeholders in the arguments: {prompt_file},
-// {handoff}, {bucket}, {role}, {cwd}. The roles are `builder` and `fixer` (the fixer falls back to the builder).
-// Everything else comes from the same controls as the interactive factory (`factory.mode`, `factory.prLayout`,
-// `factory.untrustedText`, `review.mode`).
+// {handoff}, {bucket}, {role}, {cwd}. The roles are `builder`, `fixer` (falls back to the builder) and `reviewer`
+// (needed when `review.mode` is not off). Everything else comes from the same controls as the interactive factory
+// (`factory.mode`, `factory.prLayout`, `factory.untrustedText`, `review.mode`).
 //
-// Limits, on purpose: local mode only for now (nothing is pushed, no pull request is opened); the reviewer, the
-// pull request text and the final usage table are not here yet; the "Verify by" line of a bucket is prose and is not run.
-// The script never merges, deploys, pushes or skips a hook.
+// Review: the script stages the bucket, starts the reviewer worker on the staged change, checks that the reviewer changed
+// nothing, reads its `Blocking: <n>` line, sends blocking and [bug] findings to a fixer (at most three rounds), and records
+// the clean review with `scripts/check-review-gate.mjs record`. A reviewer started with the same command as the builder is
+// recorded as `--self-review`, so a gate that wants an independent review says so at push time.
+//
+// Usage: each worker call writes a record to `.claude/factory/usage.jsonl`; when the worker prints Claude Code's JSON result
+// (`claude -p --output-format json`) turns and tokens are read from it. The run ends with `.claude/factory/usage.md`:
+// one table for paid workers and one for local ones.
+//
+// Limits, on purpose: local mode only for now (nothing is pushed, no pull request is opened, so no pull request text is
+// written); only Claude Code's result JSON is parsed for usage (other tools show `n/a`); the "Verify by" line of a bucket is
+// prose and is not run. The script never merges, deploys, pushes or skips a hook.
 import { spawn, spawnSync } from 'node:child_process';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -116,12 +125,93 @@ function writeState(root, state) {
   writeFileSync(statePath(root), `${JSON.stringify(state, null, 2)}\n`);
 }
 
-function builderInstructions(root) {
-  for (const relative of [join('.claude', 'agents', 'factory-builder.md'), join('.claude', 'workspace-kit', 'templates', 'agents', 'factory-builder.md')]) {
+/** The instructions of an agent file (`factory-builder`, `reviewer`) without its front matter, or null. */
+function agentInstructions(root, name) {
+  for (const relative of [join('.claude', 'agents', `${name}.md`), join('.claude', 'workspace-kit', 'templates', 'agents', `${name}.md`)]) {
     const path = join(root, relative);
     if (existsSync(path)) return readFileSync(path, 'utf8').replace(/^---[\s\S]*?\n---\s*/, '').trim();
   }
   return null;
+}
+
+// ---- What a worker printed -------------------------------------------------------------------------------------
+
+/**
+ * `{ text, usage }` from a worker's output. When the output is Claude Code's JSON result (`--output-format json`, or the last
+ * `result` line of stream-json) the text is its `result` and the usage its turns and tokens; otherwise the text is the output
+ * and the usage is null (unknown, never guessed).
+ */
+export function parseWorkerOutput(output) {
+  const text = String(output ?? '');
+  const candidates = [text.trim(), ...text.split(/\r?\n/).reverse()];
+  for (const candidate of candidates) {
+    if (!candidate.startsWith('{') && !candidate.startsWith('[')) continue;
+    let data;
+    try {
+      data = JSON.parse(candidate);
+    } catch {
+      continue;
+    }
+    const result = Array.isArray(data) ? data.findLast((item) => item?.type === 'result') : data;
+    if (result?.type !== 'result' || typeof result.result !== 'string') continue;
+    const u = result.usage;
+    const number = (value) => (Number.isFinite(Number(value)) ? Number(value) : 0);
+    const usage = u && typeof u === 'object'
+      ? { turns: number(result.num_turns), input: number(u.input_tokens), cacheWrite: number(u.cache_creation_input_tokens), cacheRead: number(u.cache_read_input_tokens), output: number(u.output_tokens), cost: Number.isFinite(Number(result.total_cost_usd)) ? Number(result.total_cost_usd) : null }
+      : null;
+    return { text: result.result, usage };
+  }
+  return { text, usage: null };
+}
+
+/** What the reviewer said: the last `Blocking: <n>` line (null when there is none) and the number of [bug] findings. */
+export function parseReview(text) {
+  const matches = [...String(text ?? '').matchAll(/^\s*Blocking:\s*(\d+)\s*$/gim)];
+  const bugs = [...String(text ?? '').matchAll(/^\s*(?:\d+\.|[-*])\s*\[bug\]/gim)].length;
+  return { blocking: matches.length ? Number(matches.at(-1)[1]) : null, bugs };
+}
+
+const EQUIVALENT = { cacheWrite: 1.25, cacheRead: 0.1, output: 5 };
+const whole = (value) => Math.round(value).toLocaleString('en-US');
+
+/**
+ * The usage tables as text: one for paid workers, one for local ones. Paid tokens also show input-token equivalents with the
+ * same assumed ratios as the token watcher (cache write 1.25, cache read 0.1, output 5); local tokens are raw counts only.
+ * Calls whose tool printed no usage count as calls and seconds, and the table says how many were not measured.
+ */
+export function renderUsage(records) {
+  const blocks = [];
+  for (const side of ['paid', 'local']) {
+    const mine = records.filter((record) => record.side === side);
+    if (!mine.length) continue;
+    const roles = [...new Set(mine.map((record) => record.role))];
+    const lines = [`### ${side === 'paid' ? 'Paid models' : 'Local models (cost: electricity only)'}`, '', side === 'paid' ? '| Step | Tool | Calls | Seconds | Turns | Input | Cache write | Cache read | Output | Input-equivalents (assumed ratios) | Not measured |' : '| Step | Tool | Calls | Seconds | Turns | Input | Output | Not measured |', side === 'paid' ? '|---|---|--:|--:|--:|--:|--:|--:|--:|--:|--:|' : '|---|---|--:|--:|--:|--:|--:|--:|'];
+    for (const role of roles) {
+      const rows = mine.filter((record) => record.role === role);
+      const sum = (key) => rows.reduce((total, record) => total + (record.usage?.[key] ?? 0), 0);
+      const unmeasured = rows.filter((record) => !record.usage).length;
+      const cells = [role, [...new Set(rows.map((record) => record.tool))].join(', '), rows.length, whole(rows.reduce((total, record) => total + (record.seconds ?? 0), 0)), whole(sum('turns')), whole(sum('input'))];
+      if (side === 'paid') cells.push(whole(sum('cacheWrite')), whole(sum('cacheRead')), whole(sum('output')), whole(sum('input') + EQUIVALENT.cacheWrite * sum('cacheWrite') + EQUIVALENT.cacheRead * sum('cacheRead') + EQUIVALENT.output * sum('output')));
+      else cells.push(whole(sum('output')));
+      cells.push(unmeasured);
+      lines.push(`| ${cells.join(' | ')} |`);
+    }
+    blocks.push(lines.join('\n'));
+  }
+  return blocks.length ? `## Token usage of this run\n\n${blocks.join('\n\n')}\n\nCounts come from what each tool printed; "Not measured" is the number of calls whose tool printed no usage.\n` : '';
+}
+
+function readUsageRecords(root) {
+  try {
+    return readFileSync(join(root, FACTORY_DIR, 'usage.jsonl'), 'utf8').split('\n').filter(Boolean).map((line) => JSON.parse(line));
+  } catch {
+    return [];
+  }
+}
+
+/** A fingerprint of the working tree and the index, to see whether a read-only worker changed anything. */
+function treeFingerprint(root) {
+  return [git(root, ['write-tree']).stdout, git(root, ['diff']).stdout, git(root, ['status', '--porcelain', '-z', '--untracked-files=all']).stdout].join('\n--\n');
 }
 
 // ---- Workers ---------------------------------------------------------------------------------------------------
@@ -196,8 +286,12 @@ async function run({ root, env, out }) {
   if (control('review.mode') !== 'off' && !orchestrator.workers.reviewer) {
     problems.push(`review.mode is ${control('review.mode')}, so a reviewer worker is needed (workers.reviewer in .claude/orchestrator.json). Set review.mode to off, or add one.`);
   }
-  const instructions = builderInstructions(root);
+  const instructions = agentInstructions(root, 'factory-builder');
   if (!instructions) problems.push('The builder instructions were not found (.claude/agents/factory-builder.md). Install the factory-core option.');
+  const reviewing = control('review.mode') !== 'off';
+  const reviewerText = reviewing ? agentInstructions(root, 'reviewer') : null;
+  if (reviewing && !reviewerText) problems.push('The reviewer instructions were not found (.claude/agents/reviewer.md). Install the review gate option, or set review.mode to off.');
+  if (reviewing && !existsSync(join(root, 'scripts', 'check-review-gate.mjs'))) problems.push('scripts/check-review-gate.mjs was not found, so a review cannot be recorded. Install the review gate option, or set review.mode to off.');
   if (problems.length) {
     for (const problem of problems) out(`problem: ${problem}`);
     return { status: 'not-ready', problems };
@@ -218,8 +312,14 @@ async function run({ root, env, out }) {
     // No baseline: every failing check counts as this run's.
   }
 
+  const writeUsage = () => {
+    const table = renderUsage(readUsageRecords(root));
+    if (table) writeFactoryText(join(root, FACTORY_DIR, 'usage.md'), table);
+    return table;
+  };
   const stop = (reason, details = '') => {
     writeState(root, state);
+    writeUsage();
     writeReport(root, { reason, details });
     out(`Stopped: ${reason}`);
     out(`Report: ${join(FACTORY_DIR, 'report.md')}`);
@@ -246,17 +346,20 @@ async function run({ root, env, out }) {
     out(`Bucket ${id} ${name}: branch ${entry.branch}`);
 
     // One worker call: the prompt file, the process, the log and the usage record.
+    let lastText = '';
     const callWorker = async (role, problemText) => {
       const worker = workerFor(orchestrator.workers, role);
       entry.calls[role] = (entry.calls[role] ?? 0) + 1;
       const number = entry.calls[role];
       const partly = role === 'builder' && number > 1 ? 'The files of this bucket may already be partly changed by an earlier attempt: run `git status` and `git diff` first and continue from there; do not start over.\n\n' : '';
       const commands = Object.entries(projectCommands(agentsText)).map(([key, command]) => `- ${key}: ${command}`).join('\n') || '- (none found in AGENTS.md)';
-      const task = role === 'fixer' ? `Fix bucket ${id} (${name}). The script found this wrong:\n\n${problemText}\n\nFix the cause, run the checks again and write the handoff file again (the whole report).` : `Build bucket ${id} (${name}).`;
+      const task = role === 'fixer' ? `Fix bucket ${id} (${name}). The script found this wrong:\n\n${problemText}\n\nFix the cause, run the checks again and write the handoff file again (the whole report).`
+        : role === 'reviewer' ? `Review bucket ${id} (${name}): the staged change (\`git diff --cached\`). Read the handoff file, then judge the change from the diff and the files.`
+          : `Build bucket ${id} (${name}).`;
       const prompt = [
         `# Factory worker task: ${task.split('\n')[0]}`,
         '',
-        instructions,
+        role === 'reviewer' ? reviewerText : instructions,
         '',
         '## This run',
         `- Project folder: ${root}`,
@@ -269,7 +372,7 @@ async function run({ root, env, out }) {
         '',
         '## Your task',
         '',
-        partly + (role === 'fixer' ? task : 'Build the bucket whose plan follows.'),
+        partly + (role === 'builder' ? 'Build the bucket whose plan follows.' : task),
         '',
         '## The plan for this bucket',
         '',
@@ -284,7 +387,9 @@ async function run({ root, env, out }) {
       const logFile = join(root, FACTORY_DIR, 'logs', `${String(id).replace(/[^\w.-]+/g, '-')}-${role}-${number}.log`);
       mkdirSync(dirname(logFile), { recursive: true });
       writeFileSync(logFile, result.output);
-      appendFileSync(join(root, FACTORY_DIR, 'usage.jsonl'), `${JSON.stringify({ at: new Date().toISOString(), bucket: String(id), role, round: number, tool: worker.tool, side: worker.side, exit: result.exit, timedOut: result.timedOut, seconds: result.seconds, promptChars: prompt.length, usage: null })}\n`);
+      const parsed = parseWorkerOutput(result.output);
+      lastText = parsed.text;
+      appendFileSync(join(root, FACTORY_DIR, 'usage.jsonl'), `${JSON.stringify({ at: new Date().toISOString(), bucket: String(id), role, round: number, tool: worker.tool, side: worker.side, exit: result.exit, timedOut: result.timedOut, seconds: result.seconds, promptChars: prompt.length, usage: parsed.usage })}\n`);
       if (result.timedOut) return { reason: `the ${role} worker ran past its time limit of ${worker.timeoutSeconds} s and was stopped.`, details: result.output };
       if (result.exit !== 0) return { reason: `the ${role} worker failed (exit code ${result.exit}).`, details: result.output };
       return null;
@@ -301,32 +406,69 @@ async function run({ root, env, out }) {
     const stopAndRestart = (reason, details) => {
       entry.step = 'build';
       entry.fixRounds = 0;
+      entry.reviewRounds = 0;
       return stop(reason, details);
     };
-    while (entry.step === 'verify') {
-      const verdict = assess({ root, handoff, agentsText, baseline });
-      if (verdict.kind === 'ok') {
-        entry.step = 'commit';
-        writeState(root, state);
-        break;
-      }
-      if (verdict.kind === 'blocked') return stopAndRestart(`Bucket ${id}: the builder is blocked: ${verdict.question}`, verdict.details);
-      if (verdict.kind === 'stop') return stopAndRestart(`Bucket ${id}: ${verdict.reason}`, verdict.details);
-      if (entry.fixRounds >= MAX_FIX_ROUNDS) return stopAndRestart(`Bucket ${id}: still failing after ${MAX_FIX_ROUNDS} fix rounds: ${verdict.summary}`, verdict.text);
-      entry.fixRounds += 1;
-      const failure = await callWorker('fixer', verdict.text);
-      if (failure) return stopAndRestart(`Bucket ${id}: ${failure.reason}`, failure.details);
-    }
-
-    // 3. Plan row, staging, commit.
-    if (entry.step === 'commit') {
+    // The plan row and the staging come before the review: the review record is tied to the staged content, which must be
+    // exactly what is committed.
+    const stageBucket = () => {
       const files = changedFiles(root).filter((file) => file !== 'PLAN.md');
-      const current = readFileSync(join(root, 'PLAN.md'), 'utf8');
-      const marked = markBucketDone(current, id, `built by the driver, ${files.length} file${files.length === 1 ? '' : 's'}`);
-      if (marked === null) return stop(`Bucket ${id}: its row was not found in the bucket map of PLAN.md.`);
+      const marked = markBucketDone(readFileSync(join(root, 'PLAN.md'), 'utf8'), id, `built by the driver, ${files.length} file${files.length === 1 ? '' : 's'}`);
+      if (marked === null) return { reason: `Bucket ${id}: its row was not found in the bucket map of PLAN.md.`, details: '' };
       writeFileSync(join(root, 'PLAN.md'), marked);
       const staged = git(root, ['add', '-A', '--', 'PLAN.md', ...files]);
-      if (staged.status !== 0) return stop(`Bucket ${id}: git add failed.`, staged.stderr);
+      if (staged.status !== 0) return { reason: `Bucket ${id}: git add failed.`, details: staged.stderr };
+      return null;
+    };
+    entry.reviewRounds ??= 0;
+    while (entry.step === 'verify' || entry.step === 'review') {
+      if (entry.step === 'verify') {
+        const verdict = assess({ root, handoff, agentsText, baseline });
+        if (verdict.kind === 'ok') {
+          const problem = stageBucket();
+          if (problem) return stop(problem.reason, problem.details);
+          entry.step = reviewing ? 'review' : 'commit';
+          writeState(root, state);
+          continue;
+        }
+        if (verdict.kind === 'blocked') return stopAndRestart(`Bucket ${id}: the builder is blocked: ${verdict.question}`, verdict.details);
+        if (verdict.kind === 'stop') return stopAndRestart(`Bucket ${id}: ${verdict.reason}`, verdict.details);
+        if (entry.fixRounds >= MAX_FIX_ROUNDS) return stopAndRestart(`Bucket ${id}: still failing after ${MAX_FIX_ROUNDS} fix rounds: ${verdict.summary}`, verdict.text);
+        entry.fixRounds += 1;
+        const failure = await callWorker('fixer', verdict.text);
+        if (failure) return stopAndRestart(`Bucket ${id}: ${failure.reason}`, failure.details);
+        continue;
+      }
+
+      // The review of the staged change by a fresh worker that must not change anything.
+      const before = treeFingerprint(root);
+      const failure = await callWorker('reviewer', null);
+      if (failure) return stop(`Bucket ${id}: ${failure.reason}`, failure.details);
+      if (treeFingerprint(root) !== before) return stopAndRestart(`Bucket ${id}: the reviewer changed files or the index; a reviewer must only read. Look at git status before running again.`, lastText);
+      const review = parseReview(lastText);
+      if (review.blocking === null) return stop(`Bucket ${id}: the reviewer's report has no "Blocking: <number>" line, so it cannot be recorded.`, lastText);
+      const findings = writeFactoryText(join(root, FACTORY_DIR, 'review', `${String(id).replace(/[^\w.-]+/g, '-')}-${entry.calls.reviewer}.md`), lastText);
+      if (review.blocking > 0 || review.bugs > 0) {
+        if (entry.reviewRounds >= MAX_FIX_ROUNDS) return stopAndRestart(`Bucket ${id}: the review still finds problems after ${MAX_FIX_ROUNDS} fix rounds (${review.blocking} blocking, ${review.bugs} [bug]).`, lastText);
+        entry.reviewRounds += 1;
+        out(`Bucket ${id}: review found ${review.blocking} blocking and ${review.bugs} [bug] finding(s); fix round ${entry.reviewRounds}`);
+        const fixed = await callWorker('fixer', `A reviewer read the staged change and found problems (blocking findings and [bug] findings must be fixed; [nit] ones may stay):\n\n${lastText}`);
+        if (fixed) return stopAndRestart(`Bucket ${id}: ${fixed.reason}`, fixed.details);
+        entry.step = 'verify';
+        entry.fixRounds = 0;
+        writeState(root, state);
+        continue;
+      }
+      const self = JSON.stringify(workerFor(orchestrator.workers, 'reviewer').command) === JSON.stringify(orchestrator.workers.builder.command);
+      const recorded = spawnSync('node', ['scripts/check-review-gate.mjs', 'record', '--blocking', '0', '--summary', `Reviewed by the ${workerFor(orchestrator.workers, 'reviewer').tool} worker (script-driven factory)`, '--findings-file', findings, ...(self ? ['--self-review'] : [])], { cwd: root, encoding: 'utf8' });
+      if (recorded.status !== 0) return stop(`Bucket ${id}: the review could not be recorded.`, `${recorded.stdout}${recorded.stderr}`);
+      if (self) out(`Bucket ${id}: the reviewer runs the same command as the builder, so the review is recorded as a self-review; a gate that wants an independent review will ask for one at push time.`);
+      entry.step = 'commit';
+      writeState(root, state);
+    }
+
+    // 3. Commit (the plan row and the staging were done before the review).
+    if (entry.step === 'commit') {
       const commitEnv = { ...process.env, CHANGELOG_BUMP: env.CHANGELOG_BUMP ?? process.env.CHANGELOG_BUMP ?? 'patch', CHANGELOG_ENTRY: env.CHANGELOG_ENTRY ?? process.env.CHANGELOG_ENTRY ?? `${name} (bucket ${id})` };
       const committed = git(root, ['commit', '--quiet', '-m', `${name} (factory bucket ${id})`, '-m', `Built by the script-driven factory. Handoff: ${handoffRelative.replaceAll('\\', '/')}`], commitEnv);
       if (committed.status !== 0) return stop(`Bucket ${id}: git commit failed (a commit hook refused, or git reported an error).`, `${committed.stdout}${committed.stderr}`);
@@ -336,6 +478,8 @@ async function run({ root, env, out }) {
       out(`Bucket ${id} ${name}: built and committed on ${entry.branch}`);
     }
   }
+  const table = writeUsage();
+  if (table) out(`\n${table}`);
   out(`Done: ${built.map((item) => `${item.id} ${item.name}`).join(', ') || 'nothing new'}. Nothing was pushed.`);
   return { status: 'done', built };
 }

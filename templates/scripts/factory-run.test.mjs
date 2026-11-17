@@ -3,16 +3,18 @@
 // handoff files and git are real) but never call a model. A scenario file says what each worker call does.
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { afterEach, describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { markBucketDone, runFactory } from './factory-run.mjs';
+import { markBucketDone, parseReview, parseWorkerOutput, renderUsage, runFactory } from './factory-run.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const DRIVER = join(HERE, 'factory-run.mjs');
 const BUILDER_TEMPLATE = readFileSync(join(HERE, '..', 'agents', 'factory-builder.md'), 'utf8');
+const REVIEWER_TEMPLATE = readFileSync(join(HERE, '..', 'agents', 'reviewer.md'), 'utf8');
+const GATE_SCRIPT = readFileSync(join(HERE, 'check-review-gate.mjs'), 'utf8');
 const ENV = { FACTORY_MODE: 'local', REVIEW_MODE: 'off', FACTORY_PR_LAYOUT: 'stack', FACTORY_UNTRUSTED_TEXT: 'stop' };
 
 /** The fake worker. Runs in the project folder; `scenario` (a JSON file outside the project) says what to do per call. */
@@ -37,7 +39,7 @@ if (step.crashAfterWrite) process.exit(1);
 if (step.exit) process.exit(step.exit);
 const status = execFileSync('git', ['status', '--porcelain', '--untracked-files=all'], { encoding: 'utf8' });
 const changed = status.split(/\\r?\\n/).filter(Boolean).map((line) => line.slice(3).trim()).filter((file) => !file.startsWith('.claude/factory/') && file !== 'PLAN.md' && !(step.hideFromHandoff ?? []).includes(file));
-const kind = step.handoff ?? 'done';
+const kind = step.handoff ?? (role === 'reviewer' ? 'none' : 'done');
 if (kind !== 'none') {
   const lines = ['Changed: ' + (changed.join(', ') || 'nothing'), 'Ran: node check.mjs: exit 0'];
   if (kind !== 'incomplete') lines.push('Done when:', '- done: done (checked)');
@@ -45,6 +47,7 @@ if (kind !== 'none') {
   fs.mkdirSync(path.dirname(handoff), { recursive: true });
   fs.writeFileSync(handoff, lines.join('\\n') + '\\n');
 }
+if (step.say !== undefined || role === 'reviewer') console.log(step.say ?? 'Plan used: yes\\n\\nBlocking: 0');
 `;
 
 const CHECK = `import fs from 'node:fs';
@@ -60,7 +63,7 @@ afterEach(() => {
 const git = (root, ...args) => execFileSync('git', args, { cwd: root, encoding: 'utf8' }).trim();
 
 /** A git project with a two-bucket plan, a project check, the builder template and a worker config. */
-function makeProject({ names = ['Alpha', 'Beta'], scenario = {}, worker = {}, withWorker = true, agents = true } = {}) {
+function makeProject({ names = ['Alpha', 'Beta'], scenario = {}, worker = {}, withWorker = true, agents = true, review = null, gateScript = true } = {}) {
   const base = mkdtempSync(join(tmpdir(), 'factory-run-'));
   roots.push(base);
   const root = join(base, 'project');
@@ -80,10 +83,18 @@ function makeProject({ names = ['Alpha', 'Beta'], scenario = {}, worker = {}, wi
   if (agents) {
     mkdirSync(join(root, '.claude', 'agents'), { recursive: true });
     writeFileSync(join(root, '.claude', 'agents', 'factory-builder.md'), BUILDER_TEMPLATE);
+    if (review) writeFileSync(join(root, '.claude', 'agents', 'reviewer.md'), REVIEWER_TEMPLATE);
+  }
+  if (review && gateScript) {
+    mkdirSync(join(root, 'scripts'), { recursive: true });
+    writeFileSync(join(root, 'scripts', 'check-review-gate.mjs'), GATE_SCRIPT);
   }
   if (withWorker) {
     const command = ['node', 'fake-worker.mjs', '{prompt_file}', '{handoff}', '{bucket}', '{role}', scenarioFile];
-    writeFileSync(join(root, '.claude', 'orchestrator.json'), JSON.stringify({ workers: { builder: { command, tool: 'fake', side: 'local', timeoutSeconds: 20, ...worker } } }, null, 2));
+    const workers = { builder: { command, tool: 'fake', side: 'local', timeoutSeconds: 20, ...worker } };
+    // `review.same` runs the reviewer with exactly the builder's command; otherwise it differs by one extra argument.
+    if (review) workers.reviewer = { ...workers.builder, command: review.same ? command : [...command, '--reviewer'], ...review.worker };
+    writeFileSync(join(root, '.claude', 'orchestrator.json'), JSON.stringify({ workers }, null, 2));
   }
   git(root, 'init', '-q', '-b', 'main');
   git(root, 'config', 'user.email', 'test@example.invalid');
@@ -284,11 +295,19 @@ describe('what keeps a run from starting', () => {
     assert.match((await noSide.run()).problems.join('\n'), /side/i);
   });
 
-  it('needs a reviewer worker when review.mode asks for a review (the reviewer arrives in the next part)', async () => {
+  it('needs a reviewer worker when review.mode asks for a review', async () => {
     const project = makeProject();
     const result = await project.run({ env: { ...ENV, REVIEW_MODE: 'advisory' } });
     assert.equal(result.status, 'not-ready');
     assert.match(result.problems.join('\n'), /reviewer/i);
+    assert.equal(project.calls().length, 0);
+  });
+
+  it('needs the review gate script and the reviewer instructions when a review is asked for', async () => {
+    const project = makeProject({ review: {}, gateScript: false });
+    const result = await project.run({ env: { ...ENV, REVIEW_MODE: 'advisory' } });
+    assert.equal(result.status, 'not-ready');
+    assert.match(result.problems.join('\n'), /check-review-gate/);
     assert.equal(project.calls().length, 0);
   });
 
@@ -297,6 +316,152 @@ describe('what keeps a run from starting', () => {
     const result = await project.run();
     assert.equal(result.status, 'not-ready');
     assert.match(result.problems.join('\n'), /factory-builder/);
+  });
+});
+
+describe('the review', () => {
+  const REVIEW_ENV = { ...ENV, REVIEW_MODE: 'advisory' };
+  const reportOf = (project) => readFileSync(join(project.root, '.claude', 'factory', 'report.md'), 'utf8');
+  const recordOf = (project) => {
+    const dir = join(project.root, '.claude', 'reviews');
+    return existsSync(dir) ? readdirSync(dir).map((file) => readFileSync(join(dir, file), 'utf8')) : [];
+  };
+
+  it('starts a fresh reviewer on the staged change of each bucket, records a clean review and commits', async () => {
+    const project = makeProject({ review: {} });
+    const result = await project.run({ env: REVIEW_ENV });
+    assert.equal(result.status, 'done', JSON.stringify(result));
+    const reviews = project.calls().filter((call) => call.role === 'reviewer');
+    assert.equal(reviews.length, 2);
+    assert.match(reviews[0].prompt, /You are an independent reviewer/);
+    assert.match(reviews[0].prompt, /Done when: file 1\.txt exists/);
+    assert.doesNotMatch(reviews[0].prompt, /file 2\.txt exists/);
+    assert.match(reviews[0].prompt, /git diff --cached/);
+    assert.match(reviews[0].prompt, /\.claude[\\/]factory[\\/]handoff[\\/]1\.md/);
+    assert.ok(reviews[0].promptChars / 4 < 25000);
+    assert.equal(git(project.root, 'log', '--format=%s', 'main..HEAD').split('\n').length, 2);
+    const records = recordOf(project);
+    assert.ok(records.length >= 1, 'a review record was written');
+    assert.ok(records.every((text) => /^Blocking: 0$/m.test(text) && !/^Self-review: yes$/m.test(text)));
+  });
+
+  it('records a self-review when the reviewer runs the same command as the builder', async () => {
+    const project = makeProject({ review: { same: true } });
+    const result = await project.run({ env: REVIEW_ENV });
+    assert.equal(result.status, 'done', JSON.stringify(result));
+    assert.ok(recordOf(project).every((text) => /^Self-review: yes$/m.test(text)));
+    assert.ok(project.output.some((line) => /self-review/i.test(line)));
+  });
+
+  it('sends blocking and [bug] findings to a fixer, then reviews again; a [nit] alone does not stop anything', async () => {
+    const project = makeProject({
+      names: ['Alpha'],
+      review: {},
+      scenario: {
+        '1:reviewer:1': { say: 'Blocking findings\n1. 1.txt:1 wrong. Why: x.\n\nBlocking: 1' },
+        '1:fixer:1': { writes: { '1.txt': 'fixed 1' } },
+        '1:reviewer:2': { say: 'Other findings\n1. [bug] 1.txt:1 unhandled input\n\nBlocking: 0' },
+        '1:fixer:2': { writes: { '1.txt': 'fixed again' } },
+        '1:reviewer:3': { say: 'Other findings\n1. [nit] 1.txt:1 naming\n\nBlocking: 0' },
+      },
+    });
+    const result = await project.run({ env: REVIEW_ENV });
+    assert.equal(result.status, 'done', JSON.stringify(result));
+    const calls = project.calls();
+    assert.deepEqual(calls.map((call) => call.role), ['builder', 'reviewer', 'fixer', 'reviewer', 'fixer', 'reviewer']);
+    assert.match(calls[2].prompt, /1\.txt:1 wrong/);
+    assert.match(calls[4].prompt, /\[bug\] 1\.txt:1 unhandled input/);
+    assert.equal(readFileSync(join(project.root, '1.txt'), 'utf8'), 'fixed again');
+    assert.equal(git(project.root, 'show', 'HEAD:1.txt'), 'fixed again', 'the committed content is the reviewed content');
+  });
+
+  it('stops after three fix rounds when the review never comes clean, and commits nothing', async () => {
+    const project = makeProject({ names: ['Alpha'], review: {}, scenario: { '1:reviewer': { say: 'Blocking: 2' } } });
+    const result = await project.run({ env: REVIEW_ENV });
+    assert.equal(result.status, 'stopped');
+    assert.equal(project.calls().filter((call) => call.role === 'reviewer').length, 4);
+    assert.equal(project.calls().filter((call) => call.role === 'fixer').length, 3);
+    assert.match(reportOf(project), /after 3 fix rounds/);
+    assert.equal(git(project.root, 'log', '--format=%s', 'main..HEAD'), '');
+  });
+
+  it('stops when the reviewer changed a file: a reviewer only reads', async () => {
+    const project = makeProject({ names: ['Alpha'], review: {}, scenario: { '1:reviewer:1': { writes: { 'sneaky.txt': 'x' } } } });
+    const result = await project.run({ env: REVIEW_ENV });
+    assert.equal(result.status, 'stopped');
+    assert.match(reportOf(project), /reviewer changed/i);
+    assert.equal(git(project.root, 'log', '--format=%s', 'main..HEAD'), '');
+  });
+
+  it('stops when the report has no "Blocking: <number>" line, and a second run reviews again without rebuilding', async () => {
+    const project = makeProject({ names: ['Alpha'], review: {}, scenario: { '1:reviewer:1': { say: 'looks fine to me' } } });
+    assert.equal((await project.run({ env: REVIEW_ENV })).status, 'stopped');
+    assert.match(reportOf(project), /Blocking: <number>/);
+    assert.equal((await project.run({ env: REVIEW_ENV })).status, 'done');
+    assert.deepEqual(project.calls().map((call) => call.role), ['builder', 'reviewer', 'reviewer']);
+  });
+
+  it('a failing reviewer process stops the run', async () => {
+    const project = makeProject({ names: ['Alpha'], review: {}, scenario: { '1:reviewer:1': { exit: 2 } } });
+    assert.equal((await project.run({ env: REVIEW_ENV })).status, 'stopped');
+    assert.match(reportOf(project), /reviewer worker failed/);
+  });
+
+  it('reads the Blocking line and the [bug] findings of a report', () => {
+    assert.deepEqual(parseReview('x\n1. [bug] a\n2. [nit] b\n- [bug] c\n\nBlocking: 3\n'), { blocking: 3, bugs: 2 });
+    assert.equal(parseReview('no count here').blocking, null);
+    assert.equal(parseReview('Blocking: 1\nthen\nBlocking: 0').blocking, 0, 'the last line counts');
+  });
+});
+
+describe('usage', () => {
+  const claudeResult = { type: 'result', subtype: 'success', result: 'Plan used: yes\n\nBlocking: 0', num_turns: 4, total_cost_usd: 0.31, usage: { input_tokens: 100, cache_creation_input_tokens: 100, cache_read_input_tokens: 1000, output_tokens: 10 } };
+
+  it('reads turns and tokens from the JSON result Claude Code prints, and the text from its result field', () => {
+    const parsed = parseWorkerOutput(JSON.stringify(claudeResult));
+    assert.equal(parsed.text, claudeResult.result);
+    assert.deepEqual(parsed.usage, { turns: 4, input: 100, cacheWrite: 100, cacheRead: 1000, output: 10, cost: 0.31 });
+    const lines = parseWorkerOutput(`{"type":"system"}\n${JSON.stringify(claudeResult)}\n`);
+    assert.equal(lines.usage.turns, 4);
+  });
+
+  it('leaves usage unknown (null), never guessed, for any other output', () => {
+    assert.deepEqual(parseWorkerOutput('just text\nBlocking: 0'), { text: 'just text\nBlocking: 0', usage: null });
+    assert.equal(parseWorkerOutput('{"type":"result"}').usage, null);
+    assert.equal(parseWorkerOutput('{ broken').usage, null);
+  });
+
+  it('shows paid and local workers in two tables; paid tokens get equivalents, local ones stay raw counts', () => {
+    const table = renderUsage([
+      { role: 'builder', tool: 'claude-code', side: 'paid', seconds: 10, usage: { turns: 4, input: 100, cacheWrite: 100, cacheRead: 1000, output: 10 } },
+      { role: 'builder', tool: 'opencode', side: 'local', seconds: 20, usage: { turns: 7, input: 5000, cacheWrite: 0, cacheRead: 0, output: 900 } },
+      { role: 'reviewer', tool: 'opencode', side: 'local', seconds: 5, usage: null },
+    ]);
+    assert.match(table, /### Paid models/);
+    assert.match(table, /### Local models/);
+    assert.match(table, /\| builder \| claude-code \| 1 \| 10 \| 4 \| 100 \| 100 \| 1,000 \| 10 \| 375 \| 0 \|/);
+    assert.match(table, /\| builder \| opencode \| 1 \| 20 \| 7 \| 5,000 \| 900 \| 0 \|/);
+    assert.match(table, /\| reviewer \| opencode \| 1 \| 5 \| 0 \| 0 \| 0 \| 1 \|/);
+    assert.equal(renderUsage([]), '');
+  });
+
+  it('writes usage.jsonl with the parsed usage and ends the run with usage.md, paid and local apart', async () => {
+    const project = makeProject({ names: ['Alpha'], review: { worker: { side: 'paid', tool: 'claude-code' } }, scenario: { '1:reviewer:1': { say: JSON.stringify(claudeResult) } } });
+    const result = await project.run({ env: { ...ENV, REVIEW_MODE: 'advisory' } });
+    assert.equal(result.status, 'done', JSON.stringify(result));
+    const records = readFileSync(join(project.root, '.claude', 'factory', 'usage.jsonl'), 'utf8').split('\n').filter(Boolean).map((line) => JSON.parse(line));
+    assert.equal(records.find((record) => record.role === 'reviewer').usage.turns, 4);
+    assert.equal(records.find((record) => record.role === 'builder').usage, null);
+    const table = readFileSync(join(project.root, '.claude', 'factory', 'usage.md'), 'utf8');
+    assert.match(table, /### Paid models[\s\S]*claude-code/);
+    assert.match(table, /### Local models[\s\S]*fake/);
+    assert.ok(project.output.join('\n').includes('### Paid models'));
+  });
+
+  it('also writes usage.md when the run stops', async () => {
+    const project = makeProject({ scenario: { '1:builder:1': { exit: 3 } } });
+    await project.run();
+    assert.match(readFileSync(join(project.root, '.claude', 'factory', 'usage.md'), 'utf8'), /### Local models/);
   });
 });
 
