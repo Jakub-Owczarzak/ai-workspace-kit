@@ -93,6 +93,15 @@
       }
     },
     {
+      "id": "local-llm-orchestrator",
+      "group": "factory",
+      "title": "Script-driven factory with local workers (experimental)",
+      "what": "A script, not a model, runs the factory flow (build, checks, commit) and starts a model only as a short-lived worker with a small prompt, so a small local model cannot fill its context or loop.",
+      "impact": "Installs one script and needs a worker file (.claude/orchestrator.json). Local mode only for now: it never pushes or opens a pull request. Your existing factory is not changed and keeps working. Experimental and tested with fake workers so far.",
+      "options": ["factory-driver"],
+      "controls": {}
+    },
+    {
       "id": "token-consumption-watcher",
       "group": "factory",
       "title": "Token consumption watcher",

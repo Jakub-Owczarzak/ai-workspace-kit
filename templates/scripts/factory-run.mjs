@@ -1,0 +1,401 @@
+#!/usr/bin/env node
+// Script-driven factory (experimental): a script, not a model, carries an approved PLAN.md through build, verify and
+// commit. Models are only short-lived workers that the script starts, each in a fresh process with a small prompt file.
+//
+//   node scripts/factory-run.mjs [--root <dir>]
+//
+// What the script does itself: the preflight and the baseline (through factory-guard.mjs), the branches, the prompts,
+// the checks, the handoff check, staging, the commit and the plan row. What a worker does: builds the bucket, or fixes
+// what the script found wrong. The script judges the result by the handoff file and the project's own checks, never
+// by what a worker says about itself. A judgment it cannot make (a blocked builder, checks that stay red, a file nobody
+// listed) is a stop with a report, not a guess.
+//
+// Settings: `.claude/orchestrator.json` names the command of each worker as a list (the program and its arguments, no
+// shell), with `tool`, `side` ("paid" or "local") and `timeoutSeconds`. Placeholders in the arguments: {prompt_file},
+// {handoff}, {bucket}, {role}, {cwd}. The roles are `builder` and `fixer` (the fixer falls back to the builder).
+// Everything else comes from the same controls as the interactive factory (`factory.mode`, `factory.prLayout`,
+// `factory.untrustedText`, `review.mode`).
+//
+// Limits, on purpose: local mode only for now (nothing is pushed, no pull request is opened); the reviewer, the
+// pull request text and the final usage table are not here yet; the "Verify by" line of a bucket is prose and is not run.
+// The script never merges, deploys, pushes or skips a hook.
+import { spawn, spawnSync } from 'node:child_process';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { cleanCiLog, handoffPath, handoffProblems, isProtectedBranch, planExcerpt, preflight, projectCommands, recordBaseline, writeFactoryText, writeReport } from './factory-guard.mjs';
+import { loadWorkflowConfig } from './workflow-config.mjs';
+
+const FACTORY_DIR = join('.claude', 'factory');
+const MAX_FIX_ROUNDS = 3;
+const DEFAULT_TIMEOUT_SECONDS = 900;
+const CHECKS = ['lint', 'typecheck', 'test'];
+
+// ---- Settings --------------------------------------------------------------------------------------------------
+
+/** `.claude/orchestrator.json`: `{ workers, problems }`. A worker is `{ command, tool, side, timeoutSeconds }`. */
+export function loadOrchestratorConfig(root) {
+  const path = join(root, '.claude', 'orchestrator.json');
+  if (!existsSync(path)) return { workers: {}, problems: ['.claude/orchestrator.json not found. It names the command that runs each worker.'] };
+  let data;
+  try {
+    data = JSON.parse(readFileSync(path, 'utf8'));
+  } catch {
+    return { workers: {}, problems: ['.claude/orchestrator.json is not valid JSON.'] };
+  }
+  const workers = {};
+  const problems = [];
+  for (const [role, worker] of Object.entries(data?.workers ?? {})) {
+    const label = `.claude/orchestrator.json, workers.${role}`;
+    const command = worker?.command;
+    if (!Array.isArray(command) || command.length === 0 || !command.every((part) => typeof part === 'string')) {
+      problems.push(`${label}: "command" must be a list of strings (the program, then its arguments), not one text.`);
+    } else if (!['paid', 'local'].includes(worker.side)) {
+      problems.push(`${label}: "side" must be "paid" or "local".`);
+    } else {
+      const seconds = Number(worker.timeoutSeconds);
+      workers[role] = { command, tool: String(worker.tool ?? command[0]), side: worker.side, timeoutSeconds: seconds > 0 ? seconds : DEFAULT_TIMEOUT_SECONDS };
+    }
+  }
+  if (!data?.workers?.builder) problems.push('.claude/orchestrator.json has no "builder" worker.');
+  return { workers, problems };
+}
+
+const workerFor = (workers, role) => workers[role] ?? (role === 'fixer' ? workers.builder : undefined);
+
+// ---- Small helpers ---------------------------------------------------------------------------------------------
+
+const slug = (text) => String(text).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40);
+
+function git(root, args, env = process.env) {
+  const result = spawnSync('git', args, { cwd: root, encoding: 'utf8', env });
+  return { status: result.error ? 1 : (result.status ?? 1), stdout: result.stdout ?? '', stderr: result.stderr ?? '' };
+}
+
+/** Every changed or new file outside the factory's own folder, one path each (renames count both names). */
+function changedFiles(root) {
+  const entries = git(root, ['status', '--porcelain', '-z', '--untracked-files=all']).stdout.split('\0').filter(Boolean);
+  const files = [];
+  for (let index = 0; index < entries.length; index += 1) {
+    files.push(entries[index].slice(3));
+    if (/[RC]/.test(entries[index].slice(0, 2))) files.push(entries[(index += 1)]);
+  }
+  return files.filter((file) => file && !file.replaceAll('\\', '/').startsWith('.claude/factory/'));
+}
+
+/** The plan with one bucket's status cell replaced by `done: <text>`; every other byte stays. Null when the row is missing. */
+export function markBucketDone(planText, id, text) {
+  const parts = String(planText).split(/(\r?\n)/);
+  let inMap = false;
+  const row = new RegExp(`^\\|\\s*${String(id).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s*\\|`);
+  for (let index = 0; index < parts.length; index += 2) {
+    const line = parts[index];
+    if (/^##\s+Bucket map\s*$/i.test(line.trim())) inMap = true;
+    else if (inMap && /^#{1,6}\s/.test(line.trim())) inMap = false;
+    if (inMap && row.test(line.trim())) {
+      parts[index] = line.replace(/\|[^|]*\|(\s*)$/, `| done: ${String(text).replaceAll('|', '/')} |$1`);
+      return parts.join('');
+    }
+  }
+  return null;
+}
+
+const statePath = (root) => join(root, FACTORY_DIR, 'driver-state.json');
+
+function readState(root) {
+  try {
+    const state = JSON.parse(readFileSync(statePath(root), 'utf8'));
+    return { buckets: {}, ...state };
+  } catch {
+    return { buckets: {} };
+  }
+}
+
+function writeState(root, state) {
+  mkdirSync(join(root, FACTORY_DIR), { recursive: true });
+  writeFileSync(statePath(root), `${JSON.stringify(state, null, 2)}\n`);
+}
+
+function builderInstructions(root) {
+  for (const relative of [join('.claude', 'agents', 'factory-builder.md'), join('.claude', 'workspace-kit', 'templates', 'agents', 'factory-builder.md')]) {
+    const path = join(root, relative);
+    if (existsSync(path)) return readFileSync(path, 'utf8').replace(/^---[\s\S]*?\n---\s*/, '').trim();
+  }
+  return null;
+}
+
+// ---- Workers ---------------------------------------------------------------------------------------------------
+
+/** Starts one worker as a fresh process (no shell) and waits for it, with a time limit. Never throws. */
+function runWorker({ root, args, timeoutSeconds }) {
+  return new Promise((resolve) => {
+    const started = Date.now();
+    let settled = false;
+    let timedOut = false;
+    let output = '';
+    const finish = (exit, extra = '') => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve({ exit, timedOut, output: output + extra, seconds: Math.round((Date.now() - started) / 100) / 10 });
+    };
+    let child;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      child?.kill();
+    }, timeoutSeconds * 1000);
+    try {
+      child = spawn(args[0], args.slice(1), { cwd: root, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
+    } catch (error) {
+      finish(1, String(error.message));
+      return;
+    }
+    const keep = (chunk) => {
+      output = (output + chunk).slice(-200000);
+    };
+    child.stdout.on('data', keep);
+    child.stderr.on('data', keep);
+    child.on('error', (error) => finish(1, String(error.message)));
+    child.on('close', (code) => finish(code ?? 1));
+  });
+}
+
+// ---- The run ---------------------------------------------------------------------------------------------------
+
+/**
+ * Builds every pending bucket of PLAN.md in local mode. Returns `{ status, problems?, reason?, built? }` where status is
+ * `done`, `stopped` (a report was written) or `not-ready` (nothing was changed). `out(line)` prints progress.
+ */
+export async function runFactory({ root, env = process.env, out = console.log }) {
+  try {
+    return await run({ root, env, out });
+  } catch (error) {
+    writeReport(root, { reason: `The driver hit an unexpected error: ${error.message}`, details: String(error.stack ?? '') });
+    out(`Stopped: the driver hit an unexpected error: ${error.message}`);
+    return { status: 'stopped', reason: error.message };
+  }
+}
+
+async function run({ root, env, out }) {
+  const settings = loadWorkflowConfig(root, env);
+  const control = (name) => settings.controls[name].value;
+  const orchestrator = loadOrchestratorConfig(root);
+  const state = readState(root);
+  const pre = preflight(root, { env });
+  const inProgress = Object.entries(state.buckets).filter(([, bucket]) => bucket.step && bucket.step !== 'done');
+  const resuming = inProgress.length > 0;
+
+  const problems = [...orchestrator.problems];
+  for (const problem of pre.problems) {
+    // A run that stopped half way leaves changes on its branch, and a bucket whose plan row is already done but not committed.
+    if (resuming && /^There are uncommitted changes/.test(problem) && inProgress.some(([, bucket]) => bucket.branch === pre.branch)) continue;
+    if (resuming && /^Every bucket is done/.test(problem)) continue;
+    problems.push(problem);
+  }
+  if (pre.mode === 'pr') problems.push('The driver works in local mode only for now (factory.mode is pr). Set factory.mode to local.');
+  if (control('review.mode') !== 'off' && !orchestrator.workers.reviewer) {
+    problems.push(`review.mode is ${control('review.mode')}, so a reviewer worker is needed (workers.reviewer in .claude/orchestrator.json). Set review.mode to off, or add one.`);
+  }
+  const instructions = builderInstructions(root);
+  if (!instructions) problems.push('The builder instructions were not found (.claude/agents/factory-builder.md). Install the factory-core option.');
+  if (problems.length) {
+    for (const problem of problems) out(`problem: ${problem}`);
+    return { status: 'not-ready', problems };
+  }
+
+  const todo = [...pre.buckets];
+  for (const [id, bucket] of inProgress) if (!todo.some((item) => item.id === id)) todo.unshift({ id, name: bucket.name });
+  const planText = readFileSync(join(root, 'PLAN.md'), 'utf8');
+  const planName = slug(planText.match(/^#\s+(?:Plan:\s*)?(.+)$/m)?.[1] ?? 'plan');
+  const layout = control('factory.prLayout');
+  const untrusted = control('factory.untrustedText');
+  const agentsText = existsSync(join(root, 'AGENTS.md')) ? readFileSync(join(root, 'AGENTS.md'), 'utf8') : '';
+  if (!existsSync(statePath(root))) recordBaseline(root);
+  let baseline = {};
+  try {
+    baseline = JSON.parse(readFileSync(join(root, FACTORY_DIR, 'baseline.json'), 'utf8'));
+  } catch {
+    // No baseline: every failing check counts as this run's.
+  }
+
+  const stop = (reason, details = '') => {
+    writeState(root, state);
+    writeReport(root, { reason, details });
+    out(`Stopped: ${reason}`);
+    out(`Report: ${join(FACTORY_DIR, 'report.md')}`);
+    return { status: 'stopped', reason };
+  };
+
+  const built = [];
+  for (const item of todo) {
+    const { id, name } = item;
+    const entry = (state.buckets[id] ??= { name, step: 'build', calls: {}, fixRounds: 0 });
+    entry.name = name;
+    entry.branch ??= layout === 'single' ? `factory/${planName}` : `factory/${slug(id)}-${slug(name)}`;
+    const handoff = handoffPath(root, id);
+    const handoffRelative = join(FACTORY_DIR, 'handoff', `${String(id).replace(/[^\w.-]+/g, '-')}.md`);
+
+    // 1. The branch.
+    if (isProtectedBranch(entry.branch, pre.defaultBranch)) return stop(`Bucket ${id}: ${entry.branch} is a protected branch name.`);
+    if (git(root, ['branch', '--show-current']).stdout.trim() !== entry.branch) {
+      const exists = git(root, ['rev-parse', '--verify', '--quiet', `refs/heads/${entry.branch}`]).status === 0;
+      const switched = git(root, exists ? ['switch', '--quiet', entry.branch] : ['switch', '--quiet', '-c', entry.branch]);
+      if (switched.status !== 0) return stop(`Bucket ${id}: could not switch to ${entry.branch}.`, switched.stderr);
+    }
+    writeState(root, state);
+    out(`Bucket ${id} ${name}: branch ${entry.branch}`);
+
+    // One worker call: the prompt file, the process, the log and the usage record.
+    const callWorker = async (role, problemText) => {
+      const worker = workerFor(orchestrator.workers, role);
+      entry.calls[role] = (entry.calls[role] ?? 0) + 1;
+      const number = entry.calls[role];
+      const partly = role === 'builder' && number > 1 ? 'The files of this bucket may already be partly changed by an earlier attempt: run `git status` and `git diff` first and continue from there; do not start over.\n\n' : '';
+      const commands = Object.entries(projectCommands(agentsText)).map(([key, command]) => `- ${key}: ${command}`).join('\n') || '- (none found in AGENTS.md)';
+      const task = role === 'fixer' ? `Fix bucket ${id} (${name}). The script found this wrong:\n\n${problemText}\n\nFix the cause, run the checks again and write the handoff file again (the whole report).` : `Build bucket ${id} (${name}).`;
+      const prompt = [
+        `# Factory worker task: ${task.split('\n')[0]}`,
+        '',
+        instructions,
+        '',
+        '## This run',
+        `- Project folder: ${root}`,
+        `- Branch: ${entry.branch} (do not switch branches and do not change git state)`,
+        `- Bucket id: ${id}`,
+        `- Handoff file: ${handoffRelative}`,
+        `- factory.untrustedText: ${untrusted}`,
+        '- Project commands:',
+        commands,
+        '',
+        '## Your task',
+        '',
+        partly + (role === 'fixer' ? task : 'Build the bucket whose plan follows.'),
+        '',
+        '## The plan for this bucket',
+        '',
+        planExcerpt(planText, id),
+        '',
+      ].join('\n');
+      const promptFile = writeFactoryText(join(root, FACTORY_DIR, 'prompts', `${String(id).replace(/[^\w.-]+/g, '-')}-${role}-${number}.md`), prompt);
+      const values = { '{prompt_file}': promptFile, '{handoff}': handoff, '{bucket}': String(id), '{role}': role, '{cwd}': root };
+      const args = worker.command.map((part) => Object.entries(values).reduce((text, [key, value]) => text.replaceAll(key, value), part));
+      writeState(root, state);
+      const result = await runWorker({ root, args, timeoutSeconds: worker.timeoutSeconds });
+      const logFile = join(root, FACTORY_DIR, 'logs', `${String(id).replace(/[^\w.-]+/g, '-')}-${role}-${number}.log`);
+      mkdirSync(dirname(logFile), { recursive: true });
+      writeFileSync(logFile, result.output);
+      appendFileSync(join(root, FACTORY_DIR, 'usage.jsonl'), `${JSON.stringify({ at: new Date().toISOString(), bucket: String(id), role, round: number, tool: worker.tool, side: worker.side, exit: result.exit, timedOut: result.timedOut, seconds: result.seconds, promptChars: prompt.length, usage: null })}\n`);
+      if (result.timedOut) return { reason: `the ${role} worker ran past its time limit of ${worker.timeoutSeconds} s and was stopped.`, details: result.output };
+      if (result.exit !== 0) return { reason: `the ${role} worker failed (exit code ${result.exit}).`, details: result.output };
+      return null;
+    };
+
+    // 2. Build, then verify and fix.
+    if (entry.step === 'build') {
+      const failure = await callWorker('builder', null);
+      if (failure) return stop(`Bucket ${id}: ${failure.reason}`, failure.details);
+      entry.step = 'verify';
+      writeState(root, state);
+    }
+    // A stop in this loop means the last attempt cannot be judged again as it is: the next run builds the bucket afresh.
+    const stopAndRestart = (reason, details) => {
+      entry.step = 'build';
+      entry.fixRounds = 0;
+      return stop(reason, details);
+    };
+    while (entry.step === 'verify') {
+      const verdict = assess({ root, handoff, agentsText, baseline });
+      if (verdict.kind === 'ok') {
+        entry.step = 'commit';
+        writeState(root, state);
+        break;
+      }
+      if (verdict.kind === 'blocked') return stopAndRestart(`Bucket ${id}: the builder is blocked: ${verdict.question}`, verdict.details);
+      if (verdict.kind === 'stop') return stopAndRestart(`Bucket ${id}: ${verdict.reason}`, verdict.details);
+      if (entry.fixRounds >= MAX_FIX_ROUNDS) return stopAndRestart(`Bucket ${id}: still failing after ${MAX_FIX_ROUNDS} fix rounds: ${verdict.summary}`, verdict.text);
+      entry.fixRounds += 1;
+      const failure = await callWorker('fixer', verdict.text);
+      if (failure) return stopAndRestart(`Bucket ${id}: ${failure.reason}`, failure.details);
+    }
+
+    // 3. Plan row, staging, commit.
+    if (entry.step === 'commit') {
+      const files = changedFiles(root).filter((file) => file !== 'PLAN.md');
+      const current = readFileSync(join(root, 'PLAN.md'), 'utf8');
+      const marked = markBucketDone(current, id, `built by the driver, ${files.length} file${files.length === 1 ? '' : 's'}`);
+      if (marked === null) return stop(`Bucket ${id}: its row was not found in the bucket map of PLAN.md.`);
+      writeFileSync(join(root, 'PLAN.md'), marked);
+      const staged = git(root, ['add', '-A', '--', 'PLAN.md', ...files]);
+      if (staged.status !== 0) return stop(`Bucket ${id}: git add failed.`, staged.stderr);
+      const commitEnv = { ...process.env, CHANGELOG_BUMP: env.CHANGELOG_BUMP ?? process.env.CHANGELOG_BUMP ?? 'patch', CHANGELOG_ENTRY: env.CHANGELOG_ENTRY ?? process.env.CHANGELOG_ENTRY ?? `${name} (bucket ${id})` };
+      const committed = git(root, ['commit', '--quiet', '-m', `${name} (factory bucket ${id})`, '-m', `Built by the script-driven factory. Handoff: ${handoffRelative.replaceAll('\\', '/')}`], commitEnv);
+      if (committed.status !== 0) return stop(`Bucket ${id}: git commit failed (a commit hook refused, or git reported an error).`, `${committed.stdout}${committed.stderr}`);
+      entry.step = 'done';
+      writeState(root, state);
+      built.push({ id, name, branch: entry.branch });
+      out(`Bucket ${id} ${name}: built and committed on ${entry.branch}`);
+    }
+  }
+  out(`Done: ${built.map((item) => `${item.id} ${item.name}`).join(', ') || 'nothing new'}. Nothing was pushed.`);
+  return { status: 'done', built };
+}
+
+/**
+ * The script's own verdict on a bucket after a worker call: `ok`, `blocked` (the worker asked a question), `fix` (send a
+ * fixer the text) or `stop` (nothing a worker can fix).
+ */
+function assess({ root, handoff, agentsText, baseline }) {
+  if (!existsSync(handoff)) return { kind: 'stop', reason: `the worker finished without writing its handoff file (${handoff}).`, details: '' };
+  const text = readFileSync(handoff, 'utf8');
+  const blocked = text.match(/^Status:\s*blocked:?\s*(.*)$/im);
+  if (blocked) return { kind: 'blocked', question: blocked[1].trim() || '(no question given)', details: text };
+  const flaws = handoffProblems(text);
+  if (flaws.length) return { kind: 'fix', summary: 'the handoff file', text: `The handoff file is not usable:\n${flaws.join('\n')}` };
+
+  const failing = [];
+  for (const name of CHECKS) {
+    const command = projectCommands(agentsText)[name];
+    if (!command) continue;
+    const result = spawnSync(command, { cwd: root, shell: true, encoding: 'utf8', timeout: 600000 });
+    const exit = result.status ?? 1;
+    const before = baseline?.commands?.[name]?.exit ?? 0;
+    if (exit !== 0 && before === 0) failing.push({ command, exit, output: `${result.stdout ?? ''}${result.stderr ?? ''}` });
+  }
+  if (failing.length) {
+    const body = failing.map((item) => `$ ${item.command}  (exit ${item.exit})\n${cleanCiLog(item.output, { lines: 40 })}`).join('\n\n');
+    return { kind: 'fix', summary: failing.map((item) => item.command).join(', '), text: body };
+  }
+
+  // The part of the handoff from "Changed:" up to the next section label.
+  const from = text.search(/^Changed:/m);
+  const rest = from === -1 ? '' : text.slice(from);
+  const next = rest.slice(1).search(/^(Ran|Done when|Notes|Status):/m);
+  const listed = (next === -1 ? rest : rest.slice(0, next + 1)).replaceAll('\\', '/');
+  const unlisted = changedFiles(root).filter((file) => file !== 'PLAN.md' && !listed.includes(file.replaceAll('\\', '/')));
+  if (unlisted.length) return { kind: 'stop', reason: `files changed that the handoff does not list: ${unlisted.join(', ')}. Nothing was staged.`, details: text };
+  return { kind: 'ok' };
+}
+
+// ---- Command line ----------------------------------------------------------------------------------------------
+
+async function main(argv) {
+  const at = argv.indexOf('--root');
+  const root = at !== -1 && argv[at + 1] ? argv[at + 1] : process.cwd();
+  const result = await runFactory({ root });
+  return result.status === 'done' ? 0 : 1;
+}
+
+/** True when started directly, also through a symlink or a short Windows path (see the other shipped scripts). */
+function startedDirectly() {
+  try {
+    return realpathSync.native(process.argv[1]) === realpathSync.native(fileURLToPath(import.meta.url));
+  } catch {
+    return false;
+  }
+}
+
+if (process.argv[1] && startedDirectly()) {
+  main(process.argv.slice(2)).then((code) => {
+    process.exitCode = code;
+  });
+}

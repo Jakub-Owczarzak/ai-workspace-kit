@@ -17,7 +17,7 @@ A **variant** is a profile (**Solo**, **Team** or **Org**), with or without the 
 
 **How you change things.** Every ✅ and ⬜ row is yours to switch. A *feature* (option) is chosen in the setup questions, or later by editing the `enabled` list in `.claude/workspace-kit/choices.json` and running `node .claude/workspace-kit/bin/cli.mjs apply --choices .claude/workspace-kit/choices.json`. A *setting* (control) is changed with `overrides` in `.claude/workflow.json` (for example `"factory.mode": "pr"`), or for one command with the environment variable in the last column (for example `FACTORY_MODE=pr`). The *fixed safeguards* below are not settings.
 
-<details><summary>Features you can switch on or off (38)</summary>
+<details><summary>Features you can switch on or off (39)</summary>
 
 **Rules**
 
@@ -65,6 +65,7 @@ A **variant** is a profile (**Solo**, **Team** or **Org**), with or without the 
 | Review gate (`review-gate`) | ✅ | ✅ | ✅ | 🔒 | 🔒 | 🔒 |   |
 | Reviewer guard: keep the reviewer read-only (`check.reviewer-guard`) *new in 0.4.0* | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | `review-gate` |
 | Factory guard and builder (`factory-core`) | ⬜ | ⬜ | ⬜ | 🔒 | 🔒 | 🔒 | `check.static` |
+| Script-driven factory (experimental) (`factory-driver`) *new in 0.6.0* | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | `factory-core` |
 | Token consumption watcher (`check.token-watcher`) *new in 0.6.0* | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ |   |
 | Screenshot helper (`check.e2e-shots`) | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ |   |
 | Config checks (`check.static`) | ✅ | ✅ | ✅ | 🔒 | 🔒 | 🔒 |   |
