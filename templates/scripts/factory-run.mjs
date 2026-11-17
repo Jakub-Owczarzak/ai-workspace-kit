@@ -161,7 +161,36 @@ export function parseWorkerOutput(output) {
       : null;
     return { text: result.result, usage };
   }
-  return { text, usage: null };
+  return parseOpenCodeEvents(text) ?? { text, usage: null };
+}
+
+/** OpenCode's `--format json`: one event per line; each model turn ends with a `step_finish` that carries its tokens. */
+function parseOpenCodeEvents(output) {
+  const events = [];
+  for (const line of output.split(/\r?\n/)) {
+    if (!line.startsWith('{')) continue;
+    try {
+      events.push(JSON.parse(line));
+    } catch {
+      // A line that is not an event (a warning, a broken line) is skipped.
+    }
+  }
+  const finishes = events.filter((event) => event?.type === 'step_finish' && event.part?.tokens);
+  if (!finishes.length) return null;
+  const number = (value) => (Number.isFinite(Number(value)) ? Number(value) : 0);
+  const usage = { turns: finishes.length, input: 0, cacheWrite: 0, cacheRead: 0, output: 0, cost: 0 };
+  for (const { part } of finishes) {
+    usage.input += number(part.tokens.input);
+    usage.output += number(part.tokens.output) + number(part.tokens.reasoning);
+    usage.cacheRead += number(part.tokens.cache?.read);
+    usage.cacheWrite += number(part.tokens.cache?.write);
+    usage.cost += number(part.cost);
+  }
+  // The reply is what the last message said: its text parts in order.
+  const texts = events.filter((event) => event?.type === 'text' && typeof event.part?.text === 'string');
+  const lastMessage = texts.at(-1)?.part.messageID;
+  const reply = texts.filter((event) => event.part.messageID === lastMessage).map((event) => event.part.text).join('');
+  return { text: reply, usage };
 }
 
 /** What the reviewer said: the last `Blocking: <n>` line (null when there is none) and the number of [bug] findings. */
@@ -185,14 +214,14 @@ export function renderUsage(records) {
     const mine = records.filter((record) => record.side === side);
     if (!mine.length) continue;
     const roles = [...new Set(mine.map((record) => record.role))];
-    const lines = [`### ${side === 'paid' ? 'Paid models' : 'Local models (cost: electricity only)'}`, '', side === 'paid' ? '| Step | Tool | Calls | Seconds | Turns | Input | Cache write | Cache read | Output | Input-equivalents (assumed ratios) | Not measured |' : '| Step | Tool | Calls | Seconds | Turns | Input | Output | Not measured |', side === 'paid' ? '|---|---|--:|--:|--:|--:|--:|--:|--:|--:|--:|' : '|---|---|--:|--:|--:|--:|--:|--:|'];
+    const lines = [`### ${side === 'paid' ? 'Paid models' : 'Local models (cost: electricity only)'}`, '', side === 'paid' ? '| Step | Tool | Calls | Seconds | Turns | Input | Cache write | Cache read | Output | Input-equivalents (assumed ratios) | Not measured |' : '| Step | Tool | Calls | Seconds | Turns | Input | Cache read | Output | Not measured |', side === 'paid' ? '|---|---|--:|--:|--:|--:|--:|--:|--:|--:|--:|' : '|---|---|--:|--:|--:|--:|--:|--:|--:|'];
     for (const role of roles) {
       const rows = mine.filter((record) => record.role === role);
       const sum = (key) => rows.reduce((total, record) => total + (record.usage?.[key] ?? 0), 0);
       const unmeasured = rows.filter((record) => !record.usage).length;
       const cells = [role, [...new Set(rows.map((record) => record.tool))].join(', '), rows.length, whole(rows.reduce((total, record) => total + (record.seconds ?? 0), 0)), whole(sum('turns')), whole(sum('input'))];
       if (side === 'paid') cells.push(whole(sum('cacheWrite')), whole(sum('cacheRead')), whole(sum('output')), whole(sum('input') + EQUIVALENT.cacheWrite * sum('cacheWrite') + EQUIVALENT.cacheRead * sum('cacheRead') + EQUIVALENT.output * sum('output')));
-      else cells.push(whole(sum('output')));
+      else cells.push(whole(sum('cacheRead')), whole(sum('output')));
       cells.push(unmeasured);
       lines.push(`| ${cells.join(' | ')} |`);
     }
@@ -206,6 +235,17 @@ function readUsageRecords(root) {
     return readFileSync(join(root, FACTORY_DIR, 'usage.jsonl'), 'utf8').split('\n').filter(Boolean).map((line) => JSON.parse(line));
   } catch {
     return [];
+  }
+}
+
+/** True when the project's pre-commit hook takes care of the changelog (the kit's hook does). */
+function changelogHook(root) {
+  const configured = git(root, ['config', 'core.hooksPath']).stdout.trim();
+  const folder = configured ? join(root, configured) : join(root, git(root, ['rev-parse', '--git-path', 'hooks']).stdout.trim());
+  try {
+    return /changelog/i.test(readFileSync(join(folder, 'pre-commit'), 'utf8'));
+  } catch {
+    return false;
   }
 }
 
@@ -367,6 +407,7 @@ async function run({ root, env, out }) {
         `- Bucket id: ${id}`,
         `- Handoff file: ${handoffRelative}`,
         `- factory.untrustedText: ${untrusted}`,
+        '- Do not edit CHANGELOG.md and do not run git add, git commit or the changelog skill: the script writes the changelog entry and makes the commit.',
         '- Project commands:',
         commands,
         '',
@@ -421,8 +462,15 @@ async function run({ root, env, out }) {
       return null;
     };
     entry.reviewRounds ??= 0;
+    // Records a clean review of the staged content (the review gate ties a record to the staged tree).
+    const recordReview = (review, suffix) => spawnSync('node', ['scripts/check-review-gate.mjs', 'record', '--blocking', '0', '--summary', `Reviewed by the ${review.tool} worker (script-driven factory)${suffix}`, '--findings-file', review.findings, ...(review.self ? ['--self-review'] : [])], { cwd: root, encoding: 'utf8' });
     while (entry.step === 'verify' || entry.step === 'review') {
       if (entry.step === 'verify') {
+        // The commit hook writes the changelog line; a line a worker wrote by hand would make the hook refuse the commit.
+        if (changelogHook(root) && changedFiles(root).includes('CHANGELOG.md')) {
+          git(root, ['checkout', 'HEAD', '--', 'CHANGELOG.md']);
+          out(`Bucket ${id}: CHANGELOG.md was changed by a worker; put back to its committed text, because the commit hook writes the entry.`);
+        }
         const verdict = assess({ root, handoff, agentsText, baseline });
         if (verdict.kind === 'ok') {
           const problem = stageBucket();
@@ -460,7 +508,8 @@ async function run({ root, env, out }) {
         continue;
       }
       const self = JSON.stringify(workerFor(orchestrator.workers, 'reviewer').command) === JSON.stringify(orchestrator.workers.builder.command);
-      const recorded = spawnSync('node', ['scripts/check-review-gate.mjs', 'record', '--blocking', '0', '--summary', `Reviewed by the ${workerFor(orchestrator.workers, 'reviewer').tool} worker (script-driven factory)`, '--findings-file', findings, ...(self ? ['--self-review'] : [])], { cwd: root, encoding: 'utf8' });
+      entry.review = { findings, self, tool: workerFor(orchestrator.workers, 'reviewer').tool, tree: git(root, ['write-tree']).stdout.trim() };
+      const recorded = recordReview(entry.review, '');
       if (recorded.status !== 0) return stop(`Bucket ${id}: the review could not be recorded.`, `${recorded.stdout}${recorded.stderr}`);
       if (self) out(`Bucket ${id}: the reviewer runs the same command as the builder, so the review is recorded as a self-review; a gate that wants an independent review will ask for one at push time.`);
       entry.step = 'commit';
@@ -469,9 +518,19 @@ async function run({ root, env, out }) {
 
     // 3. Commit (the plan row and the staging were done before the review).
     if (entry.step === 'commit') {
-      const commitEnv = { ...process.env, CHANGELOG_BUMP: env.CHANGELOG_BUMP ?? process.env.CHANGELOG_BUMP ?? 'patch', CHANGELOG_ENTRY: env.CHANGELOG_ENTRY ?? process.env.CHANGELOG_ENTRY ?? `${name} (bucket ${id})` };
+      const commitEnv = { ...process.env, CHANGELOG_BUMP: env.CHANGELOG_BUMP ?? process.env.CHANGELOG_BUMP ?? 'patch', CHANGELOG_ENTRY: `${env.CHANGELOG_ENTRY ?? process.env.CHANGELOG_ENTRY ?? name} (bucket ${id})` };
       const committed = git(root, ['commit', '--quiet', '-m', `${name} (factory bucket ${id})`, '-m', `Built by the script-driven factory. Handoff: ${handoffRelative.replaceAll('\\', '/')}`], commitEnv);
       if (committed.status !== 0) return stop(`Bucket ${id}: git commit failed (a commit hook refused, or git reported an error).`, `${committed.stdout}${committed.stderr}`);
+      // The commit hook may add a changelog line, so the committed tree is not the reviewed one. When that line is the only
+      // difference, the same review is recorded for the committed tree (the index now equals HEAD); any other difference gets no record.
+      if (reviewing && entry.review?.tree) {
+        const committedTree = git(root, ['rev-parse', 'HEAD^{tree}']).stdout.trim();
+        const differing = committedTree === entry.review.tree ? [] : git(root, ['diff', '--name-only', entry.review.tree, committedTree]).stdout.split(/\r?\n/).filter(Boolean);
+        if (differing.length && differing.every((file) => file === 'CHANGELOG.md')) {
+          const again = recordReview(entry.review, ', plus the changelog line the commit hook added');
+          if (again.status !== 0) out(`Bucket ${id}: the review of the committed tree could not be recorded: ${again.stderr.trim()}`);
+        }
+      }
       entry.step = 'done';
       writeState(root, state);
       built.push({ id, name, branch: entry.branch });

@@ -232,6 +232,46 @@ describe('what stops the run, with a report and nothing committed', () => {
   });
 });
 
+describe('the changelog entry', () => {
+  it('makes an entry the user set unique per bucket, because the changelog step refuses a repeated entry', async () => {
+    const project = makeProject();
+    writeFileSync(join(project.root, '.git', 'hooks', 'pre-commit'), '#!/bin/sh\necho "$CHANGELOG_ENTRY" >> "$(git rev-parse --show-toplevel)/../outside/entries.txt"\n', { mode: 0o755 });
+    const result = await project.run({ env: { ...ENV, CHANGELOG_ENTRY: 'Helpers' } });
+    assert.equal(result.status, 'done', JSON.stringify(result));
+    const entries = readFileSync(join(project.root, '..', 'outside', 'entries.txt'), 'utf8').split('\n').filter(Boolean);
+    assert.deepEqual(entries, ['Helpers (bucket 1)', 'Helpers (bucket 2)']);
+  });
+});
+
+describe('a worker that edits the changelog', () => {
+  const edits = { '1.txt': 'built 1', 'CHANGELOG.md': '# Changelog\n\n## Unreleased\n- by hand\n' };
+
+  it('is put back to its committed text when the commit hook writes the changelog itself, and the run says so', async () => {
+    const project = makeProject({ names: ['Alpha'], scenario: { '1:builder:1': { writes: edits } } });
+    writeFileSync(join(project.root, 'CHANGELOG.md'), '# Changelog\n\n## Unreleased\n');
+    git(project.root, 'add', '-A');
+    git(project.root, 'commit', '-q', '-m', 'changelog');
+    writeFileSync(join(project.root, '.git', 'hooks', 'pre-commit'), '#!/bin/sh\n# the changelog step\nexit 0\n', { mode: 0o755 });
+    const result = await project.run();
+    assert.equal(result.status, 'done', JSON.stringify(result));
+    assert.equal(git(project.root, 'show', 'HEAD:CHANGELOG.md'), '# Changelog\n\n## Unreleased');
+    assert.ok(project.output.some((line) => /CHANGELOG\.md/.test(line) && /commit hook/.test(line)));
+  });
+
+  it('is left alone when no commit hook handles the changelog', async () => {
+    const project = makeProject({ names: ['Alpha'], scenario: { '1:builder:1': { writes: edits } } });
+    const result = await project.run();
+    assert.equal(result.status, 'done', JSON.stringify(result));
+    assert.match(git(project.root, 'show', 'HEAD:CHANGELOG.md'), /by hand/);
+  });
+
+  it('is told in the prompt that the commit step writes the entry', async () => {
+    const project = makeProject({ names: ['Alpha'] });
+    await project.run();
+    assert.match(project.calls()[0].prompt, /Do not edit CHANGELOG\.md/);
+  });
+});
+
 describe('resuming', () => {
   it('after a worker died half way, a second run goes on in the same bucket and tells the worker the files may be partly changed', async () => {
     const project = makeProject({ scenario: { '1:builder:1': { crashAfterWrite: true } } });
@@ -407,6 +447,28 @@ describe('the review', () => {
     assert.match(reportOf(project), /reviewer worker failed/);
   });
 
+  const hookThatEdits = (file) => `#!/bin/sh\necho "line" >> ${file}\ngit add ${file}\n`;
+
+  it('when the commit hook adds only a changelog line, the review is recorded for the committed tree too', async () => {
+    const project = makeProject({ names: ['Alpha'], review: {} });
+    writeFileSync(join(project.root, '.git', 'hooks', 'pre-commit'), hookThatEdits('CHANGELOG.md'), { mode: 0o755 });
+    const result = await project.run({ env: REVIEW_ENV });
+    assert.equal(result.status, 'done', JSON.stringify(result));
+    const committedTree = git(project.root, 'rev-parse', 'HEAD^{tree}');
+    const records = recordOf(project);
+    assert.equal(records.length, 2, 'one record for the reviewed tree and one for the committed tree');
+    assert.ok(records.some((text) => text.startsWith(`Reviewed-tree: ${committedTree}`)));
+    assert.ok(records.every((text) => /^Blocking: 0$/m.test(text)));
+  });
+
+  it('records nothing extra when the hook changed anything besides the changelog', async () => {
+    const project = makeProject({ names: ['Alpha'], review: {} });
+    writeFileSync(join(project.root, '.git', 'hooks', 'pre-commit'), hookThatEdits('1.txt'), { mode: 0o755 });
+    const result = await project.run({ env: REVIEW_ENV });
+    assert.equal(result.status, 'done', JSON.stringify(result));
+    assert.equal(recordOf(project).length, 1, 'only the record of the reviewed tree');
+  });
+
   it('reads the Blocking line and the [bug] findings of a report', () => {
     assert.deepEqual(parseReview('x\n1. [bug] a\n2. [nit] b\n- [bug] c\n\nBlocking: 3\n'), { blocking: 3, bugs: 2 });
     assert.equal(parseReview('no count here').blocking, null);
@@ -425,6 +487,24 @@ describe('usage', () => {
     assert.equal(lines.usage.turns, 4);
   });
 
+  it('reads turns and tokens from the JSON events OpenCode prints (one step_finish per model turn), and the reply of its last message', () => {
+    const finish = (messageID, tokens) => JSON.stringify({ type: 'step_finish', part: { messageID, type: 'step-finish', cost: 0, tokens } });
+    const text = (messageID, value) => JSON.stringify({ type: 'text', part: { messageID, type: 'text', text: value } });
+    const output = [
+      JSON.stringify({ type: 'step_start', part: { messageID: 'm1' } }),
+      text('m1', 'Working on it.'),
+      finish('m1', { input: 8958, output: 136, reasoning: 20, cache: { read: 0, write: 0 } }),
+      JSON.stringify({ type: 'tool_use', part: { messageID: 'm2' } }),
+      text('m2', 'Plan used: yes\n'),
+      text('m2', 'Blocking: 0'),
+      finish('m2', { input: 204, output: 167, reasoning: 0, cache: { read: 18501, write: 5 } }),
+    ].join('\n');
+    const parsed = parseWorkerOutput(output);
+    assert.deepEqual(parsed.usage, { turns: 2, input: 9162, cacheWrite: 5, cacheRead: 18501, output: 323, cost: 0 });
+    assert.equal(parsed.text, 'Plan used: yes\nBlocking: 0');
+    assert.equal(parseReview(parsed.text).blocking, 0);
+  });
+
   it('leaves usage unknown (null), never guessed, for any other output', () => {
     assert.deepEqual(parseWorkerOutput('just text\nBlocking: 0'), { text: 'just text\nBlocking: 0', usage: null });
     assert.equal(parseWorkerOutput('{"type":"result"}').usage, null);
@@ -440,8 +520,8 @@ describe('usage', () => {
     assert.match(table, /### Paid models/);
     assert.match(table, /### Local models/);
     assert.match(table, /\| builder \| claude-code \| 1 \| 10 \| 4 \| 100 \| 100 \| 1,000 \| 10 \| 375 \| 0 \|/);
-    assert.match(table, /\| builder \| opencode \| 1 \| 20 \| 7 \| 5,000 \| 900 \| 0 \|/);
-    assert.match(table, /\| reviewer \| opencode \| 1 \| 5 \| 0 \| 0 \| 0 \| 1 \|/);
+    assert.match(table, /\| builder \| opencode \| 1 \| 20 \| 7 \| 5,000 \| 0 \| 900 \| 0 \|/);
+    assert.match(table, /\| reviewer \| opencode \| 1 \| 5 \| 0 \| 0 \| 0 \| 0 \| 1 \|/);
     assert.equal(renderUsage([]), '');
   });
 
