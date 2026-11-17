@@ -3,6 +3,10 @@
 //
 //   node scripts/token-watcher.mjs [--session <id or .jsonl path>] [--current] [--after "<text>"] [--project <dir>] [--no-write]
 //
+// `--update-pr <number>[,<number>]` (GitHub, needs `gh`) recounts the session named in the markers of that pull request's
+// table and replaces only the table in the body; `--dry-run` shows the new body and changes nothing. Run it when the work is
+// done: a table written when the PR text was composed does not include the turns that came after.
+//
 // `--current` counts only the session the command runs in (CLAUDE_CODE_SESSION_ID) and exits with an error and no table
 // when there is none, for example in another tool: the pull request text uses it, so it never carries another session's numbers.
 //
@@ -17,8 +21,9 @@
 // same time, a warning says so, because the newest one may not be yours.
 // The cost column is "input-token equivalents" with ASSUMED price ratios (cache read 0.1, cache write 1.25, output 5 times a
 // fresh input token). It is not money. Local models have no such ratio: their table shows raw counts only.
-import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs';
-import { homedir } from 'node:os';
+import { spawnSync } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { homedir, tmpdir } from 'node:os';
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -178,12 +183,22 @@ function byRole(rows) {
   return [...map.values()];
 }
 
-/** The Markdown block for a pull request: one small table per side (paid, local), a line per step. */
-export function renderTable(rows, { now = new Date(), after = null } = {}) {
+const START = 'token-usage:start';
+const END = 'token-usage:end';
+
+/**
+ * The Markdown block for a pull request: one small table per side (paid, local), a line per step. It sits between two
+ * invisible comments that name the session and the run marker, so the table can be refreshed later from any terminal.
+ */
+export function renderTable(rows, { now = new Date(), after = null, session = null } = {}) {
   const tools = [...new Set(rows.map((row) => TOOL_LABELS[row.tool] ?? row.tool))];
-  const lines = ['## Token usage', ''];
-  const scope = after === null ? 'the whole session, including any planning before the run' : `what came after the message containing "${after}"`;
+  const attributes = [session ? ` session=${session}` : '', after !== null ? ` after=${encodeURIComponent(after)}` : ''].join('');
+  const lines = ['## Token usage', `<!-- ${START}${attributes} -->`];
+  // The marker text comes from a person or a transcript: show only safe characters so it cannot add markup to a pull request.
+  const safe = (text) => String(text).replace(/[^\w .\/:@#-]/g, '?').slice(0, 60);
+  const scope = after === null ? 'the whole session, including any planning before the run' : `what came after the message containing "${safe(after)}"`;
   lines.push(
+    '',
     `_Measured: ${tools.length ? tools.join(', ') : 'nothing'}. The main session line covers ${scope}. Counted up to ${now.toISOString()}; later turns are not included. ` +
       'Work done by other tools is not measured._',
   );
@@ -201,7 +216,66 @@ export function renderTable(rows, { now = new Date(), after = null } = {}) {
   if (rows.some((row) => row.side === 'paid')) {
     lines.push('', '_Equivalent = input-token equivalents with assumed price ratios (cache read 0.1, cache write 1.25, output 5). Not money. One run is one sample._');
   }
+  lines.push(`<!-- ${END} -->`);
   return lines.join('\n');
+}
+
+/** The markers of a table in a pull request body: `{ session, after }`, or null when there are none. */
+export function parseMarkers(body) {
+  const match = new RegExp(`<!-- ${START}([^>]*?) -->`).exec(String(body));
+  if (!match) return null;
+  const attribute = (name) => new RegExp(`(?:^| )${name}=(\\S+)`).exec(match[1])?.[1] ?? null;
+  const after = attribute('after');
+  return { session: attribute('session'), after: after === null ? null : decodeURIComponent(after) };
+}
+
+/**
+ * The body with the table between the markers replaced by `block` (a fresh `renderTable` result). Every other byte stays.
+ * A body without markers gets the whole block appended once; refreshing it later replaces that block.
+ */
+export function replaceSection(body, block) {
+  const text = String(body);
+  const open = new RegExp(`<!-- ${START}[^>]*? -->`).exec(text);
+  const closeAt = open ? text.indexOf(`<!-- ${END} -->`, open.index) : -1;
+  if (open && closeAt !== -1) return text.slice(0, open.index) + block.slice(block.indexOf('<!-- ' + START)) + text.slice(closeAt + `<!-- ${END} -->`.length);
+  return `${text.replace(/\s+$/, '')}\n\n${block}\n`;
+}
+
+// ---- Refreshing the table in a pull request (GitHub) ---------------------------------------------------------------
+
+const runCommand = (command, args) => {
+  const result = spawnSync(command, args, { encoding: 'utf8' });
+  if (result.error) return { status: 1, stdout: '', stderr: result.error.message };
+  return { status: result.status ?? 1, stdout: result.stdout ?? '', stderr: result.stderr ?? '' };
+};
+
+/**
+ * Recounts the session named in the pull request's markers and replaces the table in the body with `gh pr edit`.
+ * Only the text between the markers changes. Nothing is changed with `dryRun`. `run(command, args)` is the process runner.
+ */
+export function updatePullRequest({ number, project, projects, run = runCommand, dryRun = false, now = new Date(), env = process.env }) {
+  if (!/^\d+$/.test(String(number))) return { ok: false, message: `"${number}" is not a pull request number.` };
+  const view = run('gh', ['pr', 'view', String(number), '--json', 'body', '--jq', '.body']);
+  if (view.status !== 0) return { ok: false, message: `Could not read pull request #${number}: ${String(view.stderr).trim() || 'gh failed'}` };
+  const body = String(view.stdout).replace(/\r?\n$/, '');
+  const marked = parseMarkers(body);
+  const found = findSession({ project, projects, session: marked?.session ?? null, current: !marked?.session, env });
+  if (!found.transcript) return { ok: false, message: `Pull request #${number}: ${found.reason}` };
+  const after = marked?.after ?? null;
+  const rows = buildRows([claudeCodeAdapter], { transcript: found.transcript, after });
+  if (rows.length === 0) return { ok: false, message: `Pull request #${number}: nothing to count in ${found.transcript}.` };
+  const next = replaceSection(body, renderTable(rows, { now, after, session: basename(found.transcript, '.jsonl') }));
+  if (dryRun) return { ok: true, body: next, dryRun: true };
+  const folder = mkdtempSync(join(tmpdir(), 'token-watcher-'));
+  try {
+    const file = join(folder, 'body.md');
+    writeFileSync(file, `${next}\n`);
+    const edit = run('gh', ['pr', 'edit', String(number), '--body-file', file]);
+    if (edit.status !== 0) return { ok: false, message: `Could not update pull request #${number}: ${String(edit.stderr).trim() || 'gh failed'}` };
+  } finally {
+    rmSync(folder, { recursive: true, force: true });
+  }
+  return { ok: true, body: next, dryRun: false };
 }
 
 // ---- Command line ------------------------------------------------------------------------------------------------
@@ -226,9 +300,31 @@ function main(argv) {
   const projects = take('--projects') ?? projectsDir();
   const noWrite = flag('--no-write');
   const current = flag('--current');
-  if (args.length) {
-    console.error('usage: node scripts/token-watcher.mjs [--session <id or .jsonl path>] [--current] [--after "<text>"] [--project <dir>] [--no-write]');
+  const dryRun = flag('--dry-run');
+  const updating = args.includes('--update-pr');
+  const numbers = updating ? String(take('--update-pr') ?? '').split(',') : [];
+  if (updating && !numbers.every((value) => /^\d+$/.test(value))) {
+    console.error('--update-pr needs a pull request number, or several separated by commas (for example --update-pr 12,13).');
     return 2;
+  }
+  if (args.length) {
+    console.error('usage: node scripts/token-watcher.mjs [--session <id or .jsonl path>] [--current] [--after "<text>"] [--project <dir>] [--no-write]\n       node scripts/token-watcher.mjs --update-pr <number>[,<number>...] [--dry-run]   (GitHub: refreshes the table in the pull request body)');
+    return 2;
+  }
+  if (updating) {
+    let failed = false;
+    for (const number of numbers) {
+      const result = updatePullRequest({ number, project, projects, dryRun });
+      if (!result.ok) {
+        failed = true;
+        console.error(result.message);
+      } else if (result.dryRun) {
+        console.log(`--- pull request #${number}: the body it would get ---\n${result.body}`);
+      } else {
+        console.log(`Updated the token table in pull request #${number}.`);
+      }
+    }
+    return failed ? 1 : 0;
   }
   const found = findSession({ project, projects, session, current });
   if (!found.transcript) {
@@ -241,7 +337,7 @@ function main(argv) {
     console.error(`Nothing to count in ${found.transcript}. Pass --session <id or .jsonl path> for another session.`);
     return 1;
   }
-  const table = renderTable(rows, { after });
+  const table = renderTable(rows, { after, session: basename(found.transcript, '.jsonl') });
   console.log(table);
   if (!noWrite) {
     const out = isAbsolute(project) ? join(project, '.claude', 'factory', 'token-usage.md') : resolve(project, '.claude', 'factory', 'token-usage.md');

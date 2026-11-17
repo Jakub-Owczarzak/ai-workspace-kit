@@ -10,11 +10,14 @@ import {
   buildRows,
   claudeCodeAdapter,
   findSession,
+  parseMarkers,
   projectFolderName,
   projectsDir,
   readTurns,
   renderTable,
+  replaceSection,
   summarize,
+  updatePullRequest,
 } from './token-watcher.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -293,6 +296,140 @@ describe('the command line', () => {
   it('is started correctly through a directory link', () => {
     const text = readFileSync(SCRIPT, 'utf8');
     assert.doesNotMatch(text, /import\.meta\.url\s*===\s*pathToFileURL/);
+  });
+});
+
+describe('refreshing the table in a pull request', () => {
+  const NOW = new Date('2026-11-17T12:00:00Z');
+  const row = (turns) => ({ role: 'orchestrator', tool: 'claude-code', side: 'paid', turns, fresh: turns, cacheWrite: 0, cacheRead: turns * 10, output: turns, processed: turns * 12, cost: turns * 7 });
+
+  /** A fake `gh`: `pr view` answers with a body, `pr edit` keeps the body file it was given. */
+  function fakeGh(body, { viewFails = false, editFails = false } = {}) {
+    const state = { calls: [], edited: null, bodyFile: null };
+    state.run = (command, args) => {
+      state.calls.push([command, ...args]);
+      if (args[1] === 'view') return viewFails ? { status: 1, stdout: '', stderr: 'no pull request found' } : { status: 0, stdout: `${body}\n`, stderr: '' };
+      if (args[1] === 'edit') {
+        state.bodyFile = args[args.indexOf('--body-file') + 1];
+        state.edited = readFileSync(state.bodyFile, 'utf8');
+        return editFails ? { status: 1, stdout: '', stderr: 'permission denied' } : { status: 0, stdout: '', stderr: '' };
+      }
+      return { status: 1, stdout: '', stderr: 'unexpected' };
+    };
+    return state;
+  }
+
+  it('wraps the table in invisible markers that carry the session and the run marker, with the heading first', () => {
+    const table = renderTable([row(2)], { now: NOW, session: 'sess-1', after: 'wk-run-factory' });
+    assert.match(table, /^## Token usage\n<!-- token-usage:start session=sess-1 after=wk-run-factory -->\n/);
+    assert.match(table, /\n<!-- token-usage:end -->$/);
+    const found = parseMarkers(table);
+    assert.equal(found.session, 'sess-1');
+    assert.equal(found.after, 'wk-run-factory');
+    assert.equal(parseMarkers('no markers here'), null);
+  });
+
+  it('carries a run marker with unusual characters safely', () => {
+    const odd = 'a --> b "c" & <d>';
+    const table = renderTable([row(1)], { now: NOW, session: 'sess-1', after: odd });
+    assert.equal(parseMarkers(table).after, odd);
+    assert.equal(table.split('-->').length - 1, 2, 'only the two marker comments close with -->, the text cannot end a comment early');
+  });
+
+  it('replaces only what lies between the markers and leaves every other byte of the body alone', () => {
+    const before = 'Title\r\n\r\nSome text with `code` and <!-- my own comment --> and unicode ✓.\r\n\r\n';
+    const after = '\r\n\r\n### Test plan\r\n- [ ] one\r\n';
+    const oldBlock = renderTable([row(1)], { now: NOW, session: 'sess-1' });
+    const newBlock = renderTable([row(5)], { now: NOW, session: 'sess-1' });
+    const body = before + oldBlock + after;
+    const next = replaceSection(body, newBlock);
+    assert.equal(next, before + newBlock + after);
+    assert.ok(next.startsWith(before) && next.endsWith(after));
+  });
+
+  it('appends a marked section when the body has none, and a second refresh replaces it instead of adding another', () => {
+    const body = 'Description\n\n### Test plan\n- [ ] one';
+    const once = replaceSection(body, renderTable([row(1)], { now: NOW, session: 'sess-1' }));
+    assert.ok(once.startsWith(body));
+    assert.equal(once.split('token-usage:start').length - 1, 1);
+    const twice = replaceSection(once, renderTable([row(9)], { now: NOW, session: 'sess-1' }));
+    assert.equal(twice.split('token-usage:start').length - 1, 1);
+    assert.match(twice, /\| orchestrator \| 1 \| 9 \|/);
+  });
+
+  it('recounts the session named in the markers and sends the new body with gh pr edit', () => {
+    const project = join(root, 'proj');
+    const { projects, transcript } = fakeSession({ project, id: 'sess-1' });
+    const first = renderTable([row(1)], { now: NOW, session: 'sess-1' });
+    const gh = fakeGh(`Intro\n\n${first}\n\nOutro`);
+    const result = updatePullRequest({ number: 12, project, projects, run: gh.run, now: NOW, env: {} });
+    assert.equal(result.ok, true, result.message);
+    assert.deepEqual(gh.calls[0].slice(0, 5), ['gh', 'pr', 'view', '12', '--json']);
+    assert.deepEqual(gh.calls[1].slice(0, 4), ['gh', 'pr', 'edit', '12']);
+    assert.ok(gh.edited.startsWith('Intro\n\n## Token usage'));
+    assert.ok(gh.edited.trimEnd().endsWith('\n\nOutro'));
+    assert.match(gh.edited, /\| orchestrator \| 1 \| 2 \|/, 'the real count of the session, not the old one');
+    assert.equal(existsSync(gh.bodyFile), false, 'the temporary body file is removed');
+    assert.ok(existsSync(transcript));
+  });
+
+  it('with --dry-run reads the body, returns the new one and edits nothing', () => {
+    const project = join(root, 'proj');
+    const { projects } = fakeSession({ project, id: 'sess-1' });
+    const gh = fakeGh(`Intro\n\n${renderTable([row(1)], { now: NOW, session: 'sess-1' })}`);
+    const result = updatePullRequest({ number: 12, project, projects, run: gh.run, dryRun: true, now: NOW, env: {} });
+    assert.equal(result.ok, true);
+    assert.match(result.body, /\| orchestrator \| 1 \| 2 \|/);
+    assert.equal(gh.calls.length, 1);
+    assert.equal(gh.edited, null);
+  });
+
+  it('uses the run marker stored in the pull request so a run-only count stays run-only', () => {
+    const project = join(root, 'proj');
+    const { projects, transcript } = fakeSession({ project, id: 'sess-1' });
+    const marker = JSON.stringify({ message: { role: 'user', content: 'RUN STARTS' } });
+    writeFileSync(transcript, [turn('a', 1, 1, 1, 1), marker, turn('b', 2, 2, 2, 2)].join('\n') + '\n');
+    const gh = fakeGh(renderTable([row(1)], { now: NOW, session: 'sess-1', after: 'RUN STARTS' }));
+    const result = updatePullRequest({ number: 3, project, projects, run: gh.run, dryRun: true, now: NOW, env: {} });
+    assert.match(result.body, /\| orchestrator \| 1 \| 1 \|/);
+    assert.match(result.body, /after the message containing "RUN STARTS"/);
+  });
+
+  it('without markers it needs a session: the current one from the environment, or it stops', () => {
+    const project = join(root, 'proj');
+    const { projects } = fakeSession({ project, id: 'sess-1' });
+    const plain = fakeGh('Just a description');
+    const stopped = updatePullRequest({ number: 4, project, projects, run: plain.run, now: NOW, env: {} });
+    assert.equal(stopped.ok, false);
+    assert.equal(plain.edited, null);
+    const appended = fakeGh('Just a description');
+    const done = updatePullRequest({ number: 4, project, projects, run: appended.run, now: NOW, env: { CLAUDE_CODE_SESSION_ID: 'sess-1' } });
+    assert.equal(done.ok, true, done.message);
+    assert.ok(appended.edited.startsWith('Just a description'));
+    assert.match(appended.edited, /token-usage:start session=sess-1/);
+  });
+
+  it('reports a clear error, and edits nothing, when gh fails, the session is not on this machine, or the number is wrong', () => {
+    const project = join(root, 'proj');
+    const { projects } = fakeSession({ project, id: 'sess-1' });
+    const noPr = updatePullRequest({ number: 9, project, projects, run: fakeGh('x', { viewFails: true }).run, now: NOW, env: {} });
+    assert.equal(noPr.ok, false);
+    assert.match(noPr.message, /#9/);
+    const elsewhere = fakeGh(renderTable([row(1)], { now: NOW, session: 'not-here' }));
+    const missing = updatePullRequest({ number: 9, project, projects, run: elsewhere.run, now: NOW, env: {} });
+    assert.equal(missing.ok, false);
+    assert.equal(elsewhere.edited, null);
+    const bad = updatePullRequest({ number: 'abc', project, projects, run: fakeGh('x').run, now: NOW, env: {} });
+    assert.equal(bad.ok, false);
+    const refused = updatePullRequest({ number: 9, project, projects, run: fakeGh(renderTable([row(1)], { now: NOW, session: 'sess-1' }), { editFails: true }).run, now: NOW, env: {} });
+    assert.equal(refused.ok, false);
+    assert.match(refused.message, /permission denied/);
+  });
+
+  it('the command line refuses a pull request number that is not a number, before any call to gh', () => {
+    const result = spawnSync(process.execPath, [SCRIPT, '--update-pr', 'abc'], { encoding: 'utf8' });
+    assert.equal(result.status, 2);
+    assert.match(result.stderr, /number/i);
   });
 });
 
