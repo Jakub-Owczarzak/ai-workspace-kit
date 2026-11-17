@@ -154,11 +154,21 @@ export function parseWorkerOutput(output) {
     }
     const result = Array.isArray(data) ? data.findLast((item) => item?.type === 'result') : data;
     if (result?.type !== 'result' || typeof result.result !== 'string') continue;
-    const u = result.usage;
     const number = (value) => (Number.isFinite(Number(value)) ? Number(value) : 0);
-    const usage = u && typeof u === 'object'
-      ? { turns: number(result.num_turns), input: number(u.input_tokens), cacheWrite: number(u.cache_creation_input_tokens), cacheRead: number(u.cache_read_input_tokens), output: number(u.output_tokens), cost: Number.isFinite(Number(result.total_cost_usd)) ? Number(result.total_cost_usd) : null }
-      : null;
+    const cost = Number.isFinite(Number(result.total_cost_usd)) ? Number(result.total_cost_usd) : null;
+    // `modelUsage` holds the whole run per model (the main session and its subagents). The plain `usage` object covers less:
+    // in live runs its output and cache-read counts were 20 to 50 percent below `modelUsage`, while `total_cost_usd` matched the
+    // larger numbers. So the tokens come from `modelUsage` (all models added together, a Haiku token counted like any other,
+    // as the token watcher does) and only fall back to `usage` when `modelUsage` is missing.
+    const models = result.modelUsage && typeof result.modelUsage === 'object' ? Object.values(result.modelUsage).filter((m) => m && typeof m === 'object') : [];
+    const u = result.usage;
+    let usage = null;
+    if (models.length) {
+      const sum = (key) => models.reduce((total, model) => total + number(model[key]), 0);
+      usage = { turns: number(result.num_turns), input: sum('inputTokens'), cacheWrite: sum('cacheCreationInputTokens'), cacheRead: sum('cacheReadInputTokens'), output: sum('outputTokens'), cost };
+    } else if (u && typeof u === 'object') {
+      usage = { turns: number(result.num_turns), input: number(u.input_tokens), cacheWrite: number(u.cache_creation_input_tokens), cacheRead: number(u.cache_read_input_tokens), output: number(u.output_tokens), cost };
+    }
     return { text: result.result, usage };
   }
   return parseOpenCodeEvents(text) ?? { text, usage: null };

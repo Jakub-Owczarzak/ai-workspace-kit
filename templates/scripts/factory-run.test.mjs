@@ -487,6 +487,23 @@ describe('usage', () => {
     assert.equal(lines.usage.turns, 4);
   });
 
+  it('takes the tokens from modelUsage (the whole run, all models added) when Claude Code prints it, because usage covers less', () => {
+    // The shape of a real `claude -p --output-format json` result: `usage` is smaller than `modelUsage` for the same run.
+    const real = {
+      type: 'result', subtype: 'success', result: 'done', num_turns: 15, total_cost_usd: 0.377,
+      usage: { input_tokens: 26, cache_creation_input_tokens: 36471, cache_read_input_tokens: 723883, output_tokens: 3543 },
+      modelUsage: {
+        'claude-sonnet-5-5': { inputTokens: 52, outputTokens: 7376, cacheReadInputTokens: 913305, cacheCreationInputTokens: 62867, costUSD: 0.377 },
+        'claude-haiku-5-5': { inputTokens: 4, outputTokens: 1602, cacheReadInputTokens: 13863, cacheCreationInputTokens: 11762, costUSD: 0.002 }
+      }
+    };
+    assert.deepEqual(parseWorkerOutput(JSON.stringify(real)).usage, { turns: 15, input: 56, cacheWrite: 74629, cacheRead: 927168, output: 8978, cost: 0.377 });
+    const withoutModels = { ...real, modelUsage: undefined };
+    assert.deepEqual(parseWorkerOutput(JSON.stringify(withoutModels)).usage, { turns: 15, input: 26, cacheWrite: 36471, cacheRead: 723883, output: 3543, cost: 0.377 });
+    const emptyModels = { ...real, modelUsage: {} };
+    assert.equal(parseWorkerOutput(JSON.stringify(emptyModels)).usage.output, 3543);
+  });
+
   it('reads turns and tokens from the JSON events OpenCode prints (one step_finish per model turn), and the reply of its last message', () => {
     const finish = (messageID, tokens) => JSON.stringify({ type: 'step_finish', part: { messageID, type: 'step-finish', cost: 0, tokens } });
     const text = (messageID, value) => JSON.stringify({ type: 'text', part: { messageID, type: 'text', text: value } });

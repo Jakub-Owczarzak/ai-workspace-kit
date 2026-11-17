@@ -224,3 +224,32 @@ Two things that look like kit failures and are not:
   (1.x) share `~/.local/share/opencode/opencode.db`. After the desktop app migrates it to the 2.x schema the 1.x CLI
   refuses to open it. Use the CLI bundled with the desktop app (`resources/opencode-cli.exe`) or the app itself; do not
   delete the database.
+
+## Script-driven factory with Claude Code workers (paid, tested once)
+
+`.claude/orchestrator.json` for `scripts/factory-run.mjs` with `claude -p` as builder, fixer and reviewer (use the full path
+to your `claude` program; `{prompt_file}` is filled in by the script; no shell is used):
+
+```json
+{ "workers": {
+  "builder":  { "tool": "claude", "side": "paid", "timeoutSeconds": 600, "command": ["<path to claude>", "-p",
+    "Read the file {prompt_file} completely and do exactly what it says. It is your whole task.",
+    "--output-format", "json", "--no-session-persistence", "--permission-mode", "acceptEdits", "--max-budget-usd", "0.5",
+    "--allowedTools", "Bash(git *) Bash(node *) Bash(npm *) Read Write Edit MultiEdit Glob Grep"] },
+  "reviewer": { "tool": "claude", "side": "paid", "timeoutSeconds": 600, "command": ["<path to claude>", "-p",
+    "Read the file {prompt_file} completely and do exactly what it says. It is your whole task.",
+    "--output-format", "json", "--no-session-persistence", "--max-budget-usd", "0.25",
+    "--allowedTools", "Bash(git *) Read Glob Grep"] } } }
+```
+
+The fixer falls back to the builder; give it its own entry to set its own budget. The reviewer gets no edit tools, because the
+script checks that the reviewer changed nothing. No permission bypass is used.
+
+What one live run showed (a tiny plain-Node project, one bucket, `review.mode advisory`): 1 build, 3 reviews, 2 fixes, one
+commit, clean tree, project tests green, about $0.99 in total. The usage table now adds up the whole run from the `modelUsage`
+field of Claude Code's JSON result; the plain `usage` field alone covered 20 to 70 percent less. Things to know:
+- A shell command with a pipe or `;` does not match `Bash(npm *)` and is denied in a headless run. Workers should run plain
+  commands (`npm test`, not `npm test | tail`).
+- Hooks and instructions in the user's own Claude settings also apply to a headless worker. A hook that blocks `Read` made
+  the fixers spend extra turns (12 and 14) before reading a file.
+- Not tried: `pr` mode, a stronger paid reviewer, other paid tools, projects larger than one bucket.
