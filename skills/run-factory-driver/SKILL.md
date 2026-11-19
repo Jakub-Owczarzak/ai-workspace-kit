@@ -46,8 +46,13 @@ Running it again after a stop continues where it stopped; it never redoes a comm
 time on your own, with one exception:
 
 **The yes to push.** When the run stops with "Waiting for your yes to push" (`factory.pushConfirm` is `ask`), show the
-user the list of branches from `.claude/factory/report.md` and ask plainly whether to push them and open the pull
-requests. Only on a clear yes, run it again with `--push-approved` added. On anything else, stop: nothing was pushed.
+user the list of branches from `.claude/factory/report.md` and ask plainly whether to push them (and open the pull
+requests, or add a CI fix to one). Only on a clear yes, run it again with `--push-approved` added. On anything else,
+stop: nothing was pushed. A yes covers that one push: after a CI fix the script asks again.
+
+In pr mode the script then watches CI on each pull request, bottom up, and sends a red one back to a fixer, up to
+`factory.ciFixAttempts` times; a run can take a long while. It stops with a report when CI stays red, waits for an
+outside approval, or a restack merge conflicts.
 
 ## 3. Read the result, not the exit code
 
@@ -72,8 +77,8 @@ After a finished run, `.claude/factory/summary.md` holds the script's own summar
 - Cost: the `Paid total:` line under the token usage table at the end of the output (dollars as the tools reported
   them); for local models, the tokens. If there is no such line, say the cost was not reported.
 - Any line starting with `Warning:` (for example a worker that started with a large context), word for word.
-- What reached the remote: the `Done:` line says whether branches were pushed. Nothing was merged. CI is not watched
-  by the script yet: say so in pr mode.
+- What reached the remote: the `Done:` line says whether branches were pushed. Nothing was merged. In pr mode, the CI
+  result per pull request (green, no CI, or the stop reason) and how many CI fixes were made.
 
 ## Never
 

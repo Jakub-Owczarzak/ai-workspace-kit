@@ -109,7 +109,9 @@ workers that start clean, without your personal setup ([clean-start.md](clean-st
 `local` mode (the level's default) nothing is pushed. With `factory.mode` `pr` it pushes the branches and opens one
 GitHub pull request per branch, each targeting the branch below it (plain chained PRs, not `gh stack` yet); with
 `factory.pushConfirm` `ask` it first stops with the list, and `--push-approved` continues. `--local` forces a local run.
-It never merges or force-pushes, does not watch CI yet, and does not support GitLab yet. Commands in
+Then it watches CI on each pull request, bottom up (`gh pr checks --watch`): a red run goes back to a fixer with the
+cleaned failed log, through the usual checks, review and commit, up to `factory.ciFixAttempts` times per branch; the
+layers above a fixed one are restacked by merge. It never merges or force-pushes, and does not support GitLab yet. Commands in
 backticks on a bucket's "Verify by" line run like the checks, and the rest of that line is the reviewer's checklist. With
 `tests.e2e` on, an `E2E: yes` bucket gets the e2e command from AGENTS.md after the checks pass; its screenshots are kept in
 `.claude/factory/shots/<bucket>/` for the reviewer, and a missing browser, emulator or device stops the run with its name.

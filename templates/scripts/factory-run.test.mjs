@@ -147,8 +147,23 @@ if (args[0] === 'pr' && args[1] === 'create') {
   out = url;
 }
 if (args[0] === 'pr' && args[1] === 'edit') { const pr = data.prs.find((item) => String(item.number) === args[2]); pr.base = flag('--base'); pr.body = fs.readFileSync(flag('--body-file'), 'utf8'); }
+let code = 0;
+let err = '';
+// CI: data.checks maps a PR number to the results of its next watches ('pass', 'fail' or 'none'); a missing one passes.
+if (args[0] === 'pr' && args[1] === 'checks') {
+  if (args.includes('--json')) out = JSON.stringify([{ name: 'test', state: 'FAILURE', link: 'https://github.com/owner/repo/actions/runs/77/job/1' }]);
+  else {
+    const next = (data.checks?.[args[2]] ?? []).shift() ?? 'pass';
+    if (next === 'none') { code = 1; err = "no checks reported on the 'x' branch"; }
+    else if (next === 'fail') { code = 1; out = 'test\\tfail'; }
+    else out = 'test\\tpass';
+  }
+}
+if (args[0] === 'run' && args[1] === 'view') out = data.log ?? 'test\\tError: expected 2 to equal 3';
 fs.writeFileSync(store, JSON.stringify(data));
 if (out) console.log(out);
+if (err) console.error(err);
+process.exit(code);
 `;
   const prProject = (options = {}) => {
     const project = makeProject(options);
@@ -159,10 +174,71 @@ if (out) console.log(out);
     git(project.root, 'remote', 'add', 'origin', remote);
     git(project.root, 'push', '-q', 'origin', 'main');
     const store = join(outside, 'gh.json');
+    writeFileSync(store, JSON.stringify({ prs: [], calls: [], ...(options.ci ?? {}) }));
     const gh = () => (existsSync(store) ? JSON.parse(readFileSync(store, 'utf8')) : { prs: [], calls: [] });
-    const runPr = (extra = {}, env = {}) => project.run({ env: { ...ENV, FACTORY_MODE: 'pr', FACTORY_HOST: 'github', FACTORY_PUSH_CONFIRM: 'auto', ...env }, ghCommand: ['node', join(outside, 'fake-gh.mjs'), store], ...extra });
+    const runPr = (extra = {}, env = {}) => project.run({ env: { ...ENV, FACTORY_MODE: 'pr', FACTORY_HOST: 'github', FACTORY_PUSH_CONFIRM: 'auto', ...env }, ghCommand: ['node', join(outside, 'fake-gh.mjs'), store], ciWaitMs: 0, ...extra });
     return { ...project, remote, gh, runPr };
   };
+  const remoteHas = (project, branch) => execFileSync('git', ['--git-dir', project.remote, 'rev-parse', branch], { encoding: 'utf8' }).trim();
+  const reportText = (project) => readFileSync(join(project.root, '.claude', 'factory', 'report.md'), 'utf8');
+
+  it('watches CI bottom up; a red layer gets a fixer, a commit, a push, and the layer above is restacked by merge', async () => {
+    const project = prProject({ ci: { checks: { 1: ['fail', 'pass'], 2: ['pass'] } }, scenario: { '1:fixer:1': { writes: { 'ci.txt': 'fixed' } } } });
+    const result = await project.runPr();
+    assert.equal(result.status, 'done', JSON.stringify(result));
+    const fixer = project.calls().find((call) => call.role === 'fixer');
+    assert.match(fixer.prompt, /The CI of pull request .*pull\/1 .* is red/);
+    assert.match(fixer.prompt, /expected 2 to equal 3/, 'the failed log reached the fixer');
+    assert.match(git(project.root, 'log', '-1', '--format=%s', 'factory/1-alpha'), /fix CI \(factory bucket 1\)/);
+    assert.equal(remoteHas(project, 'factory/1-alpha'), git(project.root, 'rev-parse', 'factory/1-alpha'), 'the fix was pushed');
+    assert.equal(spawnSync('git', ['-C', project.root, 'merge-base', '--is-ancestor', 'factory/1-alpha', 'factory/2-beta']).status, 0, 'the upper layer contains the fix');
+    assert.equal(remoteHas(project, 'factory/2-beta'), git(project.root, 'rev-parse', 'factory/2-beta'), 'the restacked layer was pushed');
+    const watches = project.gh().calls.filter((call) => call[1] === 'checks' && call.includes('--watch')).map((call) => call[2]);
+    assert.deepEqual(watches, ['1', '1', '2'], 'bottom layer first, then again after the fix, then the next layer');
+    assert.equal(project.gh().prs.length, 2, 'no new pull request for a fix');
+  });
+
+  it('no checks reported: looks once more, then says there is no CI to watch and finishes', async () => {
+    const project = prProject({ ci: { checks: { 1: ['none', 'none'], 2: ['none', 'none'] } } });
+    const result = await project.runPr();
+    assert.equal(result.status, 'done', JSON.stringify(result));
+    assert.ok(project.output.some((line) => /no CI checks reported/.test(line)));
+    assert.equal(project.gh().calls.filter((call) => call[1] === 'checks').length, 4, 'two looks per pull request');
+  });
+
+  it('stops with a report when CI is still red at the cap of fix attempts', async () => {
+    const project = prProject({ ci: { checks: { 1: ['fail', 'fail'] } }, scenario: { '1:fixer': { writes: { 'ci.txt': String(Math.random()) } } } });
+    const result = await project.runPr({}, { FACTORY_CI_FIX_ATTEMPTS: '1' });
+    assert.equal(result.status, 'stopped');
+    assert.match(reportText(project), /CI is still red on .*pull\/1 after 1 fix attempt/);
+  });
+
+  it('with factory.ciFixAttempts 0 it only reports a red CI', async () => {
+    const project = prProject({ ci: { checks: { 1: ['fail'] } } });
+    const result = await project.runPr({}, { FACTORY_CI_FIX_ATTEMPTS: '0' });
+    assert.equal(result.status, 'stopped');
+    assert.match(reportText(project), /only reports it/);
+    assert.ok(!project.calls().some((call) => call.role === 'fixer'));
+  });
+
+  it('stops when the CI log says it waits for an approval from outside the run', async () => {
+    const project = prProject({ ci: { checks: { 1: ['fail'] }, log: 'deploy: Waiting for approval from a required reviewer' } });
+    const result = await project.runPr();
+    assert.equal(result.status, 'stopped');
+    assert.match(reportText(project), /waits for an approval from outside the run/);
+    assert.ok(!project.calls().some((call) => call.role === 'fixer'));
+  });
+
+  it('with pushConfirm ask a CI fix needs its own yes before it is pushed', async () => {
+    const project = prProject({ ci: { checks: { 1: ['fail', 'pass'] } }, scenario: { '1:fixer:1': { writes: { 'ci.txt': 'fixed' } } } });
+    const first = await project.runPr({ pushApproved: true }, { FACTORY_PUSH_CONFIRM: 'ask' });
+    assert.equal(first.status, 'stopped');
+    assert.match(reportText(project), /factory\/1-alpha: new commits on pull request #1 \(last: ".*fix CI/);
+    assert.notEqual(remoteHas(project, 'factory/1-alpha'), git(project.root, 'rev-parse', 'factory/1-alpha'), 'the fix is not pushed yet');
+    const second = await project.runPr({ pushApproved: true }, { FACTORY_PUSH_CONFIRM: 'ask' });
+    assert.equal(second.status, 'done', JSON.stringify(second));
+    assert.equal(remoteHas(project, 'factory/1-alpha'), git(project.root, 'rev-parse', 'factory/1-alpha'));
+  });
 
   it('pushes every branch and opens chained pull requests bottom up, with the PR text as the body', async () => {
     const project = prProject();
@@ -1490,7 +1566,11 @@ describe('the command line and the source', () => {
     const pushes = source.split('\n').filter((line) => /\[['"]push['"]/.test(line));
     assert.equal(pushes.length, 1, 'one git push call');
     assert.match(pushes[0], /git\(root, \['push', '-u', 'origin', item\.branch\]\)/);
-    assert.doesNotMatch(source, /--no-verify|--force|-f['"]|['"]merge['"]/);
+    assert.doesNotMatch(source, /--no-verify|--force|-f['"]/);
+    assert.doesNotMatch(source, /['"]pr['"],\s*['"]merge['"]/, 'never merges a pull request');
+    // The only git merges: the restack of a feature branch on the one below it, and the abort of a conflicting one.
+    const merges = source.split('\n').filter((line) => /\[['"]merge['"]/.test(line));
+    assert.deepEqual(merges.map((line) => line.trim()), ["const merged = git(root, ['merge', '--no-edit', '--quiet', item.base]);", "git(root, ['merge', '--abort']);"]);
   });
 
   it('is started correctly through a directory link', () => {

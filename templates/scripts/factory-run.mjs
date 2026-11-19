@@ -37,7 +37,9 @@
 //
 // Pull requests: each branch gets its text in .claude/factory/pr-<id>.md. In pr mode (GitHub only for now) the script
 // pushes the branches and opens or updates one pull request per branch, each targeting the branch below it, after the
-// protected-branch check and, with factory.pushConfirm ask, the user's yes (--push-approved). CI is not watched yet.
+// protected-branch check and, with factory.pushConfirm ask, the user's yes (--push-approved). Then it watches CI, bottom
+// up; a red run goes back to a fixer (checks, review, commit) up to factory.ciFixAttempts times, and the layers above are
+// restacked by merge before they are pushed again.
 //
 // Limits, on purpose: only Claude Code's result JSON is parsed for usage (other tools show `n/a`). The script never
 // merges, deploys, force-pushes or skips a hook.
@@ -695,9 +697,16 @@ function runWorker({ root, args, timeoutSeconds, env = {}, maxOutputChars = DEFA
  * Builds every pending bucket of PLAN.md in local mode. Returns `{ status, problems?, reason?, built? }` where status is
  * `done`, `stopped` (a report was written) or `not-ready` (nothing was changed). `out(line)` prints progress.
  */
-export async function runFactory({ root, env = process.env, out = console.log, pushApproved = false, ghCommand = ['gh'] }) {
+export async function runFactory({ root, env = process.env, out = console.log, pushApproved = false, ghCommand = ['gh'], ciWaitMs = 60000, ciTimeoutMs = 3600000 }) {
   try {
-    return await run({ root, env, out, pushApproved, ghCommand });
+    // A red CI run sends the bucket back through fix, checks, review and commit (status `ci-fix`), then the run goes on.
+    // The user's yes to push covers one push: a fix needs its own when factory.pushConfirm is ask.
+    let approved = pushApproved;
+    for (;;) {
+      const result = await run({ root, env, out, pushApproved: approved, ghCommand, ciWaitMs, ciTimeoutMs });
+      if (result.status !== 'ci-fix') return result;
+      approved = false;
+    }
   } catch (error) {
     writeReport(root, { reason: `The driver hit an unexpected error: ${error.message}`, details: String(error.stack ?? '') });
     out(`Stopped: the driver hit an unexpected error: ${error.message}`);
@@ -705,13 +714,13 @@ export async function runFactory({ root, env = process.env, out = console.log, p
   }
 }
 
-async function run({ root, env, out, pushApproved, ghCommand }) {
+async function run({ root, env, out, pushApproved, ghCommand, ciWaitMs, ciTimeoutMs }) {
   const settings = loadWorkflowConfig(root, env);
   const control = (name) => settings.controls[name].value;
   const orchestrator = loadOrchestratorConfig(root);
   const state = readState(root);
   // The host CLI (gh) is a command list so tests can put a stand-in in its place; everything else runs as it is.
-  const host = (args) => spawnSync(ghCommand[0], [...ghCommand.slice(1), ...args], { cwd: root, encoding: 'utf8', env: { ...process.env, ...env } });
+  const host = (args, timeout) => spawnSync(ghCommand[0], [...ghCommand.slice(1), ...args], { cwd: root, encoding: 'utf8', env: { ...process.env, ...env }, ...(timeout ? { timeout } : {}) });
   const hostRunner = (command, args) => (command === 'gh' ? host(args) : spawnSync(command, args, { cwd: root, encoding: 'utf8' }));
   const pre = preflight(root, { env, run: hostRunner });
   const inProgress = Object.entries(state.buckets).filter(([, bucket]) => bucket.step && bucket.step !== 'done');
@@ -719,7 +728,9 @@ async function run({ root, env, out, pushApproved, ghCommand }) {
   const withoutText = Object.entries(state.buckets).filter(([, bucket]) => bucket.step === 'done' && !bucket.prText);
   // In pr mode, finished buckets whose branch has no pull request yet (for example a stop that waits for a yes to push).
   const unpushed = pre.mode === 'pr' ? Object.values(state.buckets).filter((bucket) => bucket.step === 'done' && !state.prs?.[bucket.branch]) : [];
-  const resuming = inProgress.length > 0 || withoutText.length > 0 || unpushed.length > 0;
+  // In pr mode, open pull requests whose CI is not known to be green (or absent): a new run goes on watching them.
+  const watching = pre.mode === 'pr' && Object.keys(state.prs ?? {}).some((branch) => !['green', 'none'].includes(state.ci?.[branch]));
+  const resuming = inProgress.length > 0 || withoutText.length > 0 || unpushed.length > 0 || watching;
 
   const problems = [...orchestrator.problems, ...programProblems(orchestrator.workers, root)];
   for (const problem of pre.problems) {
@@ -907,6 +918,14 @@ async function run({ root, env, out, pushApproved, ghCommand }) {
       return null;
     };
 
+    // A red CI run on this bucket's pull request: a fixer gets the cleaned log, then the usual checks, review and commit.
+    if (entry.step === 'ci-fix') {
+      const failure = await callWorker('fixer', entry.ciLog);
+      if (failure) return stop(`Bucket ${id}: ${failure.reason}`, failure.details);
+      Object.assign(entry, { step: 'verify', fixRounds: 0, reviewRounds: 0, lastReview: null, lastFailure: null, ciFix: true });
+      writeState(root, state);
+    }
+
     // 2. Build, then verify and fix.
     if (entry.step === 'build') {
       // The builder gets `limits.maxAttempts` tries (a timeout, a crash or a call that changed no files is a failed try; a
@@ -946,7 +965,9 @@ async function run({ root, env, out, pushApproved, ghCommand }) {
     // exactly what is committed.
     const stageBucket = () => {
       const files = bucketFiles(root, state.untrackedAtStart ?? []);
-      const marked = markBucketDone(readFileSync(join(root, 'PLAN.md'), 'utf8'), id, `built by the driver, ${files.length} file${files.length === 1 ? '' : 's'}`);
+      // A CI fix leaves the plan row as it is: the bucket was marked done with its first commit.
+      const planNow = readFileSync(join(root, 'PLAN.md'), 'utf8');
+      const marked = entry.ciFix ? planNow : markBucketDone(planNow, id, `built by the driver, ${files.length} file${files.length === 1 ? '' : 's'}`);
       if (marked === null) return { reason: `Bucket ${id}: its row was not found in the bucket map of PLAN.md.`, details: '' };
       writeFileSync(join(root, 'PLAN.md'), marked);
       const staged = git(root, ['add', '-A', '--', 'PLAN.md', ...files]);
@@ -1038,7 +1059,12 @@ async function run({ root, env, out, pushApproved, ghCommand }) {
         if (gate.status !== 0) return stop(`Bucket ${id}: the review gate refused the staged change.`, `${gate.stdout ?? ''}${gate.stderr ?? ''}`);
       }
       const commitEnv = { ...process.env, CHANGELOG_BUMP: env.CHANGELOG_BUMP ?? process.env.CHANGELOG_BUMP ?? changelogBump(planExcerpt(planText, id)) ?? 'patch', CHANGELOG_ENTRY: `${env.CHANGELOG_ENTRY ?? process.env.CHANGELOG_ENTRY ?? name} (bucket ${id})` };
-      const committed = git(root, ['commit', '--quiet', '-m', `${name} (factory bucket ${id})`, '-m', `Built by the script-driven factory. Handoff: ${handoffRelative.replaceAll('\\', '/')}`], commitEnv);
+      if (entry.ciFix) {
+        entry.ciFixes = (entry.ciFixes ?? 0) + 1;
+        commitEnv.CHANGELOG_ENTRY = `${env.CHANGELOG_ENTRY ?? process.env.CHANGELOG_ENTRY ?? name} (bucket ${id}, CI fix ${entry.ciFixes})`;
+      }
+      const subject = entry.ciFix ? `${name}: fix CI (factory bucket ${id})` : `${name} (factory bucket ${id})`;
+      const committed = git(root, ['commit', '--quiet', '-m', subject, '-m', `${entry.ciFix ? 'Fixed' : 'Built'} by the script-driven factory. Handoff: ${handoffRelative.replaceAll('\\', '/')}`], commitEnv);
       if (committed.status !== 0) return stop(`Bucket ${id}: git commit failed (a commit hook refused, or git reported an error).`, `${committed.stdout}${committed.stderr}`);
       // The commit hook may add a changelog line, so the committed tree is not the reviewed one. When that line is the only
       // difference, the same review is recorded for the committed tree (the index now equals HEAD); any other difference gets no record.
@@ -1051,7 +1077,8 @@ async function run({ root, env, out, pushApproved, ghCommand }) {
         }
       }
       entry.step = 'done';
-      entry.commit = git(root, ['rev-parse', '--short', 'HEAD']).stdout.trim();
+      if (entry.ciFix) entry.ciFix = false;
+      else entry.commit = git(root, ['rev-parse', '--short', 'HEAD']).stdout.trim();
       writeState(root, state);
       built.push({ id, name, branch: entry.branch });
       out(`Bucket ${id} ${name}: built and committed on ${entry.branch}`);
@@ -1089,6 +1116,17 @@ async function run({ root, env, out, pushApproved, ghCommand }) {
     const outcome = pushAndOpen({ root, state, pre, control, pushApproved, host, out });
     if (outcome.stop) return stop(outcome.stop.reason, outcome.stop.details, outcome.stop.next);
     pushed = outcome.pushed;
+    // 6. Watch CI, bottom layer first; a red layer goes back to a fixer (the loop in runFactory starts the run again).
+    const ci = await watchCi({ root, state, control, host, out, ciWaitMs, ciTimeoutMs });
+    writeState(root, state);
+    if (ci.stop) return stop(ci.stop.reason, ci.stop.details, ci.stop.next);
+    if (ci.fix) {
+      const [id, entry] = Object.entries(state.buckets).filter(([, bucket]) => bucket.branch === ci.fix.branch).at(-1);
+      Object.assign(entry, { step: 'ci-fix', ciLog: ci.fix.text });
+      writeState(root, state);
+      out(`Bucket ${id}: CI is red on ${ci.fix.branch}; fix attempt ${state.ciAttempts[ci.fix.branch]} of ${control('factory.ciFixAttempts')}.`);
+      return { status: 'ci-fix' };
+    }
   }
   const table = writeUsage();
   if (table) out(`\n${table}`);
@@ -1137,13 +1175,41 @@ export function pushAndOpen({ root, state, pre, control, pushApproved, host, out
     }
   }
   const shotsScript = existsSync(join(root, 'scripts', 'e2e-shots.mjs'));
-  if (control('factory.pushConfirm') === 'ask' && !pushApproved) {
-    const list = plan.map((item) => `- ${item.branch} -> ${item.base}: "${item.title}"`).concat(plan.some((item) => item.shots.length) && shotsScript ? ['- factory-screenshots (the screenshots branch)'] : []).join('\n');
-    return { stop: { reason: 'Waiting for your yes to push (factory.pushConfirm is ask).', details: `These branches would be pushed, each with a pull request:\n${list}`, next: 'What to do next: if you agree, start `node scripts/factory-run.mjs --push-approved` (the skill does this after your yes). Nothing has been pushed.' } };
+  state.prs ??= {};
+  // Restack: every upper branch must contain the branch below it (after a CI fix on a lower layer). By merge, never by force.
+  for (const item of plan.slice(1)) {
+    if (git(root, ['merge-base', '--is-ancestor', item.base, item.branch]).status === 0) continue;
+    const back = git(root, ['branch', '--show-current']).stdout.trim();
+    git(root, ['switch', '--quiet', item.branch]);
+    const merged = git(root, ['merge', '--no-edit', '--quiet', item.base]);
+    if (merged.status !== 0) {
+      git(root, ['merge', '--abort']);
+      git(root, ['switch', '--quiet', back]);
+      return { stop: { reason: `Restacking ${item.branch} on ${item.base} gives a merge conflict.`, details: `${merged.stdout}${merged.stderr}`, next: `What to do next: merge ${item.base} into ${item.branch} yourself, then start the script again.` } };
+    }
+    out(`${item.branch}: merged ${item.base} into it (restack by merge, no force-push).`);
+  }
+  // Only branches that differ from the remote are pushed; each push needs the user's yes when factory.pushConfirm is ask.
+  const remoteSha = (branch) => git(root, ['ls-remote', 'origin', `refs/heads/${branch}`]).stdout.split(/\s/)[0] || null;
+  const toPush = plan.filter((item) => remoteSha(item.branch) !== git(root, ['rev-parse', item.branch]).stdout.trim());
+  if (!toPush.length && plan.every((item) => state.prs[item.branch])) return { pushed: [] };
+  if (toPush.length && control('factory.pushConfirm') === 'ask' && !pushApproved) {
+    const list = toPush.map((item) => (state.prs[item.branch]
+      ? `- ${item.branch}: new commits on pull request #${state.prs[item.branch].number} (last: "${git(root, ['log', '-1', '--format=%s', item.branch]).stdout.trim()}")`
+      : `- ${item.branch} -> ${item.base}: "${item.title}"`)).concat(toPush.some((item) => item.shots.length && !state.prs[item.branch]) && shotsScript ? ['- factory-screenshots (the screenshots branch)'] : []).join('\n');
+    return { stop: { reason: 'Waiting for your yes to push (factory.pushConfirm is ask).', details: `These branches would be pushed:\n${list}`, next: 'What to do next: if you agree, start `node scripts/factory-run.mjs --push-approved` (the skill does this after your yes). Nothing has been pushed.' } };
   }
   const pushed = [];
-  state.prs ??= {};
   for (const item of plan) {
+    if (toPush.includes(item)) {
+      const push = git(root, ['push', '-u', 'origin', item.branch]);
+      if (push.status !== 0) return { stop: { reason: `git push of ${item.branch} failed (a pre-push hook refused, or the remote did).`, details: `${push.stdout}${push.stderr}` } };
+      pushed.push(item.branch);
+    }
+    if (state.prs[item.branch]) {
+      if (toPush.includes(item)) out(`${item.branch}: pushed the new commits to pull request ${state.prs[item.branch].url}`);
+      continue;
+    }
     let body = item.text;
     // Screenshots: published to their own branch, linked in the text; without the script they stay local and the text says so.
     for (const shot of item.shots) {
@@ -1157,8 +1223,6 @@ export function pushAndOpen({ root, state, pre, control, pushApproved, host, out
       body = body.replace('(local, not published).', `(published to the screenshots branch; not seen in a browser):\n\n${String(published.stdout).trim()}\n`);
     }
     const bodyFile = writeFactoryText(join(root, FACTORY_DIR, `pr-body-${slug(item.branch)}.md`), body);
-    const push = git(root, ['push', '-u', 'origin', item.branch]);
-    if (push.status !== 0) return { stop: { reason: `git push of ${item.branch} failed (a pre-push hook refused, or the remote did).`, details: `${push.stdout}${push.stderr}` } };
     const listed = host(['pr', 'list', '--head', item.branch, '--state', 'open', '--json', 'number,url']);
     let existing = null;
     try {
@@ -1177,10 +1241,67 @@ export function pushAndOpen({ root, state, pre, control, pushApproved, host, out
       state.prs[item.branch] = { number: Number(url[1]), url: url[0] };
     }
     writeState(root, state);
-    pushed.push(item.branch);
     out(`${item.branch}: pushed; pull request ${state.prs[item.branch].url} (base ${item.base})`);
   }
   return { pushed };
+}
+
+// Words in a CI log that mean a person outside the run has to approve something (a protected environment, a first-time
+// contributor's workflow): no fixer can do that.
+const OUTSIDE_APPROVAL = /waiting for (?:an? )?approval|requires? approval|approval (?:is )?required|awaiting approval|review deployments/i;
+
+/**
+ * Watches the CI of every pull request, bottom up, with `gh pr checks --watch`, judged by the exit code. No checks: wait
+ * once (`ciWaitMs`) and look again; still none means there is no CI to watch. Red: count one attempt for that branch
+ * (cap: factory.ciFixAttempts; 0 = report only), read the failed log (`gh run view <id> --log-failed`, cleaned) and return
+ * `{ fix: { branch, text } }` for the lowest red layer. Returns `{}` when everything is green or has no CI, or `{ stop }`.
+ */
+export async function watchCi({ root, state, control, host, out, ciWaitMs = 60000, ciTimeoutMs = 3600000 }) {
+  const order = [];
+  for (const bucket of Object.values(state.buckets)) if (state.prs?.[bucket.branch] && !order.includes(bucket.branch)) order.push(bucket.branch);
+  state.ci ??= {};
+  state.ciAttempts ??= {};
+  const noChecks = (result) => /no checks reported/i.test(`${result.stdout ?? ''}${result.stderr ?? ''}`);
+  for (const branch of order) {
+    const { number, url } = state.prs[branch];
+    let result = host(['pr', 'checks', String(number), '--watch', '--interval', '10'], ciTimeoutMs);
+    if (noChecks(result)) {
+      await new Promise((resolve) => { setTimeout(resolve, ciWaitMs); });
+      result = host(['pr', 'checks', String(number), '--watch', '--interval', '10'], ciTimeoutMs);
+    }
+    if (noChecks(result)) {
+      state.ci[branch] = 'none';
+      out(`${branch}: no CI checks reported for ${url}, so there is no CI to watch.`);
+      continue;
+    }
+    if (result.error?.code === 'ETIMEDOUT' || result.signal) return { stop: { reason: `The CI of ${url} did not finish within ${Math.round(ciTimeoutMs / 60000)} minutes.`, details: '', next: 'What to do next: look at the run on GitHub, then start the script again; it goes on watching.' } };
+    if (result.status === 0) {
+      state.ci[branch] = 'green';
+      out(`${branch}: CI is green (${url}).`);
+      continue;
+    }
+    state.ci[branch] = 'red';
+    // The failed log: the run id comes from the link of a failing check.
+    let log = '';
+    try {
+      const checks = JSON.parse(host(['pr', 'checks', String(number), '--json', 'name,state,link']).stdout || '[]');
+      const failing = checks.filter((check) => /fail|error|cancel/i.test(check.state ?? ''));
+      const runId = failing.map((check) => String(check.link ?? '').match(/\/actions\/runs\/(\d+)/)?.[1]).find(Boolean);
+      log = `Failing checks: ${failing.map((check) => check.name).join(', ') || '(not named)'}\n\n`;
+      if (runId) log += cleanCiLog(host(['run', 'view', runId, '--log-failed']).stdout ?? '', { lines: 60 });
+    } catch {
+      log += cleanCiLog(`${result.stdout ?? ''}${result.stderr ?? ''}`, { lines: 60 });
+    }
+    if (OUTSIDE_APPROVAL.test(log) || OUTSIDE_APPROVAL.test(`${result.stdout ?? ''}`)) return { stop: { reason: `The CI of ${url} waits for an approval from outside the run.`, details: log, next: 'What to do next: approve or start the run on GitHub yourself, then start the script again; it goes on watching.' } };
+    const cap = Number(control('factory.ciFixAttempts'));
+    const used = state.ciAttempts[branch] ?? 0;
+    if (!(cap > 0) || used >= cap) {
+      return { stop: { reason: cap > 0 ? `CI is still red on ${url} after ${used} fix attempt${used === 1 ? '' : 's'} (factory.ciFixAttempts is ${cap}).` : `CI is red on ${url}; factory.ciFixAttempts is 0, so the script only reports it.`, details: log, next: 'What to do next: read the log above and fix it yourself, or raise factory.ciFixAttempts, then start the script again.' } };
+    }
+    state.ciAttempts[branch] = used + 1;
+    return { fix: { branch, text: `The CI of pull request ${url} (branch ${branch}) is red. Fix the cause on this branch so the checks pass; the log below is cleaned and shortened.\n\n${log}` } };
+  }
+  return {};
 }
 
 /**
