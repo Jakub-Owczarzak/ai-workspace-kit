@@ -65,7 +65,7 @@ add it later, run step 2 again and answer yes.
 
 Then, with an approved `PLAN.md`, start it by hand with `/wk-run-factory` (Codex: `$wk-run-factory`). It builds,
 verifies, reviews and commits each bucket; in `pr` mode it also pushes feature branches, opens the pull requests and
-watches CI. It never merges. Details and what is proven: [`docs/factory.md`](docs/factory.md).
+watches CI. It never merges. Details, proof and the script-driven `/wk-run-factory-driver`: [`docs/factory.md`](docs/factory.md).
 
 **6. Optional: end-to-end tests and screenshots** (works with the factory on or off). Paste:
 

@@ -2,7 +2,10 @@
 // Script-driven factory (experimental): a script, not a model, carries an approved PLAN.md through build, verify and
 // commit. Models are only short-lived workers that the script starts, each in a fresh process with a small prompt file.
 //
-//   node scripts/factory-run.mjs [--root <dir>]
+//   node scripts/factory-run.mjs [--root <dir>] [--local]
+//
+// --local runs in local mode this once even when factory.mode is pr (the driver does not push yet). Started by hand or by
+// the wk-run-factory-driver skill. Exit 0: every bucket done; 1: stopped (report in .claude/factory/report.md) or not ready.
 //
 // What the script does itself: the preflight and the baseline (through factory-guard.mjs), the branches, the prompts,
 // the checks, the handoff check, staging, the commit and the plan row. What a worker does: builds the bucket, or fixes
@@ -370,16 +373,22 @@ export function renderUsage(records) {
     const mine = records.filter((record) => record.side === side);
     if (!mine.length) continue;
     const roles = [...new Set(mine.map((record) => record.role))];
-    const lines = [`### ${side === 'paid' ? 'Paid models' : 'Local models (cost: electricity only)'}`, '', side === 'paid' ? '| Step | Tool | Calls | Seconds | Turns | Input | Cache write | Cache read | Output | Input-equivalents (assumed ratios) | Not measured |' : '| Step | Tool | Calls | Seconds | Turns | Input | Cache read | Output | Not measured |', side === 'paid' ? '|---|---|--:|--:|--:|--:|--:|--:|--:|--:|--:|' : '|---|---|--:|--:|--:|--:|--:|--:|--:|'];
+    const lines = [`### ${side === 'paid' ? 'Paid models' : 'Local models (cost: electricity only)'}`, '', side === 'paid' ? '| Step | Tool | Calls | Seconds | Turns | Input | Cache write | Cache read | Output | Input-equivalents (assumed ratios) | Cost (USD, as reported) | Not measured |' : '| Step | Tool | Calls | Seconds | Turns | Input | Cache read | Output | Not measured |', side === 'paid' ? '|---|---|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|' : '|---|---|--:|--:|--:|--:|--:|--:|--:|'];
+    // Dollars only where the tool printed them (Claude Code does); a step without any shows a dash, not a guess.
+    const dollars = (rows) => (rows.some((record) => typeof record.usage?.cost === 'number') ? `$${rows.reduce((total, record) => total + (record.usage?.cost ?? 0), 0).toFixed(3)}` : '—');
     for (const role of roles) {
       const rows = mine.filter((record) => record.role === role);
       const sum = (key) => rows.reduce((total, record) => total + (record.usage?.[key] ?? 0), 0);
       const unmeasured = rows.filter((record) => !record.usage).length;
       const cells = [role, [...new Set(rows.map((record) => record.tool))].join(', '), rows.length, whole(rows.reduce((total, record) => total + (record.seconds ?? 0), 0)), whole(sum('turns')), whole(sum('input'))];
-      if (side === 'paid') cells.push(whole(sum('cacheWrite')), whole(sum('cacheRead')), whole(sum('output')), whole(sum('input') + EQUIVALENT.cacheWrite * sum('cacheWrite') + EQUIVALENT.cacheRead * sum('cacheRead') + EQUIVALENT.output * sum('output')));
+      if (side === 'paid') cells.push(whole(sum('cacheWrite')), whole(sum('cacheRead')), whole(sum('output')), whole(sum('input') + EQUIVALENT.cacheWrite * sum('cacheWrite') + EQUIVALENT.cacheRead * sum('cacheRead') + EQUIVALENT.output * sum('output')), dollars(rows));
       else cells.push(whole(sum('cacheRead')), whole(sum('output')));
       cells.push(unmeasured);
       lines.push(`| ${cells.join(' | ')} |`);
+    }
+    if (side === 'paid' && dollars(mine) !== '—') {
+      const missing = mine.filter((record) => typeof record.usage?.cost !== 'number').length;
+      lines.push('', `Paid total: ${dollars(mine)}${missing ? ` (${missing} call(s) printed no cost and are not in it)` : ''}.`);
     }
     blocks.push(lines.join('\n'));
   }
@@ -821,10 +830,18 @@ function assess({ root, handoff, agentsText, baseline }) {
 
 // ---- Command line ----------------------------------------------------------------------------------------------
 
-async function main(argv) {
+/**
+ * `--root <dir>` (default: the current folder) and `--local`: run in local mode this once, whatever factory.mode says
+ * (the same as FACTORY_MODE=local, without setting a variable, which some permission setups refuse).
+ */
+export function parseArgs(argv, env = process.env) {
   const at = argv.indexOf('--root');
   const root = at !== -1 && argv[at + 1] ? argv[at + 1] : process.cwd();
-  const result = await runFactory({ root });
+  return { root, env: argv.includes('--local') ? { ...env, FACTORY_MODE: 'local' } : env };
+}
+
+async function main(argv) {
+  const result = await runFactory(parseArgs(argv));
   return result.status === 'done' ? 0 : 1;
 }
 

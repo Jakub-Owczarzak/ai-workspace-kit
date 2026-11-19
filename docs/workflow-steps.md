@@ -276,7 +276,7 @@ Skills involved: `pr-description`, `changelog-bump`. Template: `templates/workfl
 
 ## 6. The skills and how they connect
 
-Eleven skills (`run-factory` and `e2e-tests` are the newest). In a project they are installed as `wk-<name>` (so `/wk-pr-description`); this page uses the plain
+Twelve skills (`run-factory-driver`, experimental, is the newest). In a project they are installed as `wk-<name>` (so `/wk-pr-description`); this page uses the plain
 names. **Started by hand** means only you can start it (`/name`); otherwise Claude may pick it from its
 description. The profile does not install or remove skills; you choose the skills at setup, and the profile
 changes how strictly the workflow uses them.

@@ -104,8 +104,9 @@ The `script-driven` level of the factory adds `scripts/factory-run.mjs`: a Node 
 through build, checks, review and commit with no AI manager. It starts a worker (Claude Code by default, or a local
 model) in a fresh process for each build, fix and review step, and judges the result by the handoff file and the
 project's checks. Its workers are listed in `.claude/orchestrator.json`, which the level installs with Claude Code
-workers that start clean, without your personal setup ([clean-start.md](clean-start.md)). For now it runs in local mode
-only: it never pushes or opens a pull request. Worker settings and other tools:
+workers that start clean, without your personal setup ([clean-start.md](clean-start.md)). Start it by hand with
+`/wk-run-factory-driver` (or `node scripts/factory-run.mjs`); the skill only starts the script, waits and reports. For now
+it runs in local mode only (`--local` when `factory.mode` is `pr`): it never pushes or opens a pull request. Worker settings and other tools:
 [other-tools-checklist.md](other-tools-checklist.md).
 
 ## Resuming

@@ -8,7 +8,24 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { afterEach, describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { cleanStartFor, findProgram, firstTurnTokens, loadOrchestratorConfig, markBucketDone, parseReview, parseWorkerOutput, renderUsage, runFactory } from './factory-run.mjs';
+import { cleanStartFor, findProgram, firstTurnTokens, loadOrchestratorConfig, markBucketDone, parseArgs, parseReview, parseWorkerOutput, renderUsage, runFactory } from './factory-run.mjs';
+
+describe('command line', () => {
+  it('--local runs in local mode this once, without changing the caller environment', () => {
+    const env = { FACTORY_MODE: 'pr', OTHER: 'x' };
+    const parsed = parseArgs(['--root', 'some/dir', '--local'], env);
+    assert.equal(parsed.root, 'some/dir');
+    assert.deepEqual(parsed.env, { FACTORY_MODE: 'local', OTHER: 'x' });
+    assert.equal(env.FACTORY_MODE, 'pr', 'the given environment is not changed');
+  });
+
+  it('without --local the mode comes from the project and the environment as before', () => {
+    const env = { FACTORY_MODE: 'pr' };
+    const parsed = parseArgs([], env);
+    assert.equal(parsed.env, env);
+    assert.equal(parsed.root, process.cwd());
+  });
+});
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const DRIVER = join(HERE, 'factory-run.mjs');
@@ -1037,10 +1054,22 @@ describe('usage', () => {
     ]);
     assert.match(table, /### Paid models/);
     assert.match(table, /### Local models/);
-    assert.match(table, /\| builder \| claude-code \| 1 \| 10 \| 4 \| 100 \| 100 \| 1,000 \| 10 \| 375 \| 0 \|/);
+    assert.match(table, /\| builder \| claude-code \| 1 \| 10 \| 4 \| 100 \| 100 \| 1,000 \| 10 \| 375 \| — \| 0 \|/, 'no cost printed: a dash, not a guess');
+    assert.doesNotMatch(table, /Paid total/);
     assert.match(table, /\| builder \| opencode \| 1 \| 20 \| 7 \| 5,000 \| 0 \| 900 \| 0 \|/);
     assert.match(table, /\| reviewer \| opencode \| 1 \| 5 \| 0 \| 0 \| 0 \| 0 \| 1 \|/);
     assert.equal(renderUsage([]), '');
+  });
+
+  it('shows the dollars the tool reported per step and a paid total, and says which calls had none', () => {
+    const table = renderUsage([
+      { role: 'builder', tool: 'claude', side: 'paid', seconds: 10, usage: { turns: 4, input: 1, cacheWrite: 0, cacheRead: 0, output: 1, cost: 0.05 } },
+      { role: 'builder', tool: 'claude', side: 'paid', seconds: 10, usage: { turns: 4, input: 1, cacheWrite: 0, cacheRead: 0, output: 1, cost: 0.0251 } },
+      { role: 'reviewer', tool: 'claude', side: 'paid', seconds: 5, usage: null },
+    ]);
+    assert.match(table, /\| builder \| claude \| 2 \|.*\| \$0\.075 \| 0 \|/);
+    assert.match(table, /\| reviewer \| claude \| 1 \|.*\| — \| 1 \|/);
+    assert.match(table, /Paid total: \$0\.075 \(1 call\(s\) printed no cost and are not in it\)\./);
   });
 
   it('writes usage.jsonl with the parsed usage and ends the run with usage.md, paid and local apart', async () => {

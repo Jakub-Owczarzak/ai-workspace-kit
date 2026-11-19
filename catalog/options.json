@@ -580,6 +580,19 @@
       "touches": [".claude/skills/wk-run-factory/"]
     },
     {
+      "id": "skill.run-factory-driver",
+      "kind": "skill",
+      "since": "0.6.0",
+      "source": "skills/run-factory-driver",
+      "installAs": "wk-run-factory-driver",
+      "title": "Run the script-driven factory (experimental)",
+      "what": "Starts the script-driven factory (scripts/factory-run.mjs) on an approved plan, waits for it and reports what it built, what it cost and why it stopped, if it did. Started only by you, with /wk-run-factory-driver. The script does the work; the assistant only starts it and reads the result.",
+      "impact": "Nothing happens until you start it. Local mode only for now: when factory.mode is pr it runs locally and says so; it never pushes, opens a pull request, merges or deploys. The interactive /wk-run-factory stays installed and unchanged.",
+      "default": false,
+      "requires": ["factory-driver"],
+      "touches": [".claude/skills/wk-run-factory-driver/"]
+    },
+    {
       "id": "check.e2e-shots",
       "kind": "check",
       "title": "Screenshot helper",
