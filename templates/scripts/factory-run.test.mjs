@@ -131,6 +131,115 @@ function makeProject({ names = ['Alpha', 'Beta'], scenario = {}, worker = {}, wi
   return { root, calls, allCalls, setScenario, run, output: quiet, startCommit: git(root, 'rev-parse', 'main') };
 }
 
+describe('pr mode: push and pull requests (a stand-in gh, a local bare remote)', () => {
+  // The stand-in gh keeps its pull requests in a JSON file outside the project and logs every call.
+  const FAKE_GH = `import fs from 'node:fs';
+const [store, ...args] = process.argv.slice(2);
+const data = fs.existsSync(store) ? JSON.parse(fs.readFileSync(store, 'utf8')) : { prs: [], calls: [] };
+data.calls.push(args);
+const flag = (name) => args[args.indexOf(name) + 1];
+let out = '';
+if (args[0] === 'pr' && args[1] === 'list') out = JSON.stringify(data.prs.filter((pr) => pr.head === flag('--head')).map(({ number, url }) => ({ number, url })));
+if (args[0] === 'pr' && args[1] === 'create') {
+  const number = data.prs.length + 1;
+  const url = 'https://github.com/owner/repo/pull/' + number;
+  data.prs.push({ number, url, head: flag('--head'), base: flag('--base'), title: flag('--title'), body: fs.readFileSync(flag('--body-file'), 'utf8') });
+  out = url;
+}
+if (args[0] === 'pr' && args[1] === 'edit') { const pr = data.prs.find((item) => String(item.number) === args[2]); pr.base = flag('--base'); pr.body = fs.readFileSync(flag('--body-file'), 'utf8'); }
+fs.writeFileSync(store, JSON.stringify(data));
+if (out) console.log(out);
+`;
+  const prProject = (options = {}) => {
+    const project = makeProject(options);
+    const outside = join(dirname(project.root), 'outside');
+    writeFileSync(join(outside, 'fake-gh.mjs'), FAKE_GH);
+    const remote = join(dirname(project.root), 'remote.git');
+    execFileSync('git', ['init', '-q', '--bare', remote]);
+    git(project.root, 'remote', 'add', 'origin', remote);
+    git(project.root, 'push', '-q', 'origin', 'main');
+    const store = join(outside, 'gh.json');
+    const gh = () => (existsSync(store) ? JSON.parse(readFileSync(store, 'utf8')) : { prs: [], calls: [] });
+    const runPr = (extra = {}, env = {}) => project.run({ env: { ...ENV, FACTORY_MODE: 'pr', FACTORY_HOST: 'github', FACTORY_PUSH_CONFIRM: 'auto', ...env }, ghCommand: ['node', join(outside, 'fake-gh.mjs'), store], ...extra });
+    return { ...project, remote, gh, runPr };
+  };
+
+  it('pushes every branch and opens chained pull requests bottom up, with the PR text as the body', async () => {
+    const project = prProject();
+    const result = await project.runPr();
+    assert.equal(result.status, 'done', JSON.stringify(result));
+    assert.deepEqual(result.pushed, ['factory/1-alpha', 'factory/2-beta']);
+    const prs = project.gh().prs;
+    assert.deepEqual(prs.map((pr) => [pr.head, pr.base]), [['factory/1-alpha', 'main'], ['factory/2-beta', 'factory/1-alpha']]);
+    assert.match(prs[0].body, /### Verification/);
+    assert.equal(execFileSync('git', ['--git-dir', project.remote, 'rev-parse', 'factory/2-beta'], { encoding: 'utf8' }).trim(), git(project.root, 'rev-parse', 'factory/2-beta'), 'the branch reached the remote');
+    assert.match(readFileSync(join(project.root, '.claude', 'factory', 'summary.md'), 'utf8'), /Pull request: https:\/\/github\.com\/owner\/repo\/pull\/2/);
+  });
+
+  it('with pushConfirm ask it stops before any push and lists the branches; --push-approved then pushes', async () => {
+    const project = prProject();
+    const first = await project.runPr({}, { FACTORY_PUSH_CONFIRM: 'ask' });
+    assert.equal(first.status, 'stopped');
+    const report = readFileSync(join(project.root, '.claude', 'factory', 'report.md'), 'utf8');
+    assert.match(report, /Waiting for your yes to push/);
+    assert.match(report, /factory\/1-alpha -> main/);
+    assert.equal(project.gh().prs.length, 0, 'nothing opened');
+    assert.notEqual(spawnSync('git', ['--git-dir', project.remote, 'rev-parse', '--verify', 'factory/1-alpha']).status, 0, 'nothing pushed');
+    const second = await project.runPr({ pushApproved: true }, { FACTORY_PUSH_CONFIRM: 'ask' });
+    assert.equal(second.status, 'done', JSON.stringify(second));
+    assert.equal(project.gh().prs.length, 2);
+    assert.equal(project.calls().filter((call) => call.role === 'builder').length, 2, 'nothing was built again');
+  });
+
+  it('a second run updates the existing pull requests instead of opening new ones', async () => {
+    const project = prProject();
+    assert.equal((await project.runPr()).status, 'done');
+    const state = JSON.parse(readFileSync(join(project.root, '.claude', 'factory', 'driver-state.json'), 'utf8'));
+    delete state.prs;
+    writeFileSync(join(project.root, '.claude', 'factory', 'driver-state.json'), JSON.stringify(state));
+    assert.equal((await project.runPr()).status, 'done');
+    assert.equal(project.gh().prs.length, 2, 'no duplicates');
+    assert.ok(project.gh().calls.some((call) => call[0] === 'pr' && call[1] === 'edit'));
+  });
+
+  it('refuses when the base branch is not on the remote, and pushes nothing', async () => {
+    const project = prProject();
+    git(project.root, 'switch', '-q', '-c', 'feature/start');
+    const result = await project.runPr();
+    assert.equal(result.status, 'stopped');
+    assert.match(readFileSync(join(project.root, '.claude', 'factory', 'report.md'), 'utf8'), /The base branch feature\/start is not on the remote/);
+    assert.equal(project.gh().prs.length, 0);
+  });
+
+  it('stops when the start branch has local commits that were never pushed (seen live: they leaked into the first PR)', async () => {
+    const project = prProject();
+    writeFileSync(join(project.root, 'local-only.txt'), 'x');
+    git(project.root, 'add', '-A');
+    git(project.root, 'commit', '-q', '-m', 'local only');
+    const result = await project.runPr();
+    assert.equal(result.status, 'stopped');
+    assert.match(readFileSync(join(project.root, '.claude', 'factory', 'report.md'), 'utf8'), /does not contain the commit this run started from/);
+    assert.equal(project.gh().prs.length, 0);
+  });
+
+  it('stops instead of guessing when the start branch was not recorded (a run from an older driver)', async () => {
+    const project = prProject();
+    assert.equal((await project.runPr({}, { FACTORY_PUSH_CONFIRM: 'ask' })).status, 'stopped');
+    const file = join(project.root, '.claude', 'factory', 'driver-state.json');
+    const state = JSON.parse(readFileSync(file, 'utf8'));
+    delete state.startBranch;
+    writeFileSync(file, JSON.stringify(state));
+    assert.equal((await project.runPr({ pushApproved: true })).status, 'stopped');
+    assert.match(readFileSync(join(project.root, '.claude', 'factory', 'report.md'), 'utf8'), /start branch|started on is not recorded/);
+    assert.equal(project.gh().prs.length, 0);
+  });
+
+  it('parses --push-approved', () => {
+    assert.equal(parseArgs(['--push-approved']).pushApproved, true);
+    assert.equal(parseArgs([]).pushApproved, false);
+  });
+});
+
 describe('reporting', () => {
   it('reads handoff sections and the Changelog line of a bucket', () => {
     const handoff = 'Changed: a.js\nRan: npm test: 3 failed\n- npm test: 3 passed\nDone when:\n- x: done\nNotes: none\nStatus: done\n';
@@ -216,6 +325,7 @@ describe('Verify by and the end-to-end test', () => {
     const reviewer = project.calls().find((call) => call.role === 'reviewer');
     assert.match(reviewer.prompt, /Screenshots of the end-to-end test[\s\S]*shots[\\/]1[\\/]home\.png/);
     assert.doesNotMatch(git(project.root, 'ls-files'), /e2e-out/, 'the e2e output folder is not committed');
+    assert.match(readFileSync(join(project.root, '.claude', 'factory', 'pr-1.md'), 'utf8'), /End-to-end: `node e2e\.mjs` passed; 1 screenshot/, 'the PR text names the command that really ran');
   });
 
   it('sends a failing e2e test to a fixer with its output', async () => {
@@ -1008,11 +1118,12 @@ describe('what keeps a run from starting', () => {
     assert.equal(project.calls().length, 0);
   });
 
-  it('works in local mode only for now', async () => {
+  it('pr mode without an origin remote is not ready, and nothing is built', async () => {
     const project = makeProject();
     const result = await project.run({ env: { ...ENV, FACTORY_MODE: 'pr' } });
     assert.equal(result.status, 'not-ready');
-    assert.match(result.problems.join('\n'), /local mode/i);
+    assert.match(result.problems.join('\n'), /no "origin" remote/);
+    assert.equal(project.calls().length, 0);
   });
 
   it('asks for the worker file and a builder, and says what is wrong with them', async () => {
@@ -1374,10 +1485,12 @@ describe('the command line and the source', () => {
     assert.match(result.stdout + result.stderr, /orchestrator\.json/);
   });
 
-  it('never pushes, never skips a hook, and never forces anything', () => {
+  it('pushes only in the pull request step, and never skips a hook, forces, merges or deploys', () => {
     const source = readFileSync(DRIVER, 'utf8');
-    assert.doesNotMatch(source, /['"]push['"]/);
-    assert.doesNotMatch(source, /--no-verify|--force|-f['"]/);
+    const pushes = source.split('\n').filter((line) => /\[['"]push['"]/.test(line));
+    assert.equal(pushes.length, 1, 'one git push call');
+    assert.match(pushes[0], /git\(root, \['push', '-u', 'origin', item\.branch\]\)/);
+    assert.doesNotMatch(source, /--no-verify|--force|-f['"]|['"]merge['"]/);
   });
 
   it('is started correctly through a directory link', () => {

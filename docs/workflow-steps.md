@@ -295,7 +295,7 @@ changes how strictly the workflow uses them.
 | `manage-workspace` | by hand | Changing what the kit installed: a feature on or off, a control, the profile | the whole `.claude/workflow.json` | the changed setup | uses the same catalog as `setup-workspace` |
 | `e2e-tests` | by Claude | Adding, running or fixing end-to-end UI tests, or a pull request needs screenshots | `tests.e2e` | e2e tests, screenshots in `e2e-out/` | used by the factory for `E2E: yes` buckets |
 | `run-factory` | by hand | Carrying an approved plan through build, review, commit and (in `pr` mode) pull requests and CI | `factory.*`, `review.mode`, `tests.e2e` | commits, branches, pull requests | starts the builder and the `reviewer`; uses `pr-description` |
-| `run-factory-driver` | by hand | The same, run by a script with a fresh worker per step (experimental, local only) | `factory.mode`, `review.mode`, `tests.e2e` | commits on branches, `.claude/factory/summary.md` | starts `scripts/factory-run.mjs` |
+| `run-factory-driver` | by hand | The same, run by a script with a fresh worker per step (experimental; GitHub only; no CI watch yet) | `factory.mode`, `review.mode`, `tests.e2e` | commits on branches, `.claude/factory/summary.md` | starts `scripts/factory-run.mjs` |
 
 The `reviewer` is a **subagent**, not a skill: a file in `.claude/agents/` that the assistant starts as a fresh
 reader at step 4. It is tuned by `review.mode`.

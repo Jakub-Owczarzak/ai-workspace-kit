@@ -43,7 +43,7 @@ the piece that makes it work is not installed). Use the catalog's `title` text a
 2. **Features.** One group per message: list `name: title (state)` and ask which to turn on or off. For a feature to
    turn on that has levels (`node <KIT>/bin/cli.mjs config feature factory` shows them), ask which level, and read out
    what each level sets. **Read the note out before asking** for the risky ones: `factory` at `pr` or `pr-watch` pushes
-   feature branches and opens pull requests; `factory` at `script-driven` is experimental, runs in local mode only, and its
+   feature branches and opens pull requests; `factory` at `script-driven` is experimental, starts in local mode (with `factory.mode` `pr` it pushes and opens GitHub pull requests), and its
    workers (a paid model or a local one) are named in `.claude/orchestrator.json`, which the user writes (a reviewer that
    is a paid model receives the staged diff); `e2e` at `native` is experimental; `plan-mode` is a Claude Code setting
    and does nothing in other tools. The preset `protection` turns `commit-checks` and `pr-protection` on or off together.

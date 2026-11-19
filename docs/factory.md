@@ -105,8 +105,11 @@ through build, checks, review and commit with no AI manager. It starts a worker 
 model) in a fresh process for each build, fix and review step, and judges the result by the handoff file and the
 project's checks. Its workers are listed in `.claude/orchestrator.json`, which the level installs with Claude Code
 workers that start clean, without your personal setup ([clean-start.md](clean-start.md)). Start it by hand with
-`/wk-run-factory-driver` (or `node scripts/factory-run.mjs`); the skill only starts the script, waits and reports. For now
-it runs in local mode only (`--local` when `factory.mode` is `pr`): it never pushes or opens a pull request. Commands in
+`/wk-run-factory-driver` (or `node scripts/factory-run.mjs`); the skill only starts the script, waits and reports. In
+`local` mode (the level's default) nothing is pushed. With `factory.mode` `pr` it pushes the branches and opens one
+GitHub pull request per branch, each targeting the branch below it (plain chained PRs, not `gh stack` yet); with
+`factory.pushConfirm` `ask` it first stops with the list, and `--push-approved` continues. `--local` forces a local run.
+It never merges or force-pushes, does not watch CI yet, and does not support GitLab yet. Commands in
 backticks on a bucket's "Verify by" line run like the checks, and the rest of that line is the reviewer's checklist. With
 `tests.e2e` on, an `E2E: yes` bucket gets the e2e command from AGENTS.md after the checks pass; its screenshots are kept in
 `.claude/factory/shots/<bucket>/` for the reviewer, and a missing browser, emulator or device stops the run with its name.

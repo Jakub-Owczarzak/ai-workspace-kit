@@ -2,10 +2,11 @@
 // Script-driven factory (experimental): a script, not a model, carries an approved PLAN.md through build, verify and
 // commit. Models are only short-lived workers that the script starts, each in a fresh process with a small prompt file.
 //
-//   node scripts/factory-run.mjs [--root <dir>] [--local]
+//   node scripts/factory-run.mjs [--root <dir>] [--local] [--push-approved]
 //
-// --local runs in local mode this once even when factory.mode is pr (the driver does not push yet). Started by hand or by
-// the wk-run-factory-driver skill. Exit 0: every bucket done; 1: stopped (report in .claude/factory/report.md) or not ready.
+// --local runs in local mode this once even when factory.mode is pr. --push-approved is the user's yes to push when
+// factory.pushConfirm is ask (the run stops with the list of branches without it). Started by hand or by the
+// wk-run-factory-driver skill. Exit 0: every bucket done; 1: stopped (report in .claude/factory/report.md) or not ready.
 //
 // What the script does itself: the preflight and the baseline (through factory-guard.mjs), the branches, the prompts,
 // the checks, the handoff check, staging, the commit and the plan row. What a worker does: builds the bucket, or fixes
@@ -34,9 +35,12 @@
 // (`claude -p --output-format json`) turns and tokens are read from it. The run ends with `.claude/factory/usage.md`:
 // one table for paid workers and one for local ones.
 //
-// Limits, on purpose: local mode only for now (nothing is pushed, no pull request is opened, so no pull request text is
-// written); only Claude Code's result JSON is parsed for usage (other tools show `n/a`). The script never merges, deploys,
-// pushes or skips a hook.
+// Pull requests: each branch gets its text in .claude/factory/pr-<id>.md. In pr mode (GitHub only for now) the script
+// pushes the branches and opens or updates one pull request per branch, each targeting the branch below it, after the
+// protected-branch check and, with factory.pushConfirm ask, the user's yes (--push-approved). CI is not watched yet.
+//
+// Limits, on purpose: only Claude Code's result JSON is parsed for usage (other tools show `n/a`). The script never
+// merges, deploys, force-pushes or skips a hook.
 //
 // Verify by and e2e: commands in backticks on a bucket's "Verify by" line (starting with a known runner such as npm or node)
 // are run like the checks; the rest of that line goes to the reviewer as a checklist. When tests.e2e is not off and the
@@ -155,7 +159,8 @@ export function finishSummary({ root, state }) {
     const plain = notes.filter((line) => !/instruction|untrusted/i.test(line)).map(cut).join('; ');
     lines.push(`- Bucket ${id} ${bucket.name}: committed on ${bucket.branch}${bucket.commit ? ` (${bucket.commit})` : ''}.${ran ? ` Ran: ${ran}.` : ''}${plain ? ` Notes: ${plain}` : ''}`);
     if (bucket.shots?.length) lines.push(`  Screenshots: ${dirname(bucket.shots[0]).replaceAll('\\', '/')}/ (${bucket.shots.length})`);
-    if (bucket.prText) lines.push(`  PR text: ${bucket.prText.replaceAll('\\', '/')}`);
+    if (state.prs?.[bucket.branch]) lines.push(`  Pull request: ${state.prs[bucket.branch].url}`);
+    else if (bucket.prText) lines.push(`  PR text: ${bucket.prText.replaceAll('\\', '/')}`);
   }
   const old = [...new Set(Object.values(state.buckets ?? {}).flatMap((bucket) => bucket.preExisting ?? []))];
   if (old.length) lines.push('- Found in code the plan did not change, not fixed (yours to decide):', ...old.map((line) => `  - ${cut(line)}`));
@@ -185,7 +190,8 @@ export function prFacts({ root, state, ids, baseline = {}, agentsText = '', e2eO
     const ran = [...new Set([...checks, ...verifyBy(planExcerpt(planText, id)).commands])];
     if (ran.length) verification.push(`${label}The script ran ${ran.map((command) => `\`${command}\``).join(', ')} itself after the last change: all passed.`);
     if (bucket.review) verification.push(`${label}${bucket.review.self ? 'Reviewed by the same model command that built it (a self-review).' : `Reviewed by a separate ${bucket.review.tool} worker; no blocking or [bug] finding was left.`}`);
-    if (bucket.shots?.length) verification.push(`${label}End-to-end: \`${e2eCommand(agentsText)}\` passed; ${bucket.shots.length} screenshot(s) in .claude/factory/shots/${id}/ (local, not published).`);
+    // The command that really ran (recorded at the time); AGENTS.md may have changed since.
+    if (bucket.shots?.length) verification.push(`${label}End-to-end: \`${bucket.e2eCommand ?? e2eCommand(agentsText) ?? 'the e2e command'}\` passed; ${bucket.shots.length} screenshot(s) in .claude/factory/shots/${id}/ (local, not published).`);
     else verification.push(`${label}e2e not run: ${!e2eOn ? 'tests.e2e is off' : bucketE2e(planText, id) ? 'no e2e command was found' : 'the bucket is not marked E2E: yes'}.`);
     const review = bucket.review?.findings && existsSync(bucket.review.findings) ? readFileSync(bucket.review.findings, 'utf8') : '';
     gaps.push(...review.split(/\r?\n/).filter((line) => /^\s*(?:\d+\.|[-*])\s*\[nit\]/i.test(line)).map((line) => `${label}${line.trim().replace(/^(?:\d+\.|[-*])\s*/, '')}`));
@@ -689,9 +695,9 @@ function runWorker({ root, args, timeoutSeconds, env = {}, maxOutputChars = DEFA
  * Builds every pending bucket of PLAN.md in local mode. Returns `{ status, problems?, reason?, built? }` where status is
  * `done`, `stopped` (a report was written) or `not-ready` (nothing was changed). `out(line)` prints progress.
  */
-export async function runFactory({ root, env = process.env, out = console.log }) {
+export async function runFactory({ root, env = process.env, out = console.log, pushApproved = false, ghCommand = ['gh'] }) {
   try {
-    return await run({ root, env, out });
+    return await run({ root, env, out, pushApproved, ghCommand });
   } catch (error) {
     writeReport(root, { reason: `The driver hit an unexpected error: ${error.message}`, details: String(error.stack ?? '') });
     out(`Stopped: the driver hit an unexpected error: ${error.message}`);
@@ -699,16 +705,21 @@ export async function runFactory({ root, env = process.env, out = console.log })
   }
 }
 
-async function run({ root, env, out }) {
+async function run({ root, env, out, pushApproved, ghCommand }) {
   const settings = loadWorkflowConfig(root, env);
   const control = (name) => settings.controls[name].value;
   const orchestrator = loadOrchestratorConfig(root);
   const state = readState(root);
-  const pre = preflight(root, { env });
+  // The host CLI (gh) is a command list so tests can put a stand-in in its place; everything else runs as it is.
+  const host = (args) => spawnSync(ghCommand[0], [...ghCommand.slice(1), ...args], { cwd: root, encoding: 'utf8', env: { ...process.env, ...env } });
+  const hostRunner = (command, args) => (command === 'gh' ? host(args) : spawnSync(command, args, { cwd: root, encoding: 'utf8' }));
+  const pre = preflight(root, { env, run: hostRunner });
   const inProgress = Object.entries(state.buckets).filter(([, bucket]) => bucket.step && bucket.step !== 'done');
   // Finished buckets whose PR text is missing (a stop after the commit, or a run from before PR texts existed).
   const withoutText = Object.entries(state.buckets).filter(([, bucket]) => bucket.step === 'done' && !bucket.prText);
-  const resuming = inProgress.length > 0 || withoutText.length > 0;
+  // In pr mode, finished buckets whose branch has no pull request yet (for example a stop that waits for a yes to push).
+  const unpushed = pre.mode === 'pr' ? Object.values(state.buckets).filter((bucket) => bucket.step === 'done' && !state.prs?.[bucket.branch]) : [];
+  const resuming = inProgress.length > 0 || withoutText.length > 0 || unpushed.length > 0;
 
   const problems = [...orchestrator.problems, ...programProblems(orchestrator.workers, root)];
   for (const problem of pre.problems) {
@@ -717,7 +728,7 @@ async function run({ root, env, out }) {
     if (resuming && /^Every bucket is done/.test(problem)) continue;
     problems.push(problem);
   }
-  if (pre.mode === 'pr') problems.push('The driver works in local mode only for now (factory.mode is pr). Set factory.mode to local.');
+  if (pre.mode === 'pr' && pre.host === 'gitlab') problems.push('The script-driven factory cannot open GitLab merge requests yet. Run it with --local (or factory.mode local), or use the interactive /wk-run-factory.');
   if (control('review.mode') !== 'off' && !orchestrator.workers.reviewer) {
     problems.push(`review.mode is ${control('review.mode')}, so a reviewer worker is needed (workers.reviewer in .claude/orchestrator.json). Set review.mode to off, or add one.`);
   }
@@ -744,6 +755,9 @@ async function run({ root, env, out }) {
   // The preflight's notes (what will not happen, what is assumed), once per run.
   for (const note of pre.notes ?? []) out(`note: ${note}`);
   if (!existsSync(statePath(root))) {
+    // The branch the run starts on is the base of the first pull request.
+    state.startBranch = pre.branch;
+    state.startCommit = git(root, ['rev-parse', 'HEAD']).stdout.trim();
     recordBaseline(root);
     // Files the baseline checks left untracked (build output, caches) are not any bucket's: never staged, named at the end.
     state.untrackedAtStart = git(root, ['ls-files', '--others', '--exclude-standard']).stdout.split(/\r?\n/).filter(Boolean);
@@ -959,6 +973,7 @@ async function run({ root, env, out }) {
         if (verdict.kind === 'halt') return stop(`Bucket ${id}: ${verdict.reason}`, verdict.details, 'What to do next: provide what is named above, then start `node scripts/factory-run.mjs` again. It runs the checks and the end-to-end test of this bucket again; the build is kept.');
         if (verdict.kind === 'ok') {
           entry.shots = verdict.shots;
+          entry.e2eCommand = verdict.e2eCommand;
           entry.lastFailure = null;
           const problem = stageBucket();
           if (problem) return stop(problem.reason, problem.details);
@@ -1068,13 +1083,104 @@ async function run({ root, env, out }) {
       out(`Bucket ${id}: PR text in ${join(FACTORY_DIR, `pr-${fileKey}.md`)}`);
     }
   }
+  // 5. In pr mode: push the branches and open (or update) one pull request per branch, bottom up.
+  let pushed = [];
+  if (pre.mode === 'pr') {
+    const outcome = pushAndOpen({ root, state, pre, control, pushApproved, host, out });
+    if (outcome.stop) return stop(outcome.stop.reason, outcome.stop.details, outcome.stop.next);
+    pushed = outcome.pushed;
+  }
   const table = writeUsage();
   if (table) out(`\n${table}`);
   const summary = finishSummary({ root, state });
   writeFactoryText(join(root, FACTORY_DIR, 'summary.md'), `${summary}\n`);
   out(`\n${summary}\n`);
-  out(`Done: ${built.map((item) => `${item.id} ${item.name}`).join(', ') || 'nothing new'}. Nothing was pushed.`);
-  return { status: 'done', built };
+  out(`Done: ${built.map((item) => `${item.id} ${item.name}`).join(', ') || 'nothing new'}. ${pushed.length ? `Pushed ${pushed.length} branch${pushed.length === 1 ? '' : 'es'} and opened or updated their pull requests; nothing was merged.` : 'Nothing was pushed.'}`);
+  return { status: 'done', built, pushed };
+}
+
+/**
+ * Pushes every finished branch and opens or updates its pull request on GitHub, bottom up: the first branch targets the
+ * branch the run started on, each next one the branch below it. Before any push: the protected-branch check for each
+ * branch, the base must exist on the remote, and with factory.pushConfirm `ask` the run stops with the list until it is
+ * started again with --push-approved. Screenshots are published first when scripts/e2e-shots.mjs is there. Returns
+ * `{ pushed }` or `{ stop: { reason, details, next } }`.
+ */
+export function pushAndOpen({ root, state, pre, control, pushApproved, host, out }) {
+  const branches = [];
+  for (const bucket of Object.values(state.buckets)) if (bucket.step === 'done' && !branches.includes(bucket.branch)) branches.push(bucket.branch);
+  if (!branches.length) return { pushed: [] };
+  // A run started by an older driver did not record its start branch; guessing the default branch could open a pull request
+  // with someone else's commits in it, so it stops instead.
+  if (!state.startBranch) return { stop: { reason: 'The branch this run started on is not recorded (the run began with an older driver), so the base of the first pull request is unknown.', details: '', next: 'What to do next: add "startBranch": "<the branch the run started on>" to .claude/factory/driver-state.json, then start the script again.' } };
+  const start = state.startBranch;
+  const plan = branches.map((branch, index) => {
+    const buckets = Object.entries(state.buckets).filter(([, bucket]) => bucket.branch === branch);
+    const file = buckets.map(([, bucket]) => bucket.prText).find(Boolean);
+    const text = file && existsSync(join(root, file)) ? readFileSync(join(root, file), 'utf8') : '';
+    return { branch, base: index === 0 ? start : branches[index - 1], file, text, title: text.match(/^## (.+)$/m)?.[1]?.trim() || buckets.map(([, bucket]) => bucket.name).join(', '), shots: buckets.flatMap(([id, bucket]) => (bucket.shots?.length ? [{ id, branch }] : [])) };
+  });
+  const missingText = plan.find((item) => !item.text);
+  if (missingText) return { stop: { reason: `The pull request text of ${missingText.branch} is missing, so it cannot be opened.`, details: '' } };
+  for (const item of plan) {
+    if (isProtectedBranch(item.branch, pre.defaultBranch)) return { stop: { reason: `Push refused: ${item.branch} is a protected branch.`, details: '' } };
+  }
+  if (git(root, ['ls-remote', '--exit-code', '--heads', 'origin', start]).status !== 0) {
+    return { stop: { reason: `The base branch ${start} is not on the remote, so the first pull request has nothing to target.`, details: '', next: `What to do next: push ${start} yourself (the script never pushes the branch you started on), then start the script again.` } };
+  }
+  // The commit the run started from must be on the remote base, or the first pull request would carry commits that are
+  // not this plan's (local commits on the start branch that were never pushed).
+  if (state.startCommit) {
+    const fetched = git(root, ['fetch', '--quiet', 'origin', start]);
+    if (fetched.status !== 0 || git(root, ['merge-base', '--is-ancestor', state.startCommit, 'FETCH_HEAD']).status !== 0) {
+      return { stop: { reason: `${start} on the remote does not contain the commit this run started from (${state.startCommit.slice(0, 7)}), so the first pull request would carry commits that are not this plan's.`, details: `${fetched.stderr ?? ''}`, next: `What to do next: push ${start} yourself (the script never pushes the branch you started on), then start the script again.` } };
+    }
+  }
+  const shotsScript = existsSync(join(root, 'scripts', 'e2e-shots.mjs'));
+  if (control('factory.pushConfirm') === 'ask' && !pushApproved) {
+    const list = plan.map((item) => `- ${item.branch} -> ${item.base}: "${item.title}"`).concat(plan.some((item) => item.shots.length) && shotsScript ? ['- factory-screenshots (the screenshots branch)'] : []).join('\n');
+    return { stop: { reason: 'Waiting for your yes to push (factory.pushConfirm is ask).', details: `These branches would be pushed, each with a pull request:\n${list}`, next: 'What to do next: if you agree, start `node scripts/factory-run.mjs --push-approved` (the skill does this after your yes). Nothing has been pushed.' } };
+  }
+  const pushed = [];
+  state.prs ??= {};
+  for (const item of plan) {
+    let body = item.text;
+    // Screenshots: published to their own branch, linked in the text; without the script they stay local and the text says so.
+    for (const shot of item.shots) {
+      const dir = join(FACTORY_DIR, 'shots', String(shot.id).replace(/[^\w.-]+/g, '-'));
+      if (!shotsScript) {
+        body = body.replace('(local, not published).', `(local, not published: scripts/e2e-shots.mjs is missing; they are in ${dir.replaceAll('\\', '/')}/).`);
+        continue;
+      }
+      const published = spawnSync('node', ['scripts/e2e-shots.mjs', 'publish', '--dir', dir, '--subdir', slug(item.branch)], { cwd: root, encoding: 'utf8' });
+      if (published.status !== 0) return { stop: { reason: `Publishing the screenshots of ${item.branch} failed.`, details: `${published.stdout ?? ''}${published.stderr ?? ''}` } };
+      body = body.replace('(local, not published).', `(published to the screenshots branch; not seen in a browser):\n\n${String(published.stdout).trim()}\n`);
+    }
+    const bodyFile = writeFactoryText(join(root, FACTORY_DIR, `pr-body-${slug(item.branch)}.md`), body);
+    const push = git(root, ['push', '-u', 'origin', item.branch]);
+    if (push.status !== 0) return { stop: { reason: `git push of ${item.branch} failed (a pre-push hook refused, or the remote did).`, details: `${push.stdout}${push.stderr}` } };
+    const listed = host(['pr', 'list', '--head', item.branch, '--state', 'open', '--json', 'number,url']);
+    let existing = null;
+    try {
+      existing = JSON.parse(listed.stdout || '[]')[0] ?? null;
+    } catch {
+      existing = null;
+    }
+    if (existing) {
+      const edited = host(['pr', 'edit', String(existing.number), '--base', item.base, '--body-file', bodyFile]);
+      if (edited.status !== 0) return { stop: { reason: `Updating pull request #${existing.number} of ${item.branch} failed.`, details: `${edited.stdout ?? ''}${edited.stderr ?? ''}` } };
+      state.prs[item.branch] = { number: existing.number, url: existing.url };
+    } else {
+      const created = host(['pr', 'create', '--base', item.base, '--head', item.branch, '--title', item.title, '--body-file', bodyFile]);
+      const url = String(created.stdout ?? '').match(/https?:\/\/\S+\/pull\/(\d+)/);
+      if (created.status !== 0 || !url) return { stop: { reason: `Opening the pull request of ${item.branch} failed.`, details: `${created.stdout ?? ''}${created.stderr ?? ''}` } };
+      state.prs[item.branch] = { number: Number(url[1]), url: url[0] };
+    }
+    writeState(root, state);
+    pushed.push(item.branch);
+    out(`${item.branch}: pushed; pull request ${state.prs[item.branch].url} (base ${item.base})`);
+  }
+  return { pushed };
 }
 
 /**
@@ -1116,6 +1222,7 @@ function assess({ root, handoff, agentsText, baseline, planText, id, e2eOn, skip
 
   // The end-to-end test, after the unit checks pass, with fresh screenshots kept per bucket.
   let shots = [];
+  let ranE2e = null;
   if (e2eRuns) {
     const command = e2eCommand(agentsText);
     if (!command) return { kind: 'halt', reason: 'the bucket says E2E: yes and tests.e2e is on, but AGENTS.md names no e2e command (a command line ending in `# e2e`).', details: '' };
@@ -1134,6 +1241,7 @@ function assess({ root, handoff, agentsText, baseline, planText, id, e2eOn, skip
     const pngs = existsSync(outDir) ? readdirSync(outDir).filter((file) => /\.png$/i.test(file)) : [];
     if (pngs.length) mkdirSync(shotsDir, { recursive: true });
     for (const file of pngs) copyFileSync(join(outDir, file), join(shotsDir, file));
+    ranE2e = command;
     shots = pngs.map((file) => join(FACTORY_DIR, 'shots', String(id).replace(/[^\w.-]+/g, '-'), file));
   }
 
@@ -1152,7 +1260,7 @@ function assess({ root, handoff, agentsText, baseline, planText, id, e2eOn, skip
       text: `The handoff file does not list these changed files:\n${unlisted.map((file) => `- ${file}`).join('\n')}\n\nList each one in a Changed line by its full path from the project folder; a short form such as "en.json, pl.json" does not count. If one of them is a change that should not be there, undo it instead. Then write the handoff file again (the whole report).`,
     };
   }
-  return { kind: 'ok', shots };
+  return { kind: 'ok', shots, e2eCommand: ranE2e };
 }
 
 // ---- Command line ----------------------------------------------------------------------------------------------
@@ -1164,7 +1272,7 @@ function assess({ root, handoff, agentsText, baseline, planText, id, e2eOn, skip
 export function parseArgs(argv, env = process.env) {
   const at = argv.indexOf('--root');
   const root = at !== -1 && argv[at + 1] ? argv[at + 1] : process.cwd();
-  return { root, env: argv.includes('--local') ? { ...env, FACTORY_MODE: 'local' } : env };
+  return { root, env: argv.includes('--local') ? { ...env, FACTORY_MODE: 'local' } : env, pushApproved: argv.includes('--push-approved') };
 }
 
 async function main(argv) {
