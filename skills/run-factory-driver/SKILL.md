@@ -57,7 +57,8 @@ proves nothing by itself. Check:
 
 After a finished run, `.claude/factory/summary.md` holds the script's own summary: start from it.
 
-- Each bucket: done (branch name) or not, in plan order.
+- Each bucket: done (branch name) or not, in plan order, and its PR text file (`.claude/factory/pr-<id>.md`, named in the
+  summary) for the user to paste when they open the pull request.
 - Findings in code the plan did not change (the summary lists them): name them; they were not fixed, and they are the
   user's to decide.
 - On a stop or a problem: the reason in one or two lines, from the report or the `problem:` line, and the user's

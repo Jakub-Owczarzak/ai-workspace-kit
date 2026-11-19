@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { afterEach, describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { changelogBump, cleanStartFor, findProgram, firstTurnTokens, handoffSection, loadOrchestratorConfig, markBucketDone, missingPlatform, parseArgs, parseReview, parseWorkerOutput, renderUsage, runFactory, verifyBy } from './factory-run.mjs';
+import { prFacts, changelogBump, cleanStartFor, findProgram, firstTurnTokens, handoffSection, loadOrchestratorConfig, markBucketDone, missingPlatform, parseArgs, parseReview, parseWorkerOutput, renderUsage, runFactory, verifyBy } from './factory-run.mjs';
 
 describe('command line', () => {
   it('--local runs in local mode this once, without changing the caller environment', () => {
@@ -121,11 +121,14 @@ function makeProject({ names = ['Alpha', 'Beta'], scenario = {}, worker = {}, wi
   git(root, 'config', 'user.name', 'test');
   git(root, 'add', '-A');
   git(root, 'commit', '-q', '-m', 'start');
-  const calls = () => (existsSync(join(outside, 'calls.jsonl')) ? readFileSync(join(outside, 'calls.jsonl'), 'utf8').split('\n').filter(Boolean).map((line) => JSON.parse(line)) : []);
+  const allCalls = () => (existsSync(join(outside, 'calls.jsonl')) ? readFileSync(join(outside, 'calls.jsonl'), 'utf8').split('\n').filter(Boolean).map((line) => JSON.parse(line)) : []);
+  // Every finished bucket ends with one call of the PR text writer; `calls()` leaves those out, so the build, fix and review
+  // flow reads as it did before PR texts existed. `allCalls()` has them.
+  const calls = () => allCalls().filter((call) => call.role !== 'writer');
   const setScenario = (next) => writeFileSync(scenarioFile, JSON.stringify(next));
   const quiet = [];
   const run = (options = {}) => runFactory({ root, env: ENV, out: (line) => quiet.push(line), ...options });
-  return { root, calls, setScenario, run, output: quiet, startCommit: git(root, 'rev-parse', 'main') };
+  return { root, calls, allCalls, setScenario, run, output: quiet, startCommit: git(root, 'rev-parse', 'main') };
 }
 
 describe('reporting', () => {
@@ -280,8 +283,8 @@ describe('a run with fake workers', () => {
     const project = makeProject();
     await project.run();
     const lines = readFileSync(join(project.root, '.claude', 'factory', 'usage.jsonl'), 'utf8').split('\n').filter(Boolean).map((line) => JSON.parse(line));
-    assert.equal(lines.length, 2);
-    assert.deepEqual(lines.map((line) => [line.role, line.bucket, line.tool, line.side, line.exit]), [['builder', '1', 'fake', 'local', 0], ['builder', '2', 'fake', 'local', 0]]);
+    assert.equal(lines.length, 4, 'a builder and a PR text writer per bucket');
+    assert.deepEqual(lines.map((line) => [line.role, line.bucket, line.tool, line.side, line.exit]), [['builder', '1', 'fake', 'local', 0], ['writer', '1', 'fake', 'local', 0], ['builder', '2', 'fake', 'local', 0], ['writer', '2', 'fake', 'local', 0]]);
     assert.ok(lines.every((line) => typeof line.seconds === 'number' && line.promptChars > 0 && 'usage' in line));
   });
 
@@ -291,6 +294,57 @@ describe('a run with fake workers', () => {
     assert.equal(result.status, 'done', JSON.stringify(result));
     assert.equal(git(project.root, 'branch', '--show-current'), 'factory/demo-plan');
     assert.equal(git(project.root, 'log', '--format=%s', 'main..factory/demo-plan').split('\n').length, 2);
+    // One PR text for the one branch, written after its last bucket, covering both.
+    assert.equal(project.allCalls().filter((call) => call.role === 'writer').length, 1);
+    const text = readFileSync(join(project.root, '.claude', 'factory', 'pr-demo-plan.md'), 'utf8');
+    assert.match(text, /Bucket 1: [\s\S]*Bucket 2: /);
+  });
+
+  it('writes a PR text per bucket in a stack: the writer\'s prose, then the script\'s own Verification and Known gaps', async () => {
+    const prose = '```markdown\n## Add Alpha\n\nAlpha is there now.\n\n### What\'s new\n- Alpha.\n\n### Verification\n- tested everything (invented)\n```';
+    const project = makeProject({ scenario: { '1:writer': { say: prose } } });
+    const result = await project.run();
+    assert.equal(result.status, 'done', JSON.stringify(result));
+    const writer = project.allCalls().find((call) => call.role === 'writer' && call.bucket === '1');
+    assert.match(writer.prompt, /git diff [0-9a-f]{40}\.\.HEAD/, 'the writer is given the base of its branch');
+    assert.match(writer.prompt, /Do not write a Verification, Known gaps/);
+    const text = readFileSync(join(project.root, '.claude', 'factory', 'pr-1.md'), 'utf8');
+    assert.match(text, /^## Add Alpha\n\nAlpha is there now\./);
+    assert.doesNotMatch(text, /invented/, 'a Verification section the writer wrote anyway is dropped');
+    assert.match(text, /### Verification\n[\s\S]*The script ran `node check\.mjs` itself after the last change: all passed\./);
+    assert.match(text, /e2e not run: tests\.e2e is off\./);
+    assert.match(text, /### Known gaps\n- None known\./);
+    assert.match(text, /### Token usage/);
+    const second = readFileSync(join(project.root, '.claude', 'factory', 'pr-2.md'), 'utf8');
+    assert.match(second, /The summary was not written/, 'a writer that prints no title leaves the facts only');
+    assert.match(readFileSync(join(project.root, '.claude', 'factory', 'summary.md'), 'utf8'), /PR text: \.claude\/factory\/pr-1\.md/);
+  });
+
+  it('a second run writes only the PR texts that are missing, and builds nothing', async () => {
+    const project = makeProject();
+    assert.equal((await project.run()).status, 'done');
+    rmSync(join(project.root, '.claude', 'factory', 'pr-2.md'));
+    const state = JSON.parse(readFileSync(join(project.root, '.claude', 'factory', 'driver-state.json'), 'utf8'));
+    delete state.buckets['2'].prText;
+    writeFileSync(join(project.root, '.claude', 'factory', 'driver-state.json'), JSON.stringify(state));
+    const again = await project.run();
+    assert.equal(again.status, 'done', JSON.stringify(again));
+    assert.ok(existsSync(join(project.root, '.claude', 'factory', 'pr-2.md')));
+    assert.deepEqual(project.allCalls().map((call) => `${call.bucket}:${call.role}`), ['1:builder', '1:writer', '2:builder', '2:writer', '2:writer']);
+  });
+
+  it('names checks that failed before the run, the nits left and what the reviewer did not check', () => {
+    const root = mkdtempSync(join(tmpdir(), 'pr-facts-'));
+    roots.push(root);
+    const findings = join(root, 'review.md');
+    writeFileSync(findings, 'Other findings\n1. [nit] `a.js:1` naming.\n\nNot checked:\n- the phone\n\nBlocking: 0\n');
+    const state = { buckets: { 1: { name: 'A', step: 'done', review: { findings, self: false, tool: 'claude' }, preExisting: ['1. [bug] `old.js:2` no label.'] } } };
+    const facts = prFacts({ root, state, ids: ['1'], baseline: { commands: { build: { command: 'npm run build', exit: 1, tail: 'line\nError: no dist' } } } });
+    assert.ok(facts.gaps.includes('`a.js:1` naming.'.replace(/^/, '[nit] ')));
+    assert.ok(facts.gaps.includes('Not checked by the reviewer: the phone'));
+    assert.ok(facts.gaps.some((line) => /did not touch \(not fixed\): \[bug\] `old\.js:2`/.test(line)));
+    assert.ok(facts.gaps.includes('`npm run build` already failed before this change (exit 1): Error: no dist.'));
+    assert.ok(facts.verification.some((line) => /Reviewed by a separate claude worker/.test(line)));
   });
 });
 
@@ -1124,6 +1178,12 @@ describe('the review', () => {
     assert.deepEqual(parseReview('x\n1. [bug] a\n2. [nit] b\n- [bug] c\n\nBlocking: 3\n'), { blocking: 3, bugs: 2, preExisting: [] });
     assert.equal(parseReview('no count here').blocking, null);
     assert.equal(parseReview('Blocking: 1\nthen\nBlocking: 0').blocking, 0, 'the last line counts');
+  });
+
+  it('does not count a [bug] repeated in an "Earlier findings" check or under "Not checked" (seen live: a fixed bug kept the loop going)', () => {
+    const report = '**Earlier findings**\n1. [bug] Accents dropped: still fixed.\n\nBlocking findings\nNone.\n\nOther findings\n1. [nit] naming.\n\nNot checked:\n- [bug] could not run the tests\n\nBlocking: 0';
+    assert.deepEqual(parseReview(report), { blocking: 0, bugs: 0, preExisting: [] });
+    assert.equal(parseReview('Earlier findings\n- not fixed: x\n\nOther findings\n1. [bug] `a.js:1` still wrong.\n\nBlocking: 0').bugs, 1, 'a finding repeated under Other findings counts');
   });
 
   it('counts findings in tracked files the bucket did not change, or tagged [pre-existing], as old code, not as this bucket\'s', () => {

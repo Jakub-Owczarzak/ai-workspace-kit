@@ -61,6 +61,15 @@ const DEFAULT_LOCAL_PROMPT_TOKENS = 25000;
 const DEFAULT_LIMITS = { maxPromptTokens: null, maxAttempts: 2, maxOutputChars: 200000 };
 const CHECKS = ['lint', 'typecheck', 'test'];
 const E2E_OUT = 'e2e-out';
+// Roles that only read: they get the read-only tools and must leave the tree as it was.
+const READ_ONLY_ROLES = new Set(['reviewer', 'writer']);
+// The pull request text rules for the writer worker (the same as the pr-description skill's content rules).
+const WRITER_RULES = `You write the first part of a pull request description from the real change. Rules:
+- Lead with user-visible behaviour, then code structure. Group by feature, not by file.
+- Keep sentences short and plain. No filler such as "this PR aims to". No process narrative.
+- Keep it as short as the change allows. A small change gets a few lines and no empty sections.
+- Do not invent ticket numbers, links or test results. A changelog entry is not part of the description.
+- Name risks and unfinished work you see in the change instead of hiding them.`;
 const TEST_FILE = /(?:^|\/)(?:__tests__|tests?|e2e)\/|\.(?:test|spec)\.[cm]?[jt]sx?$/;
 
 /** A failure text without timings and spacing, so the same failure in two rounds compares equal. */
@@ -146,6 +155,7 @@ export function finishSummary({ root, state }) {
     const plain = notes.filter((line) => !/instruction|untrusted/i.test(line)).map(cut).join('; ');
     lines.push(`- Bucket ${id} ${bucket.name}: committed on ${bucket.branch}${bucket.commit ? ` (${bucket.commit})` : ''}.${ran ? ` Ran: ${ran}.` : ''}${plain ? ` Notes: ${plain}` : ''}`);
     if (bucket.shots?.length) lines.push(`  Screenshots: ${dirname(bucket.shots[0]).replaceAll('\\', '/')}/ (${bucket.shots.length})`);
+    if (bucket.prText) lines.push(`  PR text: ${bucket.prText.replaceAll('\\', '/')}`);
   }
   const old = [...new Set(Object.values(state.buckets ?? {}).flatMap((bucket) => bucket.preExisting ?? []))];
   if (old.length) lines.push('- Found in code the plan did not change, not fixed (yours to decide):', ...old.map((line) => `  - ${cut(line)}`));
@@ -153,6 +163,66 @@ export function finishSummary({ root, state }) {
   if (state.untrackedAtStart?.length) lines.push(`- Untracked before the run and not committed: ${state.untrackedAtStart.slice(0, 10).join(', ')}${state.untrackedAtStart.length > 10 ? ` and ${state.untrackedAtStart.length - 10} more` : ''}`);
   lines.push('- Details: .claude/factory/usage.md (tokens and cost), review/ (each review), handoff/ (what each worker reported).');
   return lines.join('\n');
+}
+
+/**
+ * The facts of a pull request text that the script measured itself, so no worker can drop or invent one: under
+ * Verification what ran and passed (the handoff's `Ran:` lines, the checks, e2e or the reason it did not run); under
+ * Known gaps the checks that already failed before the run, the [nit] findings left, what the reviewer could not check,
+ * findings in old code and text that tried to give orders.
+ */
+export function prFacts({ root, state, ids, baseline = {}, agentsText = '', e2eOn = false, planText = '' }) {
+  const verification = [];
+  const gaps = [];
+  const commands = projectCommands(agentsText);
+  const checks = CHECKS.map((name) => commands[name]).filter(Boolean);
+  for (const id of ids) {
+    const bucket = state.buckets[id];
+    const label = ids.length > 1 ? `Bucket ${id}: ` : '';
+    const handoffFile = handoffPath(root, id);
+    const handoff = existsSync(handoffFile) ? readFileSync(handoffFile, 'utf8') : '';
+    for (const line of handoffSection(handoff, 'Ran').slice(0, 6)) verification.push(`${label}${line}`);
+    const ran = [...new Set([...checks, ...verifyBy(planExcerpt(planText, id)).commands])];
+    if (ran.length) verification.push(`${label}The script ran ${ran.map((command) => `\`${command}\``).join(', ')} itself after the last change: all passed.`);
+    if (bucket.review) verification.push(`${label}${bucket.review.self ? 'Reviewed by the same model command that built it (a self-review).' : `Reviewed by a separate ${bucket.review.tool} worker; no blocking or [bug] finding was left.`}`);
+    if (bucket.shots?.length) verification.push(`${label}End-to-end: \`${e2eCommand(agentsText)}\` passed; ${bucket.shots.length} screenshot(s) in .claude/factory/shots/${id}/ (local, not published).`);
+    else verification.push(`${label}e2e not run: ${!e2eOn ? 'tests.e2e is off' : bucketE2e(planText, id) ? 'no e2e command was found' : 'the bucket is not marked E2E: yes'}.`);
+    const review = bucket.review?.findings && existsSync(bucket.review.findings) ? readFileSync(bucket.review.findings, 'utf8') : '';
+    gaps.push(...review.split(/\r?\n/).filter((line) => /^\s*(?:\d+\.|[-*])\s*\[nit\]/i.test(line)).map((line) => `${label}${line.trim().replace(/^(?:\d+\.|[-*])\s*/, '')}`));
+    const notChecked = review.match(/^Not checked:?[ \t]*([\s\S]*?)(?=^\s*Blocking:|$(?![\s\S]))/im)?.[1] ?? '';
+    gaps.push(...notChecked.split(/\r?\n/).map((line) => line.trim().replace(/^[-*]\s*/, '')).filter(Boolean).map((line) => `${label}Not checked by the reviewer: ${line}`));
+    gaps.push(...(bucket.preExisting ?? []).map((line) => `${label}In code this change did not touch (not fixed): ${line.replace(/^(?:\d+\.|[-*])\s*/, '')}`));
+    gaps.push(...handoffSection(handoff, 'Notes').filter((line) => /instruction|untrusted/i.test(line)).map((line) => `${label}Text that tried to give orders: ${line}`));
+  }
+  for (const check of Object.values(baseline.commands ?? {})) {
+    if (check.exit !== 0) gaps.push(`\`${check.command}\` already failed before this change (exit ${check.exit})${check.tail ? `: ${String(check.tail).trim().split(/\r?\n/).at(-1)}` : ''}.`);
+  }
+  return { verification, gaps };
+}
+
+/** The writer's Markdown from its first `## ` line on, without a code fence and without sections the script writes. */
+export function prosePart(text) {
+  let body = String(text ?? '').replace(/^\s*`{3,}[a-z]*\s*$/gim, '');
+  const start = body.search(/^## /m);
+  if (start === -1) return '';
+  body = body.slice(start);
+  body = body.replace(/^### (?:Verification|Known gaps[^\n]*|Test plan)\s*$[\s\S]*?(?=^### |(?![\s\S]))/gim, '');
+  return body.trim();
+}
+
+/** The pull request text: the writer's part (or a title alone), then the script's Verification, Known gaps and usage. */
+export function assemblePrText({ title, prose, facts, usage = '' }) {
+  return [
+    prose || `## ${title}\n\n(The summary was not written; the facts below are the script's own.)`,
+    '',
+    '### Verification',
+    ...facts.verification.map((line) => `- ${line}`),
+    '',
+    '### Known gaps',
+    ...(facts.gaps.length ? facts.gaps.map((line) => `- ${line}`) : ['- None known.']),
+    ...(usage ? ['', usage.replace(/^## Token usage of this run/m, '### Token usage').replace(/^### (Paid models|Local models)/gm, '#### $1')] : []),
+    '',
+  ].join('\n');
 }
 
 /** The bump a bucket asks for with a `- Changelog: major|minor|patch` line, or null. */
@@ -263,8 +333,8 @@ export function cleanStartFor(worker, role, paths) {
     notes.push('claude.ai connectors are off');
   }
   if (!hasFlag(given, '--tools')) {
-    command.push('--tools', role === 'reviewer' ? CLEAN_TOOLS.reviewer : CLEAN_TOOLS.other);
-    notes.push(`only the ${role === 'reviewer' ? 'read-only' : 'file and shell'} tools`);
+    command.push('--tools', READ_ONLY_ROLES.has(role) ? CLEAN_TOOLS.reviewer : CLEAN_TOOLS.other);
+    notes.push(`only the ${READ_ONLY_ROLES.has(role) ? 'read-only' : 'file and shell'} tools`);
   }
   for (const [name, value] of Object.entries(CLEAN_ENV)) if (!(name in worker.env)) env[name] = value;
   if (Object.keys(env).length) notes.push('your CLAUDE.md files and saved memory are skipped');
@@ -324,7 +394,8 @@ function programProblems(workers, root) {
   return problems;
 }
 
-const workerFor = (workers, role) => workers[role] ?? (role === 'fixer' ? workers.builder : undefined);
+// The fixer falls back to the builder; the writer of the PR text to the reviewer, then the builder.
+const workerFor = (workers, role) => workers[role] ?? (role === 'fixer' ? workers.builder : role === 'writer' ? (workers.reviewer ?? workers.builder) : undefined);
 
 // ---- Small helpers ---------------------------------------------------------------------------------------------
 
@@ -479,7 +550,16 @@ export function parseReview(text, scope = null) {
   const start = lines.findIndex((line) => /^\s*Blocking findings\b/i.test(line));
   const end = lines.findIndex((line, index) => index > start && /^\s*(Other findings|Not checked)\b/i.test(line));
   const blockingItems = start === -1 ? [] : lines.slice(start + 1, end === -1 ? undefined : end).filter((line) => /^\s*\d+\./.test(line));
-  const bugItems = lines.filter((line) => /^\s*(?:\d+\.|[-*])\s*\[bug\]/i.test(line));
+  // A [bug] counts only where findings are listed: not in an "Earlier findings" check of the last round (where a fixed
+  // finding is repeated) and not under "Not checked".
+  let section = 'findings';
+  const bugItems = lines.filter((line) => {
+    const heading = line.replace(/[*#_]/g, '').trim();
+    if (/^Earlier findings\b/i.test(heading)) section = 'earlier';
+    else if (/^Not checked\b/i.test(heading)) section = 'not-checked';
+    else if (/^(Blocking findings|Other findings)\b/i.test(heading)) section = 'findings';
+    return section === 'findings' && /^\s*(?:\d+\.|[-*])\s*\[bug\]/i.test(line);
+  });
   const preExisting = [...blockingItems, ...bugItems, ...lines.filter((line) => /^\s*(?:\d+\.|[-*])\s*\[pre-existing\]/i.test(line))]
     .filter((line, index, all) => outside(line) && all.indexOf(line) === index).map((line) => line.trim());
   const said = matches.length ? Number(matches.at(-1)[1]) : null;
@@ -626,7 +706,9 @@ async function run({ root, env, out }) {
   const state = readState(root);
   const pre = preflight(root, { env });
   const inProgress = Object.entries(state.buckets).filter(([, bucket]) => bucket.step && bucket.step !== 'done');
-  const resuming = inProgress.length > 0;
+  // Finished buckets whose PR text is missing (a stop after the commit, or a run from before PR texts existed).
+  const withoutText = Object.entries(state.buckets).filter(([, bucket]) => bucket.step === 'done' && !bucket.prText);
+  const resuming = inProgress.length > 0 || withoutText.length > 0;
 
   const problems = [...orchestrator.problems, ...programProblems(orchestrator.workers, root)];
   for (const problem of pre.problems) {
@@ -652,6 +734,7 @@ async function run({ root, env, out }) {
 
   const todo = [...pre.buckets];
   for (const [id, bucket] of inProgress) if (!todo.some((item) => item.id === id)) todo.unshift({ id, name: bucket.name });
+  for (const [id, bucket] of withoutText.reverse()) if (!todo.some((item) => item.id === id)) todo.unshift({ id, name: bucket.name });
   const planText = readFileSync(join(root, 'PLAN.md'), 'utf8');
   const planName = slug(planText.match(/^#\s+(?:Plan:\s*)?(.+)$/m)?.[1] ?? 'plan');
   const layout = control('factory.prLayout');
@@ -702,6 +785,8 @@ async function run({ root, env, out }) {
     if (isProtectedBranch(entry.branch, pre.defaultBranch)) return stop(`Bucket ${id}: ${entry.branch} is a protected branch name.`);
     if (git(root, ['branch', '--show-current']).stdout.trim() !== entry.branch) {
       const exists = git(root, ['rev-parse', '--verify', '--quiet', `refs/heads/${entry.branch}`]).status === 0;
+      // The commit a new branch starts from is the base of its pull request text.
+      if (!exists) entry.baseCommit ??= git(root, ['rev-parse', 'HEAD']).stdout.trim();
       const switched = git(root, exists ? ['switch', '--quiet', entry.branch] : ['switch', '--quiet', '-c', entry.branch]);
       if (switched.status !== 0) return stop(`Bucket ${id}: could not switch to ${entry.branch}.`, switched.stderr);
     }
@@ -719,7 +804,7 @@ async function run({ root, env, out }) {
       entry.shots?.length ? `\n\nScreenshots of the end-to-end test of this bucket (open one or two and check they show what the bucket promised; one that does not is a blocking finding):\n${entry.shots.map((file) => `- ${file}`).join('\n')}` : '',
       `\n\nThe files of this bucket (staged): ${stagedFiles().join(', ') || '(none)'}. A problem you find in any other file is old code: list it under Other findings as \`[pre-existing] <file:line> ...\`. It is never blocking and never a [bug] of this bucket, and the script sends it to no fixer; it is reported to the user.`,
       editedTests().length ? `\n\nExisting test files this bucket changed: ${editedTests().join(', ')}. Check that each was not weakened (an assertion removed or loosened, a test skipped or deleted, an expected value changed to match wrong output); a weakened test is a blocking finding.` : '',
-      entry.lastReview ? `\n\nThis is review round ${entry.reviewRounds + 1}. The earlier review is in ${entry.lastReview}, and the fixer's report is the handoff file. First check that each earlier blocking and [bug] finding is fixed, and say so per finding. Keep the earlier severities: do not raise an earlier [nit] to [bug] or blocking unless the code it points at changed since. Report new findings for new or changed code, or for a real bug the earlier review missed.` : '',
+      entry.lastReview ? `\n\nThis is review round ${entry.reviewRounds + 1}. The earlier review is in ${entry.lastReview}, and the fixer's report is the handoff file. First check that each earlier blocking and [bug] finding is fixed, in a section \`Earlier findings\` with one plain line each, \`- fixed: <finding>\` or \`- not fixed: <finding>\`, without a [bug] or [nit] tag; repeat a finding that is not fixed under Blocking findings or Other findings with its tag. Keep the earlier severities: do not raise an earlier [nit] to [bug] or blocking unless the code it points at changed since. Report new findings for new or changed code, or for a real bug the earlier review missed.` : '',
     ].join('');
 
     // One worker call: the prompt file, the process, the log and the usage record.
@@ -732,14 +817,15 @@ async function run({ root, env, out }) {
       const commands = Object.entries(projectCommands(agentsText)).map(([key, command]) => `- ${key}: ${command}`).join('\n') || '- (none found in AGENTS.md)';
       const task = role === 'fixer' ? `Fix bucket ${id} (${name}). The script found this wrong:\n\n${problemText}\n\nFix the cause, run the checks again and write the handoff file again (the whole report: its Changed lines must list every file of this bucket that differs from the last commit, by full path, not only the files you change now; git status shows them). If your fix adds or changes logic, add or update a test that covers it and run it. Findings tagged [pre-existing] are about old code outside this bucket: leave them.`
         : role === 'reviewer' ? `Review bucket ${id} (${name}): the staged change (\`git diff --cached\`). Read the handoff file, then judge the change from the diff and the files.${reviewChecklist()}`
-          : `Build bucket ${id} (${name}).`;
+          : role === 'writer' ? problemText
+            : `Build bucket ${id} (${name}).`;
       // What the user answered to an earlier "blocked" question of this bucket (a plain text file the user writes).
       const answerFile = join(root, FACTORY_DIR, 'answers', `${String(id).replace(/[^\w.-]+/g, '-')}.md`);
-      const answers = role !== 'reviewer' && existsSync(answerFile) ? readFileSync(answerFile, 'utf8').trim() : '';
+      const answers = !READ_ONLY_ROLES.has(role) && existsSync(answerFile) ? readFileSync(answerFile, 'utf8').trim() : '';
       const prompt = [
         `# Factory worker task: ${task.split('\n')[0]}`,
         '',
-        role === 'reviewer' ? reviewerText : instructions,
+        role === 'reviewer' ? reviewerText : role === 'writer' ? WRITER_RULES : instructions,
         '',
         '## This run',
         `- Project folder: ${root}`,
@@ -784,7 +870,7 @@ async function run({ root, env, out }) {
       // Watchdog: a worker that is meant to change files (everything but the reviewer) and leaves both the tree and the handoff
       // file as they were has done nothing. (The handoff file is git-ignored, so a retry that only finishes the report counts.)
       const handoffTime = () => (existsSync(handoff) ? statSync(handoff).mtimeMs : null);
-      const treeBefore = role === 'reviewer' ? null : treeFingerprint(root);
+      const treeBefore = READ_ONLY_ROLES.has(role) ? null : treeFingerprint(root);
       const handoffBefore = handoffTime();
       // A worker must not commit, reset or switch branches: the script owns git. Checked around every call.
       const gitState = () => `${git(root, ['rev-parse', 'HEAD']).stdout.trim()} ${git(root, ['branch', '--show-current']).stdout.trim()}`;
@@ -905,7 +991,8 @@ async function run({ root, env, out }) {
       if (review.blocking === null) return stop(`Bucket ${id}: the reviewer's report has no "Blocking: <number>" line, so it cannot be recorded.`, lastText);
       const findings = writeFactoryText(join(root, FACTORY_DIR, 'review', `${String(id).replace(/[^\w.-]+/g, '-')}-${entry.calls.reviewer}.md`), lastText);
       // Findings in old code are kept for the user (the finish summary, later the PR text), never sent to a fixer.
-      entry.preExisting = [...new Set([...(entry.preExisting ?? []), ...review.preExisting])];
+      // The latest review's list stands (old code is never fixed here, and each round words the same finding anew).
+      if (review.preExisting.length) entry.preExisting = review.preExisting.map((line) => line.replace(/^(?:\d+\.|[-*])\s*/, ''));
       if (review.preExisting.length) out(`Bucket ${id}: ${review.preExisting.length} finding(s) in code this bucket did not change; listed for you, not fixed.`);
       if (review.blocking > 0 || review.bugs > 0) {
         entry.lastReview = findings;
@@ -954,13 +1041,39 @@ async function run({ root, env, out }) {
       built.push({ id, name, branch: entry.branch });
       out(`Bucket ${id} ${name}: built and committed on ${entry.branch}`);
     }
+
+    // 4. The pull request text (local mode: a file; nothing is pushed). One per branch: per bucket in a stack, one for the
+    // whole plan on a single branch, written after its last bucket.
+    const lastOfSingle = layout === 'single' && item === todo.at(-1) && Object.values(state.buckets).every((bucket) => bucket.step === 'done');
+    if (entry.step === 'done' && !entry.prText && (layout !== 'single' || lastOfSingle)) {
+      const ids = layout === 'single' ? Object.keys(state.buckets).filter((key) => state.buckets[key].branch === entry.branch) : [id];
+      const first = state.buckets[ids[0]];
+      const base = first.baseCommit ?? `${first.commit}^`;
+      const facts = prFacts({ root, state, ids, baseline, agentsText, e2eOn, planText });
+      const fileKey = layout === 'single' ? slug(entry.branch.replace(/^factory\//, '')) : String(id).replace(/[^\w.-]+/g, '-');
+      const before = treeFingerprint(root);
+      const failure = await callWorker('writer', [
+        `Write the first part of the pull request text for branch ${entry.branch}: the change from \`${base}\` to HEAD.`,
+        `Read it with \`git log --oneline ${base}..HEAD\` and \`git diff ${base}..HEAD\`, and the handoff file. Output only Markdown, with no code fence around it: a first line \`## <title>\`, then two to four plain sentences on what changed for the user, then only the sections that have something real to say: \`### What's new\`, \`### Behaviour changes\`, \`### Code organisation\`, \`### Dependencies\`.`,
+        'Do not write a Verification, Known gaps, Test plan or token section: the script adds those from what it measured. Change no files.',
+      ].join('\n\n'));
+      if (treeFingerprint(root) !== before) return stop(`Bucket ${id}: the PR text writer changed files; it must only read. Look at git status before running again.`, lastText);
+      const prose = failure ? '' : prosePart(lastText);
+      if (failure || !prose) out(`Bucket ${id}: the PR text summary was not written (${failure?.reason ?? 'the writer printed no "## " title'}); the file has the script's facts only.`);
+      const records = readUsageRecords(root).filter((record) => ids.includes(String(record.bucket)));
+      const text = assemblePrText({ title: ids.map((key) => state.buckets[key].name).join(', '), prose, facts, usage: renderUsage(records) });
+      writeFactoryText(join(root, FACTORY_DIR, `pr-${fileKey}.md`), text);
+      for (const key of ids) state.buckets[key].prText = join(FACTORY_DIR, `pr-${fileKey}.md`);
+      writeState(root, state);
+      out(`Bucket ${id}: PR text in ${join(FACTORY_DIR, `pr-${fileKey}.md`)}`);
+    }
   }
   const table = writeUsage();
   if (table) out(`\n${table}`);
   const summary = finishSummary({ root, state });
   writeFactoryText(join(root, FACTORY_DIR, 'summary.md'), `${summary}\n`);
   out(`\n${summary}\n`);
-  out(`Done:${built.map((item) => `${item.id} ${item.name}`).join(', ') || 'nothing new'}. Nothing was pushed.`);
+  out(`Done: ${built.map((item) => `${item.id} ${item.name}`).join(', ') || 'nothing new'}. Nothing was pushed.`);
   return { status: 'done', built };
 }
 

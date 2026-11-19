@@ -21,7 +21,7 @@
         "claude", "-p",
         "Read the file {prompt_file} completely and do exactly what it says. It is your whole task.",
         "--output-format", "stream-json", "--verbose", "--no-session-persistence", "--max-budget-usd", "0.4",
-        "--allowedTools", "Bash(git *) Bash(npm run *) Read Glob Grep"
+        "--allowedTools", "Bash(git *) Bash(npm run *) Bash(npm test) Bash(npm test *) Read Glob Grep"
       ]
     }
   }

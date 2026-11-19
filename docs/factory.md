@@ -112,7 +112,9 @@ backticks on a bucket's "Verify by" line run like the checks, and the rest of th
 `.claude/factory/shots/<bucket>/` for the reviewer, and a missing browser, emulator or device stops the run with its name.
 A review finding in code the bucket did not change is listed for you, not fixed. A worker that commits or switches
 branches, or a fix that leaves a failure exactly as it was, stops the run. Each run ends with a short summary in
-`.claude/factory/summary.md`. Worker settings and other tools:
+`.claude/factory/summary.md`, and each branch gets its pull request text in `.claude/factory/pr-<id>.md`: a worker
+(the optional `writer`, or else the reviewer's command) writes the title and what changed, and the script adds the
+Verification and Known gaps sections from what it ran and found, so none of them is dropped or invented. Worker settings and other tools:
 [other-tools-checklist.md](other-tools-checklist.md).
 
 ## Resuming
