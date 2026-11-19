@@ -514,7 +514,7 @@
       "since": "0.6.0",
       "title": "Script-driven factory (experimental)",
       "what": "A script that carries an approved plan through build, checks and commit in local mode. The script is the orchestrator: it keeps no long conversation. It starts a worker (any command-line model: a paid one such as Claude Code, or a local one) for each build or fix, in a fresh process with a small prompt file, and judges the result by the handoff file and the project's own checks, never by what the worker says. It stops with a report when it cannot decide.",
-      "impact": "Nothing runs until you start node scripts/factory-run.mjs. Needs .claude/orchestrator.json, which names the command of each worker. Local mode only for now: it never pushes, opens a pull request, merges or skips a commit hook. Optional limits in the same file: tries per builder, a prompt size limit and an escalation worker. Experimental: tested with fake workers, with a local Qwen through OpenCode and once with Claude Code workers (claude -p) on a tiny project; the pull request text is not there yet. A 32K local window is tight: one small bucket already used 32.4K tokens. Only Claude Code and a local Qwen through OpenCode are planned to be tested; any other worker command is yours to check. A reviewer worker that is a paid model receives the staged diff, so it is opt-in and there is no default one.",
+      "impact": "Nothing runs until you start node scripts/factory-run.mjs. Needs .claude/orchestrator.json, which names the command of each worker. Local mode only for now: it never pushes, opens a pull request, merges or skips a commit hook. Optional limits in the same file: tries per builder, a prompt size limit and an escalation worker. Experimental: tested with fake workers, with a local Qwen through OpenCode and once with Claude Code workers (claude -p) on a tiny project; the pull request text is not there yet. A 32K local window is tight: one small bucket already used 32.4K tokens. Only Claude Code and a local Qwen through OpenCode are planned to be tested; any other worker command is yours to check. A reviewer worker that is a paid model receives the staged diff, so it is opt-in: only the Claude Code worker file (factory-driver-claude-config, whose builder is already Claude) has one.",
       "default": false,
       "requires": ["factory-core"],
       "installs": ["templates/scripts/factory-run.mjs"],
@@ -531,6 +531,18 @@
       "requires": ["factory-driver"],
       "installs": ["templates/orchestrator.opencode.example.json"],
       "touches": [".claude/orchestrator.opencode.example.json (new file)"]
+    },
+    {
+      "id": "factory-driver-claude-config",
+      "kind": "template",
+      "since": "0.6.0",
+      "title": "Worker file with Claude Code workers (experimental)",
+      "what": "The worker file the script-driven factory reads, .claude/orchestrator.json, set up with Claude Code workers (claude -p) for build, fix and review. Each Claude worker starts clean: a set model, no user-level CLAUDE.md, memory, skills, slash commands or MCP servers, so it gets only the project and the prompt (see docs/clean-start.md).",
+      "impact": "Writes .claude/orchestrator.json once; after that it is your file and is never replaced. Set \"cleanStart\": false on a worker to turn the clean start off for it. Needs Claude Code; without it the file is left for you to write. Experimental: this file as installed (with the full path to claude.exe) ran end to end on two small bench projects on Windows, with every worker starting clean.",
+      "default": false,
+      "requires": ["factory-driver"],
+      "installs": ["templates/orchestrator.claude.json"],
+      "touches": [".claude/orchestrator.json (new file)"]
     },
     {
       "id": "check.token-watcher",

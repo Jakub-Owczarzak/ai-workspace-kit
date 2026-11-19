@@ -1,0 +1,28 @@
+{
+  "_comment": "Worker file for the script-driven factory (node scripts/factory-run.mjs) with Claude Code workers. It is your file: the kit creates it once and never replaces it. Each Claude worker starts clean (docs/clean-start.md): a set model (sonnet unless you give \"cleanStart\": {\"model\": \"...\"}), no user-level CLAUDE.md, memory, hooks, skills, slash commands or MCP servers. Set \"cleanStart\": false on a worker to turn that off for it. The fixer is the builder unless you add a \"fixer\" worker. The reviewer receives the staged diff. If the program is not found, put the full path to claude (on Windows the claude.exe, not a .cmd file) as the first entry of each command. --max-budget-usd caps each call. stream-json records every turn, so the driver can show how much context a worker started with; maxOutputChars keeps the whole record.",
+  "limits": { "maxAttempts": 2, "maxOutputChars": 20000000 },
+  "workers": {
+    "builder": {
+      "tool": "claude",
+      "side": "paid",
+      "timeoutSeconds": 1800,
+      "command": [
+        "claude", "-p",
+        "Read the file {prompt_file} completely and do exactly what it says. It is your whole task.",
+        "--output-format", "stream-json", "--verbose", "--no-session-persistence", "--permission-mode", "acceptEdits", "--max-budget-usd", "1.2",
+        "--allowedTools", "Bash(git *) Bash(node *) Bash(npm *) Bash(npx *) Read Write Edit MultiEdit Glob Grep"
+      ]
+    },
+    "reviewer": {
+      "tool": "claude",
+      "side": "paid",
+      "timeoutSeconds": 900,
+      "command": [
+        "claude", "-p",
+        "Read the file {prompt_file} completely and do exactly what it says. It is your whole task.",
+        "--output-format", "stream-json", "--verbose", "--no-session-persistence", "--max-budget-usd", "0.4",
+        "--allowedTools", "Bash(git *) Bash(npm run *) Read Glob Grep"
+      ]
+    }
+  }
+}

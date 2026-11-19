@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { afterEach, describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { loadOrchestratorConfig, markBucketDone, parseReview, parseWorkerOutput, renderUsage, runFactory } from './factory-run.mjs';
+import { cleanStartFor, findProgram, firstTurnTokens, loadOrchestratorConfig, markBucketDone, parseReview, parseWorkerOutput, renderUsage, runFactory } from './factory-run.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const DRIVER = join(HERE, 'factory-run.mjs');
@@ -29,8 +29,9 @@ const counter = path.join(dir, 'count-' + bucket + '-' + role + '.txt');
 const n = (fs.existsSync(counter) ? Number(fs.readFileSync(counter, 'utf8')) : 0) + 1;
 fs.writeFileSync(counter, String(n));
 const prompt = fs.readFileSync(promptFile, 'utf8');
-fs.appendFileSync(path.join(dir, 'calls.jsonl'), JSON.stringify({ bucket, role, n, promptChars: prompt.length, prompt, cwd: process.cwd(), argv: process.argv.slice(2) }) + '\\n');
+fs.appendFileSync(path.join(dir, 'calls.jsonl'), JSON.stringify({ bucket, role, n, promptChars: prompt.length, prompt, cwd: process.cwd(), argv: process.argv.slice(2), testVar: process.env.FACTORY_TEST_VAR ?? null, cleanEnv: process.env.CLAUDE_CODE_DISABLE_CLAUDE_MDS ?? null }) + '\\n');
 const step = scenario[bucket + ':' + role + ':' + n] ?? scenario[bucket + ':' + role] ?? scenario.default ?? {};
+if (step.firstTurnTokens) console.log(JSON.stringify({ type: 'assistant', message: { usage: { input_tokens: 2, cache_creation_input_tokens: step.firstTurnTokens - 2, cache_read_input_tokens: 0, output_tokens: 5 } } }));
 if (step.sleepMs) await new Promise((resolve) => setTimeout(resolve, step.sleepMs));
 const writes = step.writes ?? (role === 'builder' ? { [bucket + '.txt']: 'built ' + bucket } : {});
 for (const [file, text] of Object.entries(writes)) fs.writeFileSync(file, text);
@@ -359,13 +360,13 @@ describe('limits, retries and escalation', () => {
     const write = (data) => writeFileSync(join(base, '.claude', 'orchestrator.json'), JSON.stringify(data));
     const workers = { builder: { command: ['x'], side: 'local' } };
     write({ workers });
-    assert.deepEqual(loadOrchestratorConfig(base).limits, { maxPromptTokens: null, maxAttempts: 2 });
+    assert.deepEqual(loadOrchestratorConfig(base).limits, { maxPromptTokens: null, maxAttempts: 2, maxOutputChars: 200000 });
     write({ workers, limits: { maxAttempts: 1, maxPromptTokens: 20000 } });
-    assert.deepEqual(loadOrchestratorConfig(base).limits, { maxPromptTokens: 20000, maxAttempts: 1 });
+    assert.deepEqual(loadOrchestratorConfig(base).limits, { maxPromptTokens: 20000, maxAttempts: 1, maxOutputChars: 200000 });
     write({ workers, limits: { maxAttempts: 0, maxPromptTokens: 'many' } });
     const bad = loadOrchestratorConfig(base);
     assert.equal(bad.problems.filter((problem) => /limits\./.test(problem)).length, 2);
-    assert.deepEqual(bad.limits, { maxPromptTokens: null, maxAttempts: 2 });
+    assert.deepEqual(bad.limits, { maxPromptTokens: null, maxAttempts: 2, maxOutputChars: 200000 });
   });
 });
 
@@ -525,6 +526,271 @@ describe('resuming', () => {
     const again = await project.run();
     assert.equal(again.status, 'not-ready');
     assert.equal(project.calls().length, calls);
+  });
+});
+
+describe('what a worker config can set: its environment and how much output is kept', () => {
+  it('passes the "env" of a worker to that worker and to no other', async () => {
+    const project = makeProject({ review: {}, worker: { env: { FACTORY_TEST_VAR: 'lean' } } });
+    assert.deepEqual(loadOrchestratorConfig(project.root).workers.builder.env, { FACTORY_TEST_VAR: 'lean' });
+    assert.deepEqual(loadOrchestratorConfig(project.root).workers.reviewer.env, { FACTORY_TEST_VAR: 'lean' });
+    const result = await project.run();
+    assert.equal(result.status, 'done', JSON.stringify(result));
+    const builders = project.calls().filter((call) => call.role === 'builder');
+    assert.ok(builders.length > 0);
+    assert.ok(builders.every((call) => call.testVar === 'lean'));
+  });
+
+  it('gives a worker without "env" the environment of the driver, unchanged', async () => {
+    const project = makeProject();
+    assert.deepEqual(loadOrchestratorConfig(project.root).workers.builder.env, {});
+    await project.run();
+    assert.ok(project.calls().every((call) => call.testVar === null));
+  });
+
+  it('lets the "env" of a worker override a variable the driver already has', async () => {
+    process.env.FACTORY_TEST_VAR = 'outer';
+    try {
+      const project = makeProject({ worker: { env: { FACTORY_TEST_VAR: 'inner' } } });
+      await project.run();
+      assert.ok(project.calls().every((call) => call.testVar === 'inner'));
+    } finally {
+      delete process.env.FACTORY_TEST_VAR;
+    }
+  });
+
+  it('rejects an "env" that is not a plain object of text values, naming the worker', async () => {
+    for (const env of [['A=1'], 'A=1', { A: 1 }, { A: null }, { '': 'x' }, { 'A=B': 'x' }]) {
+      const project = makeProject({ worker: { env } });
+      const result = await project.run();
+      assert.equal(result.status, 'not-ready', JSON.stringify(env));
+      assert.match(result.problems.join('\n'), /workers\.builder.*"env"/, JSON.stringify(env));
+      assert.equal(project.calls().length, 0);
+    }
+  });
+
+  it('keeps the last 200,000 characters of a worker output by default and the last "limits.maxOutputChars" when set', async () => {
+    const say = 'x'.repeat(5000);
+    const byDefault = makeProject({ scenario: { default: { say } } });
+    assert.equal(loadOrchestratorConfig(byDefault.root).limits.maxOutputChars, 200000);
+    await byDefault.run();
+    assert.ok(readFileSync(join(byDefault.root, '.claude', 'factory', 'logs', '1-builder-1.log'), 'utf8').length >= 5000);
+    const capped = makeProject({ scenario: { default: { say } }, limits: { maxAttempts: 1, maxOutputChars: 1000 } });
+    assert.equal(loadOrchestratorConfig(capped.root).limits.maxOutputChars, 1000);
+    await capped.run();
+    assert.equal(readFileSync(join(capped.root, '.claude', 'factory', 'logs', '1-builder-1.log'), 'utf8').length, 1000);
+  });
+
+  it('rejects a "limits.maxOutputChars" that is not a whole number of 1 or more', async () => {
+    const project = makeProject({ limits: { maxAttempts: 1, maxOutputChars: 0 } });
+    const result = await project.run();
+    assert.equal(result.status, 'not-ready');
+    assert.match(result.problems.join('\n'), /maxOutputChars/);
+  });
+});
+
+describe('clean start: a worker starts without the user\'s personal setup', () => {
+  const claude = (extra = {}) => ({ tool: 'claude', side: 'paid', timeoutSeconds: 60, env: {}, command: ['claude', '-p', 'task', '--output-format', 'json'], ...extra });
+  const paths = { mcp: '/p/clean/mcp.json', settings: '/p/clean/settings.json' };
+  const valueOf = (command, flag) => command[command.indexOf(flag) + 1];
+
+  it('adds the settings that skip the personal setup to a Claude worker and keeps the original command in front', () => {
+    const result = cleanStartFor(claude(), 'builder', paths);
+    assert.deepEqual(result.command.slice(0, 5), ['claude', '-p', 'task', '--output-format', 'json']);
+    assert.equal(valueOf(result.command, '--model'), 'sonnet');
+    assert.equal(valueOf(result.command, '--setting-sources'), 'project,local');
+    assert.ok(result.command.includes('--disable-slash-commands'));
+    assert.ok(result.command.includes('--strict-mcp-config'));
+    assert.equal(valueOf(result.command, '--mcp-config'), paths.mcp);
+    assert.equal(valueOf(result.command, '--settings'), paths.settings);
+    assert.deepEqual(result.env, { CLAUDE_CODE_DISABLE_CLAUDE_MDS: '1', CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1' });
+    assert.deepEqual(result.files, { mcp: '{"mcpServers":{}}\n', settings: '{"disableClaudeAiConnectors":true}\n' });
+    assert.equal(result.applied, true);
+    assert.ok(result.notes.length > 0);
+  });
+
+  it('gives the reviewer fewer tools than the builder and the fixer', () => {
+    assert.equal(valueOf(cleanStartFor(claude(), 'reviewer', paths).command, '--tools'), 'Bash,Read,Glob,Grep');
+    for (const role of ['builder', 'fixer', 'escalation']) {
+      assert.equal(valueOf(cleanStartFor(claude(), role, paths).command, '--tools'), 'Bash,Read,Write,Edit,MultiEdit,Glob,Grep');
+    }
+  });
+
+  it('lets the user\'s own flags and variables win, and says nothing about what it left alone', () => {
+    const own = claude({ env: { CLAUDE_CODE_DISABLE_CLAUDE_MDS: '0' }, command: ['claude', '-p', 'task', '--model', 'opus', '--setting-sources=user', '--tools', 'Bash', '--settings', 'mine.json', '--mcp-config', 'mine-mcp.json'] });
+    const result = cleanStartFor(own, 'builder', paths);
+    assert.equal(result.command.filter((part) => part === '--model').length, 1);
+    assert.equal(valueOf(result.command, '--model'), 'opus');
+    assert.ok(!result.command.includes('--setting-sources'));
+    assert.equal(result.command.filter((part) => part === '--tools').length, 1);
+    assert.equal(valueOf(result.command, '--settings'), 'mine.json');
+    assert.equal(valueOf(result.command, '--mcp-config'), 'mine-mcp.json');
+    assert.ok(!result.command.includes('--strict-mcp-config'));
+    assert.deepEqual(result.env, { CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1' });
+    assert.deepEqual(result.files, {});
+    assert.ok(!result.notes.join(' ').match(/model|tools/i));
+  });
+
+  it('takes another model from the setting', () => {
+    const result = cleanStartFor(claude({ cleanStart: { model: 'opus' } }), 'builder', paths);
+    assert.equal(valueOf(result.command, '--model'), 'opus');
+  });
+
+  it('does nothing when cleanStart is false, and nothing for a tool without an adapter', () => {
+    const off = cleanStartFor(claude({ cleanStart: false }), 'builder', paths);
+    assert.deepEqual(off.command, claude().command);
+    assert.equal(off.applied, false);
+    assert.deepEqual(off.env, {});
+    const other = { tool: 'opencode', side: 'local', timeoutSeconds: 60, env: {}, command: ['opencode', 'run', 'task'] };
+    const same = cleanStartFor(other, 'builder', paths);
+    assert.deepEqual(same.command, other.command);
+    assert.equal(same.applied, false);
+    assert.deepEqual(same.notes, []);
+    const asked = cleanStartFor({ ...other, cleanStart: true }, 'builder', paths);
+    assert.deepEqual(asked.command, other.command);
+    assert.equal(asked.applied, false);
+    assert.match(asked.notes.join(' '), /no clean start adapter.*opencode/);
+  });
+
+  it('knows a Claude worker by its program even when the tool name is something else', () => {
+    for (const program of ['claude', 'claude.exe', 'C:\\tools\\claude.exe', '/usr/local/bin/claude']) {
+      const result = cleanStartFor({ tool: 'mine', side: 'paid', timeoutSeconds: 60, env: {}, command: [program, '-p', 'task'] }, 'builder', paths);
+      assert.equal(result.applied, true, program);
+    }
+  });
+
+  it('checks the cleanStart setting of a worker in the config', async () => {
+    for (const bad of ['yes', 1, ['sonnet'], { model: 5 }, { model: '' }]) {
+      const project = makeProject({ worker: { cleanStart: bad } });
+      const result = await project.run();
+      assert.equal(result.status, 'not-ready', JSON.stringify(bad));
+      assert.match(result.problems.join('\n'), /workers\.builder.*"cleanStart"/, JSON.stringify(bad));
+    }
+    for (const fine of [true, false, { model: 'haiku' }, {}]) {
+      const project = makeProject({ worker: { cleanStart: fine } });
+      assert.deepEqual(loadOrchestratorConfig(project.root).problems, [], JSON.stringify(fine));
+    }
+  });
+
+  describe('in a run', () => {
+    const before = process.env.CLAUDE_CODE_DISABLE_CLAUDE_MDS;
+    it('starts a Claude worker clean: flags, two small files, the variables, one notice per role, and says so in the usage record', async () => {
+      delete process.env.CLAUDE_CODE_DISABLE_CLAUDE_MDS;
+      try {
+        const project = makeProject({ worker: { tool: 'claude', side: 'paid' } });
+        const result = await project.run();
+        assert.equal(result.status, 'done', JSON.stringify(result));
+        const calls = project.calls();
+        assert.ok(calls.length >= 2);
+        for (const call of calls) {
+          const extra = call.argv.slice(5);
+          assert.equal(valueOf(extra, '--setting-sources'), 'project,local');
+          assert.equal(valueOf(extra, '--model'), 'sonnet');
+          assert.equal(valueOf(extra, '--tools'), 'Bash,Read,Write,Edit,MultiEdit,Glob,Grep');
+          assert.equal(valueOf(extra, '--mcp-config'), join(project.root, '.claude', 'factory', 'clean', 'mcp.json'));
+          assert.equal(valueOf(extra, '--settings'), join(project.root, '.claude', 'factory', 'clean', 'settings.json'));
+          assert.equal(call.cleanEnv, '1');
+        }
+        assert.deepEqual(JSON.parse(readFileSync(join(project.root, '.claude', 'factory', 'clean', 'mcp.json'), 'utf8')), { mcpServers: {} });
+        assert.deepEqual(JSON.parse(readFileSync(join(project.root, '.claude', 'factory', 'clean', 'settings.json'), 'utf8')), { disableClaudeAiConnectors: true });
+        assert.equal(project.output.filter((line) => /^Clean start \(builder\)/.test(line)).length, 1);
+        const records = readFileSync(join(project.root, '.claude', 'factory', 'usage.jsonl'), 'utf8').split('\n').filter(Boolean).map((line) => JSON.parse(line));
+        assert.ok(records.length >= 2 && records.every((record) => record.cleanStart === true));
+      } finally {
+        if (before === undefined) delete process.env.CLAUDE_CODE_DISABLE_CLAUDE_MDS;
+        else process.env.CLAUDE_CODE_DISABLE_CLAUDE_MDS = before;
+      }
+    });
+
+    it('leaves the command and the environment alone when cleanStart is false', async () => {
+      delete process.env.CLAUDE_CODE_DISABLE_CLAUDE_MDS;
+      try {
+        const project = makeProject({ worker: { tool: 'claude', side: 'paid', cleanStart: false } });
+        const result = await project.run();
+        assert.equal(result.status, 'done', JSON.stringify(result));
+        for (const call of project.calls()) {
+          assert.equal(call.argv.length, 5);
+          assert.equal(call.cleanEnv, null);
+        }
+        assert.ok(!existsSync(join(project.root, '.claude', 'factory', 'clean')));
+        assert.ok(!project.output.some((line) => /clean start/i.test(line)));
+      } finally {
+        if (before === undefined) delete process.env.CLAUDE_CODE_DISABLE_CLAUDE_MDS;
+        else process.env.CLAUDE_CODE_DISABLE_CLAUDE_MDS = before;
+      }
+    });
+  });
+});
+
+describe('the starting context of a worker', () => {
+  const usageRecords = (project) => readFileSync(join(project.root, '.claude', 'factory', 'usage.jsonl'), 'utf8').split('\n').filter(Boolean).map((line) => JSON.parse(line));
+
+  it('reads the first turn of a Claude stream: the three input counts added, the main session only', () => {
+    const line = (extra) => JSON.stringify({ type: 'assistant', message: { usage: { input_tokens: 2, cache_creation_input_tokens: 7000, cache_read_input_tokens: 300, output_tokens: 9 } }, ...extra });
+    assert.equal(firstTurnTokens(line({})), 7302);
+    assert.equal(firstTurnTokens(line({ parent_tool_use_id: 'toolu_1' })), null);
+    assert.equal(firstTurnTokens(JSON.stringify({ type: 'user', message: {} })), null);
+    assert.equal(firstTurnTokens(JSON.stringify({ type: 'assistant', message: { content: [] } })), null);
+    assert.equal(firstTurnTokens('not json {'), null);
+    assert.equal(firstTurnTokens(''), null);
+  });
+
+  it('records it in the usage record and stays quiet when it is small', async () => {
+    const project = makeProject({ scenario: { default: { firstTurnTokens: 12000 } } });
+    const result = await project.run();
+    assert.equal(result.status, 'done', JSON.stringify(result));
+    assert.ok(usageRecords(project).length >= 2);
+    assert.ok(usageRecords(project).every((record) => record.startTokens === 12000));
+    assert.ok(!project.output.some((line) => /^Warning/.test(line)));
+  });
+
+  it('warns once per role when a worker starts with a large context, and points at the clean start page', async () => {
+    const project = makeProject({ scenario: { default: { firstTurnTokens: 45000 } } });
+    await project.run();
+    const warnings = project.output.filter((line) => /^Warning: the builder worker started with 45,000 tokens/.test(line));
+    assert.equal(warnings.length, 1);
+    assert.match(warnings[0], /docs\/clean-start\.md/);
+  });
+
+  it('records nothing and says nothing when the worker prints no usage', async () => {
+    const project = makeProject();
+    await project.run();
+    assert.ok(usageRecords(project).every((record) => record.startTokens === null));
+    assert.ok(!project.output.some((line) => /^Warning/.test(line)));
+  });
+});
+
+describe('a worker program that cannot be started', () => {
+  it('finds a program by name on the path, or by a path, and says null for a missing one', () => {
+    assert.ok(findProgram('node'));
+    assert.ok(findProgram(process.execPath));
+    assert.equal(findProgram('definitely-not-a-program-xyz'), null);
+    assert.equal(findProgram(join(tmpdir(), 'no-such-folder', 'claude')), null);
+  });
+
+  it('stops before any worker starts, and names the worker and the program', async () => {
+    const project = makeProject({ worker: { command: ['definitely-not-a-program-xyz', '{prompt_file}'] } });
+    const result = await project.run();
+    assert.equal(result.status, 'not-ready');
+    assert.match(result.problems.join('\n'), /workers\.builder.*"definitely-not-a-program-xyz".*not found/);
+    assert.equal(project.calls().length, 0);
+  });
+
+  it('gives a Windows hint when only a .cmd file of that name exists', { skip: process.platform !== 'win32' }, async () => {
+    const folder = mkdtempSync(join(tmpdir(), 'factory-cmd-'));
+    roots.push(folder);
+    writeFileSync(join(folder, 'onlycmd.cmd'), '@echo off\n');
+    const before = process.env.PATH;
+    process.env.PATH = `${folder};${before}`;
+    try {
+      const project = makeProject({ worker: { command: ['onlycmd', '{prompt_file}'] } });
+      const result = await project.run();
+      assert.equal(result.status, 'not-ready');
+      assert.match(result.problems.join('\n'), /\.cmd/);
+      assert.match(result.problems.join('\n'), /claude\.exe/);
+    } finally {
+      process.env.PATH = before;
+    }
   });
 });
 

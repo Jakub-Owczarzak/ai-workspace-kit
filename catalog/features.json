@@ -90,7 +90,7 @@
       "levels": {
         "pr": { "controls": { "factory.mode": "pr", "factory.ciFixAttempts": "default" }, "note": "pr mode pushes feature branches and opens pull requests on your code host, and fixes red CI runs up to the CI fix limit. It never merges or deploys. factory.pushConfirm decides whether it asks before each push" },
         "pr-watch": { "controls": { "factory.mode": "pr", "factory.ciFixAttempts": 0 }, "note": "pr mode pushes feature branches and opens pull requests on your code host. With the CI fixer off it only watches CI and reports. It never merges or deploys" },
-        "script-driven": { "options": ["factory-driver"], "note": "experimental: adds the script scripts/factory-run.mjs, which runs the approved plan through build, checks and commit and starts a worker only for each model step. It needs a worker file, .claude/orchestrator.json (see docs/other-tools-checklist.md for a Claude Code example). Local mode only: it never pushes or opens a pull request. The interactive factory stays installed and unchanged. Turning the factory off removes the script too" }
+        "script-driven": { "options": ["factory-driver", "factory-driver-claude-config"], "note": "experimental: adds the script scripts/factory-run.mjs, which runs the approved plan through build, checks and commit and starts a worker only for each model step, and its worker file .claude/orchestrator.json with Claude Code workers that start clean (docs/clean-start.md; created once, never replaced). Local mode only: it never pushes or opens a pull request. The interactive factory stays installed and unchanged. Turning the factory off removes the script too" }
       }
     },
     {

@@ -36,7 +36,7 @@
 // prose and is not run. The script never merges, deploys, pushes or skips a hook.
 import { spawn, spawnSync } from 'node:child_process';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { delimiter, dirname, isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { cleanCiLog, handoffPath, handoffProblems, isProtectedBranch, planExcerpt, preflight, projectCommands, recordBaseline, writeFactoryText, writeReport } from './factory-guard.mjs';
 import { loadWorkflowConfig } from './workflow-config.mjs';
@@ -47,12 +47,18 @@ const DEFAULT_TIMEOUT_SECONDS = 900;
 // A local worker is meant for a small context window (the design target is 32K, a prompt of about 25K tokens or less).
 const DEFAULT_LOCAL_PROMPT_TOKENS = 25000;
 // `maxPromptTokens: null` means the default above for a local worker and no limit for a paid one.
-const DEFAULT_LIMITS = { maxPromptTokens: null, maxAttempts: 2 };
+// `maxOutputChars` is how much of the end of a worker's output is kept (the usage figures and the log come from it). A
+// worker that records every turn (claude with --output-format stream-json) can need more than the default.
+const DEFAULT_LIMITS = { maxPromptTokens: null, maxAttempts: 2, maxOutputChars: 200000 };
 const CHECKS = ['lint', 'typecheck', 'test'];
 
 // ---- Settings --------------------------------------------------------------------------------------------------
 
-/** `.claude/orchestrator.json`: `{ workers, problems }`. A worker is `{ command, tool, side, timeoutSeconds }`. */
+/** A worker's `env`: a plain object whose names are non-empty without "=" and whose values are text. */
+const isEnvObject = (env) => env !== null && typeof env === 'object' && !Array.isArray(env)
+  && Object.entries(env).every(([name, value]) => name.length > 0 && !name.includes('=') && typeof value === 'string');
+
+/** `.claude/orchestrator.json`: `{ workers, limits, problems }`. A worker is `{ command, tool, side, timeoutSeconds, env }`. */
 export function loadOrchestratorConfig(root) {
   const path = join(root, '.claude', 'orchestrator.json');
   if (!existsSync(path)) return { workers: {}, limits: { ...DEFAULT_LIMITS }, problems: ['.claude/orchestrator.json not found. It names the command that runs each worker.'] };
@@ -71,9 +77,13 @@ export function loadOrchestratorConfig(root) {
       problems.push(`${label}: "command" must be a list of strings (the program, then its arguments), not one text.`);
     } else if (!['paid', 'local'].includes(worker.side)) {
       problems.push(`${label}: "side" must be "paid" or "local".`);
+    } else if (!isEnvObject(worker.env ?? {})) {
+      problems.push(`${label}: "env" must be an object of text values, like {"NAME": "value"}; a name has no "=" in it.`);
+    } else if (!isCleanStartSetting(worker.cleanStart)) {
+      problems.push(`${label}: "cleanStart" must be true, false, or an object like {"model": "sonnet"}.`);
     } else {
       const seconds = Number(worker.timeoutSeconds);
-      workers[role] = { command, tool: String(worker.tool ?? command[0]), side: worker.side, timeoutSeconds: seconds > 0 ? seconds : DEFAULT_TIMEOUT_SECONDS };
+      workers[role] = { command, tool: String(worker.tool ?? command[0]), side: worker.side, timeoutSeconds: seconds > 0 ? seconds : DEFAULT_TIMEOUT_SECONDS, env: { ...(worker.env ?? {}) }, cleanStart: worker.cleanStart };
     }
   }
   if (!data?.workers?.builder) problems.push('.claude/orchestrator.json has no "builder" worker.');
@@ -85,6 +95,125 @@ export function loadOrchestratorConfig(root) {
     else limits[key] = value;
   }
   return { workers, limits, problems };
+}
+
+// ---- Clean start -----------------------------------------------------------------------------------------------
+// A worker started as `claude -p` also loads the user's own setup (global CLAUDE.md and memory, user settings and hooks,
+// plugins, claude.ai connectors) and re-reads all of it on every turn. A clean start gives the worker only the task and
+// the project's own setup. It is on for a Claude worker unless the worker says `"cleanStart": false`; a flag or variable
+// the user already set in the worker's command or `env` is never changed. Other tools have no adapter yet and are left as
+// they are. docs/clean-start.md has the measurements.
+
+const DEFAULT_CLEAN_MODEL = 'sonnet';
+const CLEAN_ENV = { CLAUDE_CODE_DISABLE_CLAUDE_MDS: '1', CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1' };
+const CLEAN_FILES = { mcp: '{"mcpServers":{}}\n', settings: '{"disableClaudeAiConnectors":true}\n' };
+const CLEAN_TOOLS = { reviewer: 'Bash,Read,Glob,Grep', other: 'Bash,Read,Write,Edit,MultiEdit,Glob,Grep' };
+
+const hasFlag = (command, flag) => command.some((part) => part === flag || part.startsWith(`${flag}=`));
+const isClaudeWorker = (worker) => worker.tool === 'claude' || /^claude(\.exe|\.cmd)?$/i.test(String(worker.command[0]).split(/[\\/]/).pop());
+const isCleanStartSetting = (value) => value === undefined || typeof value === 'boolean'
+  || (value !== null && typeof value === 'object' && !Array.isArray(value) && (value.model === undefined || (typeof value.model === 'string' && value.model.length > 0)));
+
+/**
+ * The command and environment a worker is started with after a clean start: `{ command, env, files, notes, applied }`.
+ * `paths` says where the two small config files go (`mcp`, `settings`); `files` holds their text, only for the ones the
+ * command now refers to. `notes` says in words what was changed (nothing for what the user already set).
+ */
+export function cleanStartFor(worker, role, paths) {
+  const unchanged = { command: worker.command, env: {}, files: {}, notes: [], applied: false };
+  if (worker.cleanStart === false) return unchanged;
+  if (!isClaudeWorker(worker)) {
+    return worker.cleanStart === undefined ? unchanged : { ...unchanged, notes: [`no clean start adapter for "${worker.tool}", the command is unchanged`] };
+  }
+  const options = worker.cleanStart && typeof worker.cleanStart === 'object' ? worker.cleanStart : {};
+  const given = worker.command;
+  const command = [...given];
+  const notes = [];
+  const files = {};
+  const env = {};
+  const model = options.model ?? DEFAULT_CLEAN_MODEL;
+  if (!hasFlag(given, '--model')) {
+    command.push('--model', model);
+    notes.push(`model ${model} (named, because skipping user settings drops your default model)`);
+  }
+  if (!hasFlag(given, '--setting-sources')) {
+    command.push('--setting-sources', 'project,local');
+    notes.push('your user settings, hooks and plugins are skipped');
+  }
+  if (!hasFlag(given, '--disable-slash-commands')) {
+    command.push('--disable-slash-commands');
+    notes.push('skills and slash commands are off');
+  }
+  if (!hasFlag(given, '--mcp-config') && !hasFlag(given, '--strict-mcp-config')) {
+    command.push('--strict-mcp-config', '--mcp-config', paths.mcp);
+    files.mcp = CLEAN_FILES.mcp;
+    notes.push('no MCP servers');
+  }
+  if (!hasFlag(given, '--settings')) {
+    command.push('--settings', paths.settings);
+    files.settings = CLEAN_FILES.settings;
+    notes.push('claude.ai connectors are off');
+  }
+  if (!hasFlag(given, '--tools')) {
+    command.push('--tools', role === 'reviewer' ? CLEAN_TOOLS.reviewer : CLEAN_TOOLS.other);
+    notes.push(`only the ${role === 'reviewer' ? 'read-only' : 'file and shell'} tools`);
+  }
+  for (const [name, value] of Object.entries(CLEAN_ENV)) if (!(name in worker.env)) env[name] = value;
+  if (Object.keys(env).length) notes.push('your CLAUDE.md files and saved memory are skipped');
+  return { command, env, files, notes, applied: notes.length > 0 };
+}
+
+// ---- The context a worker starts with, and the program it is started with ---------------------------------------------
+
+// A worker that already holds this many tokens before it has read the task is carrying a lot of baggage: the model re-reads it
+// on every turn. For comparison, a clean start measured 7,359 tokens and a normal start 56,256 (docs/clean-start.md).
+const START_TOKENS_WARNING = 30000;
+
+/** The tokens in the context of the first turn of a Claude stream-json line (the main session only), or null. */
+export function firstTurnTokens(line) {
+  if (!line.startsWith('{')) return null;
+  let event;
+  try {
+    event = JSON.parse(line);
+  } catch {
+    return null;
+  }
+  const usage = event?.type === 'assistant' && !event.parent_tool_use_id ? event.message?.usage : null;
+  if (!usage) return null;
+  return (usage.input_tokens ?? 0) + (usage.cache_creation_input_tokens ?? 0) + (usage.cache_read_input_tokens ?? 0);
+}
+
+/**
+ * The file a worker program name starts, or null. A name with a folder in it is a path (relative to `root`); a bare name is
+ * searched on the PATH. The driver starts workers without a shell, so on Windows only .exe and .com files can start.
+ */
+export function findProgram(name, root = process.cwd(), extensions = process.platform === 'win32' ? ['', '.exe', '.com'] : ['']) {
+  const isFile = (path) => {
+    try {
+      return statSync(path).isFile();
+    } catch {
+      return false;
+    }
+  };
+  const candidates = /[\\/]/.test(name)
+    ? [isAbsolute(name) ? name : join(root, name)]
+    : String(process.env.PATH ?? '').split(delimiter).filter(Boolean).map((folder) => join(folder, name));
+  for (const base of candidates) for (const extension of extensions) if (isFile(base + extension)) return base + extension;
+  return null;
+}
+
+/** A problem for every worker whose program is not there, before any worker is started. */
+function programProblems(workers, root) {
+  const problems = [];
+  for (const [role, worker] of Object.entries(workers)) {
+    const program = worker.command[0];
+    if (findProgram(program, root)) continue;
+    const named = /[\\/]/.test(program) ? '' : ' on the PATH';
+    const cmd = process.platform === 'win32' && findProgram(program, root, ['.cmd', '.bat'])
+      ? ' A .cmd file of that name exists, but the driver starts workers without a shell and cannot start it. Use the program itself instead, for example the claude.exe inside the Claude Code package (node_modules/@anthropic-ai/claude-code/bin/claude.exe).' : '';
+    problems.push(`.claude/orchestrator.json, workers.${role}: the program "${program}" was not found${named}. Give its full path.${cmd}`);
+  }
+  return problems;
 }
 
 const workerFor = (workers, role) => workers[role] ?? (role === 'fixer' ? workers.builder : undefined);
@@ -284,17 +413,33 @@ function treeFingerprint(root) {
 // ---- Workers ---------------------------------------------------------------------------------------------------
 
 /** Starts one worker as a fresh process (no shell) and waits for it, with a time limit. Never throws. */
-function runWorker({ root, args, timeoutSeconds }) {
+function runWorker({ root, args, timeoutSeconds, env = {}, maxOutputChars = DEFAULT_LIMITS.maxOutputChars }) {
   return new Promise((resolve) => {
     const started = Date.now();
     let settled = false;
     let timedOut = false;
     let output = '';
+    let startTokens = null; // the context of the first turn, when the worker prints Claude's stream-json
+    let pending = '';
     const finish = (exit, extra = '') => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      resolve({ exit, timedOut, output: output + extra, seconds: Math.round((Date.now() - started) / 100) / 10 });
+      resolve({ exit, timedOut, output: output + extra, seconds: Math.round((Date.now() - started) / 100) / 10, startTokens });
+    };
+    const watchStart = (chunk) => {
+      if (startTokens !== null) return;
+      pending += chunk;
+      const lines = pending.split('\n');
+      pending = lines.pop().slice(-1000000);
+      for (const line of lines) {
+        const found = firstTurnTokens(line.trim());
+        if (found !== null) {
+          startTokens = found;
+          pending = '';
+          return;
+        }
+      }
     };
     let child;
     const timer = setTimeout(() => {
@@ -302,15 +447,19 @@ function runWorker({ root, args, timeoutSeconds }) {
       child?.kill();
     }, timeoutSeconds * 1000);
     try {
-      child = spawn(args[0], args.slice(1), { cwd: root, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
+      // The worker gets the driver's environment plus the `env` of its config (which wins on a name both have).
+      child = spawn(args[0], args.slice(1), { cwd: root, env: { ...process.env, ...env }, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
     } catch (error) {
       finish(1, String(error.message));
       return;
     }
     const keep = (chunk) => {
-      output = (output + chunk).slice(-200000);
+      output = (output + chunk).slice(-maxOutputChars);
     };
-    child.stdout.on('data', keep);
+    child.stdout.on('data', (chunk) => {
+      keep(chunk);
+      watchStart(String(chunk));
+    });
     child.stderr.on('data', keep);
     child.on('error', (error) => finish(1, String(error.message)));
     child.on('close', (code) => finish(code ?? 1));
@@ -342,7 +491,7 @@ async function run({ root, env, out }) {
   const inProgress = Object.entries(state.buckets).filter(([, bucket]) => bucket.step && bucket.step !== 'done');
   const resuming = inProgress.length > 0;
 
-  const problems = [...orchestrator.problems];
+  const problems = [...orchestrator.problems, ...programProblems(orchestrator.workers, root)];
   for (const problem of pre.problems) {
     // A run that stopped half way leaves changes on its branch, and a bucket whose plan row is already done but not committed.
     if (resuming && /^There are uncommitted changes/.test(problem) && inProgress.some(([, bucket]) => bucket.branch === pre.branch)) continue;
@@ -395,6 +544,8 @@ async function run({ root, env, out }) {
   };
 
   const built = [];
+  const announced = new Set(); // the roles whose clean start has been announced: once per run each
+  const warnedStart = new Set(); // the roles already warned about a large starting context
   for (const item of todo) {
     const { id, name } = item;
     const entry = (state.buckets[id] ??= { name, step: 'build', calls: {}, fixRounds: 0 });
@@ -456,7 +607,14 @@ async function run({ root, env, out }) {
       ].join('\n');
       const promptFile = writeFactoryText(join(root, FACTORY_DIR, 'prompts', `${String(id).replace(/[^\w.-]+/g, '-')}-${role}-${number}.md`), prompt);
       const values = { '{prompt_file}': promptFile, '{handoff}': handoff, '{bucket}': String(id), '{role}': role, '{cwd}': root };
-      const args = worker.command.map((part) => Object.entries(values).reduce((text, [key, value]) => text.replaceAll(key, value), part));
+      const cleanPaths = { mcp: join(root, FACTORY_DIR, 'clean', 'mcp.json'), settings: join(root, FACTORY_DIR, 'clean', 'settings.json') };
+      const clean = cleanStartFor(worker, role, cleanPaths);
+      for (const [key, text] of Object.entries(clean.files)) writeFactoryText(cleanPaths[key], text);
+      if (clean.notes.length && !announced.has(role)) {
+        announced.add(role);
+        out(`Clean start (${role}): ${clean.notes.join('; ')}`);
+      }
+      const args = clean.command.map((part) => Object.entries(values).reduce((text, [key, value]) => text.replaceAll(key, value), part));
       // A prompt over the worker's context budget is a failed attempt before any worker is started: the same prompt would
       // overflow again, so the caller does not retry it with the same worker.
       const promptTokens = Math.ceil(prompt.length / 4);
@@ -470,13 +628,17 @@ async function run({ root, env, out }) {
       const handoffTime = () => (existsSync(handoff) ? statSync(handoff).mtimeMs : null);
       const treeBefore = role === 'reviewer' ? null : treeFingerprint(root);
       const handoffBefore = handoffTime();
-      const result = await runWorker({ root, args, timeoutSeconds: worker.timeoutSeconds });
+      const result = await runWorker({ root, args, timeoutSeconds: worker.timeoutSeconds, env: { ...clean.env, ...worker.env }, maxOutputChars: orchestrator.limits.maxOutputChars });
       const logFile = join(root, FACTORY_DIR, 'logs', `${String(id).replace(/[^\w.-]+/g, '-')}-${role}-${number}.log`);
       mkdirSync(dirname(logFile), { recursive: true });
       writeFileSync(logFile, result.output);
       const parsed = parseWorkerOutput(result.output);
       lastText = parsed.text;
-      appendFileSync(join(root, FACTORY_DIR, 'usage.jsonl'), `${JSON.stringify({ at: new Date().toISOString(), bucket: String(id), role, round: number, tool: worker.tool, side: worker.side, exit: result.exit, timedOut: result.timedOut, seconds: result.seconds, promptChars: prompt.length, promptTokens, usage: parsed.usage })}\n`);
+      if (result.startTokens !== null && result.startTokens > START_TOKENS_WARNING && !warnedStart.has(role)) {
+        warnedStart.add(role);
+        out(`Warning: the ${role} worker started with ${result.startTokens.toLocaleString('en-US')} tokens of context before it read the task, and the model re-reads that on every turn. See docs/clean-start.md.`);
+      }
+      appendFileSync(join(root, FACTORY_DIR, 'usage.jsonl'), `${JSON.stringify({ at: new Date().toISOString(), bucket: String(id), role, round: number, tool: worker.tool, side: worker.side, exit: result.exit, timedOut: result.timedOut, seconds: result.seconds, promptChars: prompt.length, promptTokens, cleanStart: clean.applied, startTokens: result.startTokens, usage: parsed.usage })}\n`);
       if (result.timedOut) return { reason: `the ${role} worker ran past its time limit of ${worker.timeoutSeconds} s and was stopped.`, details: result.output };
       if (result.exit !== 0) return { reason: `the ${role} worker failed (exit code ${result.exit}).`, details: result.output };
       if (treeBefore !== null && treeFingerprint(root) === treeBefore && handoffTime() === handoffBefore) return { reason: `the ${role} worker finished but changed no files and wrote no handoff.`, details: parsed.text || result.output };

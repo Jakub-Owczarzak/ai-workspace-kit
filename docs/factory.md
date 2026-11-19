@@ -98,6 +98,16 @@ a labeled self-review (`record --self-review`), which the gate does not count un
 push stops and asks you. These tools were **not run** here; the adapters were written from their documentation
 dated 2026-11-11. See `adapters/`.
 
+## Script-driven (experimental)
+
+The `script-driven` level of the factory adds `scripts/factory-run.mjs`: a Node script that carries the approved plan
+through build, checks, review and commit with no AI manager. It starts a worker (Claude Code by default, or a local
+model) in a fresh process for each build, fix and review step, and judges the result by the handoff file and the
+project's checks. Its workers are listed in `.claude/orchestrator.json`, which the level installs with Claude Code
+workers that start clean, without your personal setup ([clean-start.md](clean-start.md)). For now it runs in local mode
+only: it never pushes or opens a pull request. Worker settings and other tools:
+[other-tools-checklist.md](other-tools-checklist.md).
+
 ## Resuming
 
 If every bucket is built and factory pull requests are open (after a CI outage, a closed session or a stop), switch to

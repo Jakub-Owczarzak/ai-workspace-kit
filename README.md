@@ -122,7 +122,7 @@ Every other feature and setting, which ones the factory turns on and locks, and 
 | What the kit is, why it exists, the kit at a glance | [docs/concepts.md](docs/concepts.md) |
 | The workflow from install to a released change, and the skills | [docs/workflow-steps.md](docs/workflow-steps.md) |
 | Solo, team and org: [flow diagrams](docs/profile-flows.md#the-flow-in-each-profile-what-is-automated-what-needs-you) (each step, who does it, what blocks, where you decide) | [docs/profile-flows.md](docs/profile-flows.md) |
-| The factory (agents carry a plan to pull requests) | [docs/factory.md](docs/factory.md) |
+| The factory (agents carry a plan to pull requests), and the clean start that cuts its token use | [docs/factory.md](docs/factory.md), [docs/clean-start.md](docs/clean-start.md) |
 | Install in detail, uninstall, updating the kit | [docs/install-and-update.md](docs/install-and-update.md) |
 | Design principles, how it was checked, what is not proven, what is not in the kit | [docs/design-and-evidence.md](docs/design-and-evidence.md) |
 | Where each file lives in the kit, and the glossary | [docs/reference.md](docs/reference.md) |

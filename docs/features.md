@@ -17,7 +17,7 @@ A **variant** is a profile (**Solo**, **Team** or **Org**), with or without the 
 
 **How you change things.** Every ✅ and ⬜ row is yours to switch. A *feature* (option) is chosen in the setup questions, or later by editing the `enabled` list in `.claude/workspace-kit/choices.json` and running `node .claude/workspace-kit/bin/cli.mjs apply --choices .claude/workspace-kit/choices.json`. A *setting* (control) is changed with `overrides` in `.claude/workflow.json` (for example `"factory.mode": "pr"`), or for one command with the environment variable in the last column (for example `FACTORY_MODE=pr`). The *fixed safeguards* below are not settings.
 
-<details><summary>Features you can switch on or off (40)</summary>
+<details><summary>Features you can switch on or off (41)</summary>
 
 **Rules**
 
@@ -77,6 +77,7 @@ A **variant** is a profile (**Solo**, **Team** or **Org**), with or without the 
 | Feature | Solo | Team | Org | Factory Solo | Factory Team | Factory Org | Needs |
 |---|:-:|:-:|:-:|:-:|:-:|:-:|---|
 | Example worker file for a local model (experimental) (`factory-driver-local-preset`) *new in 0.6.0* | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | `factory-driver` |
+| Worker file with Claude Code workers (experimental) (`factory-driver-claude-config`) *new in 0.6.0* | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | `factory-driver` |
 | Plan mode as the session default (`setting.plan-mode-default`) | ⬜ | ✅ | ✅ | ⬜ | ✅ | ✅ |   |
 | Keep the kit folder out of searches (`setting.search-ignore`) *new in 0.5.0* | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |   |
 | PLAN.md (`template.plan-file`) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |   |

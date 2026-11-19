@@ -227,20 +227,11 @@ Two things that look like kit failures and are not:
 
 ## Script-driven factory with Claude Code workers (paid, tested once)
 
-`.claude/orchestrator.json` for `scripts/factory-run.mjs` with `claude -p` as builder, fixer and reviewer (use the full path
-to your `claude` program; `{prompt_file}` is filled in by the script; no shell is used):
-
-```json
-{ "workers": {
-  "builder":  { "tool": "claude", "side": "paid", "timeoutSeconds": 600, "command": ["<path to claude>", "-p",
-    "Read the file {prompt_file} completely and do exactly what it says. It is your whole task.",
-    "--output-format", "json", "--no-session-persistence", "--permission-mode", "acceptEdits", "--max-budget-usd", "0.5",
-    "--allowedTools", "Bash(git *) Bash(node *) Bash(npm *) Read Write Edit MultiEdit Glob Grep"] },
-  "reviewer": { "tool": "claude", "side": "paid", "timeoutSeconds": 600, "command": ["<path to claude>", "-p",
-    "Read the file {prompt_file} completely and do exactly what it says. It is your whole task.",
-    "--output-format", "json", "--no-session-persistence", "--max-budget-usd", "0.25",
-    "--allowedTools", "Bash(git *) Read Glob Grep"] } } }
-```
+The script-driven level installs `.claude/orchestrator.json` for `scripts/factory-run.mjs` with `claude -p` as builder,
+fixer and reviewer (the kit's copy is `templates/orchestrator.claude.json`; `{prompt_file}` is filled in by the script; no
+shell is used, so on Windows give the full path to `claude.exe` if a bare `claude` is not found). Each Claude worker starts
+clean, without your personal Claude Code setup, which cut the cost of a measured run by about 41%; set `"cleanStart": false`
+on a worker to turn that off ([docs/clean-start.md](clean-start.md)).
 
 The fixer falls back to the builder; give it its own entry to set its own budget. The reviewer gets no edit tools, because the
 script checks that the reviewer changed nothing. No permission bypass is used.
