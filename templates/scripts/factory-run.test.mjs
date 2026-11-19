@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { afterEach, describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { cleanStartFor, findProgram, firstTurnTokens, loadOrchestratorConfig, markBucketDone, parseArgs, parseReview, parseWorkerOutput, renderUsage, runFactory } from './factory-run.mjs';
+import { changelogBump, cleanStartFor, findProgram, firstTurnTokens, handoffSection, loadOrchestratorConfig, markBucketDone, missingPlatform, parseArgs, parseReview, parseWorkerOutput, renderUsage, runFactory, verifyBy } from './factory-run.mjs';
 
 describe('command line', () => {
   it('--local runs in local mode this once, without changing the caller environment', () => {
@@ -69,7 +69,7 @@ if (step.say !== undefined || role === 'reviewer') console.log(step.say ?? 'Plan
 `;
 
 const CHECK = `import fs from 'node:fs';
-if (fs.existsSync('FAIL')) { console.log('check failed: FAIL file present'); process.exit(1); }
+if (fs.existsSync('FAIL')) { console.log('check failed: FAIL file present (' + fs.readFileSync('FAIL', 'utf8') + ')'); process.exit(1); }
 console.log('check ok');
 `;
 
@@ -127,6 +127,121 @@ function makeProject({ names = ['Alpha', 'Beta'], scenario = {}, worker = {}, wi
   const run = (options = {}) => runFactory({ root, env: ENV, out: (line) => quiet.push(line), ...options });
   return { root, calls, setScenario, run, output: quiet, startCommit: git(root, 'rev-parse', 'main') };
 }
+
+describe('reporting', () => {
+  it('reads handoff sections and the Changelog line of a bucket', () => {
+    const handoff = 'Changed: a.js\nRan: npm test: 3 failed\n- npm test: 3 passed\nDone when:\n- x: done\nNotes: none\nStatus: done\n';
+    assert.deepEqual(handoffSection(handoff, 'Ran'), ['npm test: 3 failed', 'npm test: 3 passed']);
+    assert.deepEqual(handoffSection(handoff, 'Notes'), ['none']);
+    assert.deepEqual(handoffSection('nothing', 'Ran'), []);
+    assert.equal(changelogBump('- Goal: x\n- Changelog: minor\n'), 'minor');
+    assert.equal(changelogBump('- Goal: x'), null);
+  });
+
+  it('shows the preflight notes once, and keeps files the baseline checks left untracked out of the commit and in the summary', async () => {
+    const project = makeProject({ names: ['Alpha'] });
+    writeFileSync(join(project.root, 'AGENTS.md'), '# Demo\n\n## Commands\n\n```\nnode check.mjs && node -e "require(\'fs\').writeFileSync(\'build.out\', \'x\')"   # test\n```\n');
+    git(project.root, 'add', '-A');
+    git(project.root, 'commit', '-q', '--amend', '--no-edit');
+    writeFileSync(join(project.root, 'PLAN.md'), `${readFileSync(join(project.root, 'PLAN.md'), 'utf8')}\nA note.\n`);
+    const result = await project.run();
+    assert.equal(result.status, 'done', JSON.stringify(result));
+    assert.equal(project.output.filter((line) => /^note: PLAN\.md has uncommitted changes/.test(line)).length, 1, 'the preflight note is shown once');
+    assert.doesNotMatch(git(project.root, 'show', '--name-only', '--format=', 'HEAD'), /build\.out/, 'not committed');
+    assert.match(readFileSync(join(project.root, '.claude', 'factory', 'summary.md'), 'utf8'), /Untracked before the run and not committed: build\.out/);
+  });
+});
+
+describe('Verify by and the end-to-end test', () => {
+  // A fake e2e command: NO_BROWSER makes it fail like a missing Playwright browser, E2E_FAIL like a real failure; otherwise
+  // it writes one screenshot into e2e-out/ (not git-ignored here, so the script must keep it out of the commit itself).
+  const E2E = "import { existsSync, mkdirSync, writeFileSync } from 'node:fs';\nif (existsSync('NO_BROWSER')) { console.error(\"browserType.launch: Executable doesn't exist at C:\\\\pw\\\\chromium\\\\chrome.exe\"); process.exit(1); }\nif (existsSync('E2E_FAIL')) { console.error('e2e: the welcome card is missing'); process.exit(1); }\nmkdirSync('e2e-out', { recursive: true });\nwriteFileSync('e2e-out/home.png', 'png');\n";
+  const VERIFY = "import { existsSync } from 'node:fs';\nif (existsSync('VFAIL')) { console.error('verify: VFAIL present'); process.exit(1); }\n";
+  const E2E_ENV = { ...ENV, TEST_E2E: 'browser' };
+  const extend = (project, { verifyLine = null, e2e = false } = {}) => {
+    let plan = readFileSync(join(project.root, 'PLAN.md'), 'utf8');
+    plan = plan.replace('- Done when: file 1.txt exists (Alpha).', `- Done when: file 1.txt exists (Alpha).${verifyLine ? `\n- Verify by: ${verifyLine}` : ''}${e2e ? '\n- E2E: yes' : ''}`);
+    writeFileSync(join(project.root, 'PLAN.md'), plan);
+    writeFileSync(join(project.root, 'AGENTS.md'), '# Demo\n\n## Commands\n\n```\nnode check.mjs   # test\nnode e2e.mjs   # e2e\n```\n');
+    writeFileSync(join(project.root, 'e2e.mjs'), E2E);
+    writeFileSync(join(project.root, 'verify.mjs'), VERIFY);
+    git(project.root, 'add', '-A');
+    git(project.root, 'commit', '-q', '--amend', '--no-edit');
+    return project;
+  };
+  const report = (project) => readFileSync(join(project.root, '.claude', 'factory', 'report.md'), 'utf8');
+
+  it('reads only runnable commands from Verify by, also in the bold form, and nothing when there is no such line', () => {
+    assert.deepEqual(verifyBy('- Verify by: `npm run e2e`, open `src/App.tsx`, `./check.sh` and look at the card'), { line: '`npm run e2e`, open `src/App.tsx`, `./check.sh` and look at the card', commands: ['npm run e2e', './check.sh'] });
+    assert.deepEqual(verifyBy('- **Verify by:** `node verify.mjs`').commands, ['node verify.mjs']);
+    assert.deepEqual(verifyBy('**Verify by**\n- `npm run test` passes\n- open Settings and see the switch\n\n**Notes**\n- `npm run nope`'), { line: '`npm run test` passes; open Settings and see the switch', commands: ['npm run test'] });
+    assert.deepEqual(verifyBy('- Done when: x'), { line: '', commands: [] });
+  });
+
+  it('knows the usual "platform missing" messages and nothing else', () => {
+    assert.match(missingPlatform("browserType.launch: Executable doesn't exist at /x/chrome"), /Playwright browser/);
+    assert.match(missingPlatform('adb: error: no devices/emulators found'), /Android/);
+    assert.equal(missingPlatform('Expected "Welcome" but got "Hello"'), null);
+  });
+
+  it('runs the commands of the Verify by line like a check (a failure goes to a fixer) and leaves a backticked file name alone', async () => {
+    const project = extend(makeProject({ names: ['Alpha'], scenario: { '1:builder:1': { writes: { VFAIL: 'x', '1.txt': 'built 1' } }, '1:fixer:1': { removes: ['VFAIL'] } } }), { verifyLine: '`node verify.mjs`, then open `1.txt` and read it' });
+    const result = await project.run();
+    assert.equal(result.status, 'done', JSON.stringify(result));
+    const fixer = project.calls().find((call) => call.role === 'fixer');
+    assert.ok(fixer, 'the failing Verify by command went to a fixer');
+    assert.match(fixer.prompt, /node verify\.mjs \(from "Verify by"\)/);
+    assert.match(fixer.prompt, /verify: VFAIL present/);
+  });
+
+  it('gives the reviewer the prose of Verify by as a checklist and says which commands already passed', async () => {
+    const project = extend(makeProject({ names: ['Alpha'], review: {} }), { verifyLine: '`node verify.mjs` and the greeting reads well' });
+    const result = await project.run({ env: { ...ENV, REVIEW_MODE: 'advisory' } });
+    assert.equal(result.status, 'done', JSON.stringify(result));
+    const reviewer = project.calls().find((call) => call.role === 'reviewer');
+    assert.match(reviewer.prompt, /"Verify by" line: `node verify\.mjs` and the greeting reads well/);
+    assert.match(reviewer.prompt, /they passed: `node verify\.mjs`/);
+    assert.match(reviewer.prompt, /what the product does .* not met is a blocking finding/);
+    assert.match(reviewer.prompt, /what the builder had to show or report .* \[nit\] marked "unverified", not as a blocking finding/);
+  });
+
+  it('runs the e2e test after the checks, keeps the screenshots per bucket, shows them to the reviewer and does not commit e2e-out', async () => {
+    const project = extend(makeProject({ names: ['Alpha'], review: {} }), { e2e: true });
+    const result = await project.run({ env: { ...E2E_ENV, REVIEW_MODE: 'advisory' } });
+    assert.equal(result.status, 'done', JSON.stringify(result));
+    assert.ok(existsSync(join(project.root, '.claude', 'factory', 'shots', '1', 'home.png')), 'the screenshot is kept for bucket 1');
+    const reviewer = project.calls().find((call) => call.role === 'reviewer');
+    assert.match(reviewer.prompt, /Screenshots of the end-to-end test[\s\S]*shots[\\/]1[\\/]home\.png/);
+    assert.doesNotMatch(git(project.root, 'ls-files'), /e2e-out/, 'the e2e output folder is not committed');
+  });
+
+  it('sends a failing e2e test to a fixer with its output', async () => {
+    const project = extend(makeProject({ names: ['Alpha'], scenario: { '1:builder:1': { writes: { E2E_FAIL: 'x', '1.txt': 'built 1' } }, '1:fixer:1': { removes: ['E2E_FAIL'] } } }), { e2e: true });
+    const result = await project.run({ env: E2E_ENV });
+    assert.equal(result.status, 'done', JSON.stringify(result));
+    const fixer = project.calls().find((call) => call.role === 'fixer');
+    assert.match(fixer.prompt, /the end-to-end test/);
+    assert.match(fixer.prompt, /the welcome card is missing/);
+  });
+
+  it('stops at once and names a missing browser, without a fixer; the next run checks again and keeps the build', async () => {
+    const project = extend(makeProject({ names: ['Alpha'], scenario: { '1:builder:1': { writes: { NO_BROWSER: 'x', '1.txt': 'built 1' } } } }), { e2e: true });
+    const first = await project.run({ env: E2E_ENV });
+    assert.equal(first.status, 'stopped');
+    assert.match(report(project), /a Playwright browser \(npx playwright install\) is missing/);
+    assert.ok(!project.calls().some((call) => call.role === 'fixer'), 'no fixer is spent on a missing platform');
+    rmSync(join(project.root, 'NO_BROWSER'));
+    const second = await project.run({ env: E2E_ENV });
+    assert.equal(second.status, 'done', JSON.stringify(second));
+    assert.equal(project.calls().filter((call) => call.role === 'builder').length, 1, 'the build was kept');
+  });
+
+  it('with tests.e2e off an E2E: yes bucket runs no e2e test', async () => {
+    const project = extend(makeProject({ names: ['Alpha'], scenario: { '1:builder:1': { writes: { NO_BROWSER: 'x', '1.txt': 'built 1' } } } }), { e2e: true });
+    const result = await project.run();
+    assert.equal(result.status, 'done', JSON.stringify(result));
+  });
+});
 
 describe('a run with fake workers', () => {
   it('builds two buckets on stacked branches, commits each once, updates the plan and never touches main', async () => {
@@ -220,7 +335,8 @@ describe('what stops the run, with a report and nothing committed', () => {
   });
 
   it('after three fix rounds that do not help it stops and names the failing command', async () => {
-    const project = makeProject({ scenario: { '1:builder:1': { writes: { FAIL: 'x', '1.txt': 'built 1' } }, '1:fixer': { writes: { FAIL: 'x' } } } });
+    // Each round fails differently (the check prints the FAIL file), so only the cap of three rounds stops it.
+    const project = makeProject({ scenario: { '1:builder:1': { writes: { FAIL: 'x', '1.txt': 'built 1' } }, '1:fixer:1': { writes: { FAIL: 'a' } }, '1:fixer:2': { writes: { FAIL: 'b' } }, '1:fixer:3': { writes: { FAIL: 'c' } } } });
     const result = await project.run();
     assert.equal(result.status, 'stopped');
     assert.equal(project.calls().length, 4, 'one build and three fix rounds');
@@ -228,13 +344,30 @@ describe('what stops the run, with a report and nothing committed', () => {
     assert.equal(git(project.root, 'log', '--format=%s', 'main..HEAD'), '');
   });
 
-  it('a file changed that the handoff never lists, even after three fixer rounds, stops the run before anything is staged', async () => {
+  it('a fix that leaves the failure exactly as it was stops at once instead of spending the other rounds', async () => {
+    const project = makeProject({ scenario: { '1:builder:1': { writes: { FAIL: 'x', '1.txt': 'built 1' } }, '1:fixer': { writes: { FAIL: 'x' } } } });
+    const result = await project.run();
+    assert.equal(result.status, 'stopped');
+    assert.equal(project.calls().length, 2, 'one build and one fix round');
+    assert.match(reportOf(project), /failed the same way twice/);
+    assert.equal(git(project.root, 'log', '--format=%s', 'main..HEAD'), '');
+  });
+
+  it('a file changed that the handoff never lists, and still not after a fixer, stops the run before anything is staged', async () => {
     const project = makeProject({ scenario: { '1:builder:1': { writes: { '1.txt': 'built 1', 'sneaky.txt': 'x' }, hideFromHandoff: ['sneaky.txt'] }, '1:fixer': { hideFromHandoff: ['sneaky.txt'] } } });
     const result = await project.run();
     assert.equal(result.status, 'stopped');
     assert.match(reportOf(project), /sneaky\.txt/);
-    assert.equal(project.calls().length, 4, 'one build and three fixer rounds');
+    assert.equal(project.calls().length, 2, 'one build and one fixer: the same complaint twice stops the run');
     assert.equal(git(project.root, 'diff', '--cached', '--name-only'), '');
+  });
+
+  it('stops when a worker changes git state (here: it switched the branch)', async () => {
+    const project = makeProject({ names: ['Alpha'], scenario: { '1:builder:1': { writes: { '1.txt': 'built 1', '.git/HEAD': 'ref: refs/heads/main\n' } } } });
+    const result = await project.run();
+    assert.equal(result.status, 'stopped');
+    assert.match(reportOf(project), /changed git state/);
+    assert.equal(project.calls().length, 1, 'no second attempt after a git change');
   });
 
   it('a changed file the handoff does not list goes to a fixer that corrects the handoff; the bucket is not built again', async () => {
@@ -988,9 +1121,74 @@ describe('the review', () => {
   });
 
   it('reads the Blocking line and the [bug] findings of a report', () => {
-    assert.deepEqual(parseReview('x\n1. [bug] a\n2. [nit] b\n- [bug] c\n\nBlocking: 3\n'), { blocking: 3, bugs: 2 });
+    assert.deepEqual(parseReview('x\n1. [bug] a\n2. [nit] b\n- [bug] c\n\nBlocking: 3\n'), { blocking: 3, bugs: 2, preExisting: [] });
     assert.equal(parseReview('no count here').blocking, null);
     assert.equal(parseReview('Blocking: 1\nthen\nBlocking: 0').blocking, 0, 'the last line counts');
+  });
+
+  it('counts findings in tracked files the bucket did not change, or tagged [pre-existing], as old code, not as this bucket\'s', () => {
+    const scope = { tracked: ['src/app.ts', 'src/controls/Segmented.tsx', 'README.md'], changed: ['src/app.ts', 'src/new.ts'] };
+    const report = [
+      'Blocking findings',
+      '1. `src/controls/Segmented.tsx:12` has no label. Why: ...',
+      '2. `.claude\\factory\\handoff\\2.md:30` gives no failing run. Why: ...',
+      '',
+      'Other findings',
+      '1. [bug] `src/controls/Segmented` (existing code): no aria-checked on web.',
+      '2. [bug] `src/app.ts:40` the save queue has no test.',
+      '3. [pre-existing] `README.md:3` says the wrong port.',
+      '4. [nit] `src/new.ts:2` naming.',
+      '',
+      'Blocking: 2',
+    ].join('\n');
+    const review = parseReview(report, scope);
+    assert.equal(review.blocking, 1, 'the finding in an unchanged file is not blocking; the one about the handoff (not tracked) still is');
+    assert.equal(review.bugs, 1, 'only the [bug] in a changed file counts');
+    assert.equal(review.preExisting.length, 3);
+    assert.ok(review.preExisting.some((line) => /Segmented\.tsx:12/.test(line)));
+    assert.ok(review.preExisting.some((line) => /README\.md:3/.test(line)));
+  });
+
+  it('a review with findings in old code only is clean: no fix round, the findings are reported', async () => {
+    const project = makeProject({ names: ['Alpha'], review: {}, scenario: { '1:reviewer:1': { say: 'Blocking findings\n1. `check.mjs:2` exits with 1. Why: x.\n\nOther findings\n1. [bug] `AGENTS.md:1` is short.\n\nBlocking: 1' } } });
+    const result = await project.run({ env: REVIEW_ENV });
+    assert.equal(result.status, 'done', JSON.stringify(result));
+    assert.ok(!project.calls().some((call) => call.role === 'fixer'), 'no fixer for old code');
+    assert.ok(project.output.some((line) => /2 finding\(s\) in code this bucket did not change/.test(line)));
+  });
+
+  it('the second review round gets the files of the bucket and the earlier review, and the fixer is told to add a test for new logic', async () => {
+    const project = makeProject({ names: ['Alpha'], review: {}, scenario: { '1:reviewer:1': { say: 'Other findings\n1. [bug] `1.txt:1` wrong text.\n\nBlocking: 0' } } });
+    const result = await project.run({ env: REVIEW_ENV });
+    assert.equal(result.status, 'done', JSON.stringify(result));
+    const [first, second] = project.calls().filter((call) => call.role === 'reviewer');
+    assert.match(first.prompt, /The files of this bucket \(staged\): .*1\.txt/);
+    assert.doesNotMatch(first.prompt, /The earlier review is in/);
+    assert.match(second.prompt, /This is review round 2\. The earlier review is in .*1-1\.md/);
+    assert.match(second.prompt, /do not raise an earlier \[nit\]/);
+    assert.match(project.calls().find((call) => call.role === 'fixer').prompt, /add or update a test that covers it/);
+  });
+
+  it('the finish summary names the commit, what ran, the notes and the findings in old code', async () => {
+    const project = makeProject({ names: ['Alpha'], review: {}, scenario: { '1:reviewer:1': { say: 'Other findings\n1. [bug] `AGENTS.md:1` is short.\n\nBlocking: 0' } } });
+    const result = await project.run({ env: REVIEW_ENV });
+    assert.equal(result.status, 'done', JSON.stringify(result));
+    const summary = readFileSync(join(project.root, '.claude', 'factory', 'summary.md'), 'utf8');
+    const commit = git(project.root, 'rev-parse', '--short', 'HEAD');
+    assert.match(summary, new RegExp(`Bucket 1 Alpha: committed on factory/1-alpha \\(${commit}\\)`));
+    assert.match(summary, /Found in code the plan did not change, not fixed[\s\S]*AGENTS\.md:1/);
+    assert.ok(project.output.some((line) => line.includes('## Summary')));
+  });
+
+  it('asks the reviewer to check every existing test file the bucket changed', async () => {
+    const project = makeProject({ names: ['Alpha'], review: {}, scenario: { '1:builder:1': { writes: { '1.txt': 'built 1', 'old.test.js': 'changed' } } } });
+    writeFileSync(join(project.root, 'old.test.js'), 'original');
+    git(project.root, 'add', '-A');
+    git(project.root, 'commit', '-q', '--amend', '--no-edit');
+    const result = await project.run({ env: REVIEW_ENV });
+    assert.equal(result.status, 'done', JSON.stringify(result));
+    const reviewer = project.calls().find((call) => call.role === 'reviewer');
+    assert.match(reviewer.prompt, /Existing test files this bucket changed: old\.test\.js\. Check that each was not weakened/);
   });
 });
 

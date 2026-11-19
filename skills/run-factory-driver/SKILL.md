@@ -55,7 +55,11 @@ proves nothing by itself. Check:
 
 ## 4. Report (about 15 lines)
 
+After a finished run, `.claude/factory/summary.md` holds the script's own summary: start from it.
+
 - Each bucket: done (branch name) or not, in plan order.
+- Findings in code the plan did not change (the summary lists them): name them; they were not fixed, and they are the
+  user's to decide.
 - On a stop or a problem: the reason in one or two lines, from the report or the `problem:` line, and the user's
   next step. Running the skill again continues the run.
 - Cost: the `Paid total:` line under the token usage table at the end of the output (dollars as the tools reported

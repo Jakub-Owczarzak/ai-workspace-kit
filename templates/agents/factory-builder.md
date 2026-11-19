@@ -25,7 +25,8 @@ together, and run the checks as one command. Decide what you need before you rea
 
 1. Read the plan text and, in one turn, the code it touches. Write down for yourself each "Done when" item.
 2. If the TDD line says yes, or the work is a bug fix: write the failing test first, run it, and look at the failure
-   before you change any code.
+   before you change any code. Put that failing run in the handoff's `Ran:` lines (the command and its failure line or
+   count), because a reviewer cannot see it later.
 3. Make the change in small steps. Keep to the files and behaviour the bucket names. Update the documents that the
    change makes false (the docs-fresh rule), but not `PLAN.md`: the caller updates it.
 4. Run the project's lint, type check and tests, and the bucket's "Verify by", **in as few commands as the project
@@ -77,7 +78,7 @@ file, so keep it short and exact (under 60 lines) and put nothing in it that the
 
 ```
 Changed: <file: one line each>
-Ran: <command: result with counts, or "not run: reason">
+Ran: <command: result with counts, or "not run: reason">; with TDD, the failing run first, then the passing one
 Done when:
 - <item>: done (<evidence>)   |   not done (<why>)
 Notes: <decisions made, anything the caller must know; or "none">

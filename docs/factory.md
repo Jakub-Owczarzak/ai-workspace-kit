@@ -106,7 +106,13 @@ model) in a fresh process for each build, fix and review step, and judges the re
 project's checks. Its workers are listed in `.claude/orchestrator.json`, which the level installs with Claude Code
 workers that start clean, without your personal setup ([clean-start.md](clean-start.md)). Start it by hand with
 `/wk-run-factory-driver` (or `node scripts/factory-run.mjs`); the skill only starts the script, waits and reports. For now
-it runs in local mode only (`--local` when `factory.mode` is `pr`): it never pushes or opens a pull request. Worker settings and other tools:
+it runs in local mode only (`--local` when `factory.mode` is `pr`): it never pushes or opens a pull request. Commands in
+backticks on a bucket's "Verify by" line run like the checks, and the rest of that line is the reviewer's checklist. With
+`tests.e2e` on, an `E2E: yes` bucket gets the e2e command from AGENTS.md after the checks pass; its screenshots are kept in
+`.claude/factory/shots/<bucket>/` for the reviewer, and a missing browser, emulator or device stops the run with its name.
+A review finding in code the bucket did not change is listed for you, not fixed. A worker that commits or switches
+branches, or a fix that leaves a failure exactly as it was, stops the run. Each run ends with a short summary in
+`.claude/factory/summary.md`. Worker settings and other tools:
 [other-tools-checklist.md](other-tools-checklist.md).
 
 ## Resuming

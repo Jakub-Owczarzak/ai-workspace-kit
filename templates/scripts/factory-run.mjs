@@ -35,13 +35,19 @@
 // one table for paid workers and one for local ones.
 //
 // Limits, on purpose: local mode only for now (nothing is pushed, no pull request is opened, so no pull request text is
-// written); only Claude Code's result JSON is parsed for usage (other tools show `n/a`); the "Verify by" line of a bucket is
-// prose and is not run. The script never merges, deploys, pushes or skips a hook.
+// written); only Claude Code's result JSON is parsed for usage (other tools show `n/a`). The script never merges, deploys,
+// pushes or skips a hook.
+//
+// Verify by and e2e: commands in backticks on a bucket's "Verify by" line (starting with a known runner such as npm or node)
+// are run like the checks; the rest of that line goes to the reviewer as a checklist. When tests.e2e is not off and the
+// bucket says `E2E: yes`, the script clears the old PNGs in e2e-out/, runs the AGENTS.md e2e command, stops at once when the
+// output says a browser, emulator or device is missing, and copies the screenshots to .claude/factory/shots/<bucket>/ for the
+// reviewer to look at.
 import { spawn, spawnSync } from 'node:child_process';
-import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs';
+import { appendFileSync, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { delimiter, dirname, isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { cleanCiLog, handoffPath, handoffProblems, isProtectedBranch, planExcerpt, preflight, projectCommands, recordBaseline, writeFactoryText, writeReport } from './factory-guard.mjs';
+import { bucketE2e, cleanCiLog, e2eCommand, handoffPath, handoffProblems, isProtectedBranch, planExcerpt, preflight, projectCommands, recordBaseline, writeFactoryText, writeReport } from './factory-guard.mjs';
 import { loadWorkflowConfig } from './workflow-config.mjs';
 
 const FACTORY_DIR = join('.claude', 'factory');
@@ -54,6 +60,105 @@ const DEFAULT_LOCAL_PROMPT_TOKENS = 25000;
 // worker that records every turn (claude with --output-format stream-json) can need more than the default.
 const DEFAULT_LIMITS = { maxPromptTokens: null, maxAttempts: 2, maxOutputChars: 200000 };
 const CHECKS = ['lint', 'typecheck', 'test'];
+const E2E_OUT = 'e2e-out';
+const TEST_FILE = /(?:^|\/)(?:__tests__|tests?|e2e)\/|\.(?:test|spec)\.[cm]?[jt]sx?$/;
+
+/** A failure text without timings and spacing, so the same failure in two rounds compares equal. */
+export function failureFingerprint(text) {
+  return String(text ?? '').replace(/\b\d+(?:\.\d+)?\s*(?:ms|s|sec|seconds?)\b/gi, '#').replace(/\b\d{1,2}:\d{2}:\d{2}(?:\.\d+)?\b/g, '#').replace(/\s+/g, ' ').trim();
+}
+// A backticked part of a "Verify by" line is run only when it starts like a command, so a file name in backticks is not run.
+const RUNNER = /^(?:npm|npx|pnpm|yarn|bun|node|deno|make|python3?|pytest|go|cargo)\s|^\.\//;
+// Output that means the e2e platform is missing, not that the code is wrong: no fixer can install a browser or a device.
+const PLATFORM_MISSING = [
+  [/Executable doesn't exist at|Please run the following command to download new browsers|browserType\.launch: .*(?:not found|doesn't exist)/i, 'a Playwright browser (npx playwright install)'],
+  [/no devices\/emulators found|error: no devices|no connected devices/i, 'an Android device or emulator'],
+  [/no (?:available )?simulators? (?:found|available)|unable to (?:find|boot) (?:a |the )?simulator/i, 'an iOS simulator'],
+  [/maestro: (?:command )?not found|'maestro' is not recognized/i, 'the Maestro program'],
+];
+
+/**
+ * The bucket's "Verify by" text and the commands in it the script runs itself. Two plan forms: `- Verify by: <text>` on one
+ * line, or a `**Verify by**` heading with its items on the lines below (up to a blank line or the next heading).
+ */
+export function verifyBy(bucketText) {
+  const lines = String(bucketText ?? '').split(/\r?\n/);
+  const at = lines.findIndex((text) => /^[ \t]*[-*]?[ \t]*(?:\*\*)?Verify by\b/i.test(text));
+  let line = '';
+  if (at !== -1) {
+    line = lines[at].replace(/^[ \t]*[-*]?[ \t]*(?:\*\*)?Verify by:?(?:\*\*)?:?[ \t]*/i, '').trim();
+    if (!line) {
+      const items = [];
+      for (const text of lines.slice(at + 1)) {
+        if (!text.trim() || /^[ \t]*(?:#|\*\*)/.test(text)) break;
+        items.push(text.trim().replace(/^[-*][ \t]*/, ''));
+      }
+      line = items.join('; ');
+    }
+  }
+  const commands = [...line.matchAll(/`([^`\n]+)`/g)].map((match) => match[1].trim()).filter((text) => RUNNER.test(text));
+  return { line, commands };
+}
+
+/** The platform an e2e output says is missing, or null. */
+export function missingPlatform(output) {
+  for (const [pattern, name] of PLATFORM_MISSING) if (pattern.test(String(output ?? ''))) return name;
+  return null;
+}
+
+/**
+ * Files of the bucket: everything changed except the plan, the e2e output folder (screenshots are copied, not committed)
+ * and `skip`: files that were already untracked when the run began (for example what the baseline checks wrote).
+ */
+function bucketFiles(root, skip = []) {
+  return changedFiles(root).filter((file) => file !== 'PLAN.md' && !file.replaceAll('\\', '/').startsWith(`${E2E_OUT}/`) && !skip.includes(file.replaceAll('\\', '/')));
+}
+
+/** The lines under a handoff label (`Ran:`, `Notes:`), up to the next label. */
+export function handoffSection(text, label) {
+  const lines = String(text ?? '').split(/\r?\n/);
+  const at = lines.findIndex((line) => line.startsWith(`${label}:`));
+  if (at === -1) return [];
+  const rest = [lines[at].slice(label.length + 1).trim()];
+  for (const line of lines.slice(at + 1)) {
+    if (/^(Changed|Ran|Done when|Notes|Status):/.test(line)) break;
+    rest.push(line.trim());
+  }
+  return rest.map((line) => line.replace(/^[-*]\s*/, '')).filter(Boolean);
+}
+
+/**
+ * The short summary at the end of a run (also `.claude/factory/summary.md`): per finished bucket the branch, the commit,
+ * what was run and the notes, from its handoff; then what was found in old code, text that tried to give orders, files
+ * left untracked, and where the details are.
+ */
+export function finishSummary({ root, state }) {
+  const cut = (text) => (text.length > 160 ? `${text.slice(0, 157)}...` : text);
+  const lines = ['## Summary', ''];
+  const orders = [];
+  for (const [id, bucket] of Object.entries(state.buckets ?? {})) {
+    if (bucket.step !== 'done') continue;
+    const file = handoffPath(root, id);
+    const text = existsSync(file) ? readFileSync(file, 'utf8') : '';
+    const ran = handoffSection(text, 'Ran').slice(0, 3).map(cut).join('; ');
+    const notes = handoffSection(text, 'Notes').filter((line) => !/^none\.?$/i.test(line));
+    orders.push(...notes.filter((line) => /instruction|untrusted/i.test(line)).map((line) => `bucket ${id}: ${cut(line)}`));
+    const plain = notes.filter((line) => !/instruction|untrusted/i.test(line)).map(cut).join('; ');
+    lines.push(`- Bucket ${id} ${bucket.name}: committed on ${bucket.branch}${bucket.commit ? ` (${bucket.commit})` : ''}.${ran ? ` Ran: ${ran}.` : ''}${plain ? ` Notes: ${plain}` : ''}`);
+    if (bucket.shots?.length) lines.push(`  Screenshots: ${dirname(bucket.shots[0]).replaceAll('\\', '/')}/ (${bucket.shots.length})`);
+  }
+  const old = [...new Set(Object.values(state.buckets ?? {}).flatMap((bucket) => bucket.preExisting ?? []))];
+  if (old.length) lines.push('- Found in code the plan did not change, not fixed (yours to decide):', ...old.map((line) => `  - ${cut(line)}`));
+  if (orders.length) lines.push('- Text in the project that tried to give the workers orders (factory.untrustedText):', ...orders.map((line) => `  - ${line}`));
+  if (state.untrackedAtStart?.length) lines.push(`- Untracked before the run and not committed: ${state.untrackedAtStart.slice(0, 10).join(', ')}${state.untrackedAtStart.length > 10 ? ` and ${state.untrackedAtStart.length - 10} more` : ''}`);
+  lines.push('- Details: .claude/factory/usage.md (tokens and cost), review/ (each review), handoff/ (what each worker reported).');
+  return lines.join('\n');
+}
+
+/** The bump a bucket asks for with a `- Changelog: major|minor|patch` line, or null. */
+export function changelogBump(bucketText) {
+  return String(bucketText ?? '').match(/^[ \t]*[-*]?[ \t]*(?:\*\*)?Changelog:?(?:\*\*)?:?[ \t]*(major|minor|patch)\b/im)?.[1]?.toLowerCase() ?? null;
+}
 
 // ---- Settings --------------------------------------------------------------------------------------------------
 
@@ -352,11 +457,34 @@ function parseOpenCodeEvents(output) {
   return { text: reply, usage };
 }
 
-/** What the reviewer said: the last `Blocking: <n>` line (null when there is none) and the number of [bug] findings. */
-export function parseReview(text) {
-  const matches = [...String(text ?? '').matchAll(/^\s*Blocking:\s*(\d+)\s*$/gim)];
-  const bugs = [...String(text ?? '').matchAll(/^\s*(?:\d+\.|[-*])\s*\[bug\]/gim)].length;
-  return { blocking: matches.length ? Number(matches.at(-1)[1]) : null, bugs };
+/**
+ * What the reviewer said: the last `Blocking: <n>` line (null when there is none) and the number of [bug] findings.
+ * With `scope` ({ tracked, changed }: the files git tracks and the files of this bucket), a finding that points at a tracked
+ * file the bucket did not change, or that the reviewer tagged [pre-existing], is old code: it is listed in `preExisting`
+ * and counts neither as blocking nor as a [bug], so it starts no fix round.
+ */
+export function parseReview(text, scope = null) {
+  const body = String(text ?? '');
+  const matches = [...body.matchAll(/^\s*Blocking:\s*(\d+)\s*$/gim)];
+  const lines = body.split(/\r?\n/);
+  const outside = (line) => {
+    if (/\[pre-existing\]/i.test(line)) return true;
+    if (!scope) return false;
+    const where = line.match(/`([^`\s]*[/.][^`\s]*?)(?::\d+(?:-\d+)?)?`/)?.[1]?.replaceAll('\\', '/');
+    if (!where) return false;
+    const covers = (file) => file === where || file.startsWith(`${where}.`) || file.startsWith(`${where}/`);
+    return scope.tracked.some(covers) && !scope.changed.some(covers);
+  };
+  // The numbered items of the "Blocking findings" section, and the [bug] items anywhere.
+  const start = lines.findIndex((line) => /^\s*Blocking findings\b/i.test(line));
+  const end = lines.findIndex((line, index) => index > start && /^\s*(Other findings|Not checked)\b/i.test(line));
+  const blockingItems = start === -1 ? [] : lines.slice(start + 1, end === -1 ? undefined : end).filter((line) => /^\s*\d+\./.test(line));
+  const bugItems = lines.filter((line) => /^\s*(?:\d+\.|[-*])\s*\[bug\]/i.test(line));
+  const preExisting = [...blockingItems, ...bugItems, ...lines.filter((line) => /^\s*(?:\d+\.|[-*])\s*\[pre-existing\]/i.test(line))]
+    .filter((line, index, all) => outside(line) && all.indexOf(line) === index).map((line) => line.trim());
+  const said = matches.length ? Number(matches.at(-1)[1]) : null;
+  const blocking = said === null ? null : Math.max(0, said - blockingItems.filter(outside).length);
+  return { blocking, bugs: bugItems.filter((line) => !outside(line)).length, preExisting };
 }
 
 const EQUIVALENT = { cacheWrite: 1.25, cacheRead: 0.1, output: 5 };
@@ -529,7 +657,14 @@ async function run({ root, env, out }) {
   const layout = control('factory.prLayout');
   const untrusted = control('factory.untrustedText');
   const agentsText = existsSync(join(root, 'AGENTS.md')) ? readFileSync(join(root, 'AGENTS.md'), 'utf8') : '';
-  if (!existsSync(statePath(root))) recordBaseline(root);
+  const e2eOn = control('tests.e2e') !== 'off';
+  // The preflight's notes (what will not happen, what is assumed), once per run.
+  for (const note of pre.notes ?? []) out(`note: ${note}`);
+  if (!existsSync(statePath(root))) {
+    recordBaseline(root);
+    // Files the baseline checks left untracked (build output, caches) are not any bucket's: never staged, named at the end.
+    state.untrackedAtStart = git(root, ['ls-files', '--others', '--exclude-standard']).stdout.split(/\r?\n/).filter(Boolean);
+  }
   let baseline = {};
   try {
     baseline = JSON.parse(readFileSync(join(root, FACTORY_DIR, 'baseline.json'), 'utf8'));
@@ -573,6 +708,20 @@ async function run({ root, env, out }) {
     writeState(root, state);
     out(`Bucket ${id} ${name}: branch ${entry.branch}`);
 
+    // What the reviewer checks beyond the diff: the prose of "Verify by", the e2e screenshots, which files are this bucket's,
+    // the existing tests it changed and, from the second round on, the earlier review.
+    const verify = verifyBy(planExcerpt(planText, id));
+    const lines = (result) => result.stdout.split(/\r?\n/).filter(Boolean);
+    const stagedFiles = () => lines(git(root, ['diff', '--cached', '--name-only']));
+    const editedTests = () => lines(git(root, ['diff', '--cached', '--name-status'])).filter((line) => /^[MR]/.test(line)).map((line) => line.split('\t').at(-1)).filter((file) => TEST_FILE.test(file));
+    const reviewChecklist = () => [
+      verify.line ? `\n\nThe bucket's "Verify by" line: ${verify.line}\nThe script ran ${verify.commands.length ? `these commands from it, and they passed: ${verify.commands.map((command) => `\`${command}\``).join(', ')}` : 'no command from it'}. Check every other item of that line yourself (read the code, run read-only commands). An item about what the product does or how the code is (a screen, a behaviour, a file) that is not met is a blocking finding. An item about what the builder had to show or report (a test seen failing first, an output or count to report) is checked against the handoff's evidence; when the handoff gives none, write it as a [nit] marked "unverified", not as a blocking finding, because nobody can prove it after the fact.` : '',
+      entry.shots?.length ? `\n\nScreenshots of the end-to-end test of this bucket (open one or two and check they show what the bucket promised; one that does not is a blocking finding):\n${entry.shots.map((file) => `- ${file}`).join('\n')}` : '',
+      `\n\nThe files of this bucket (staged): ${stagedFiles().join(', ') || '(none)'}. A problem you find in any other file is old code: list it under Other findings as \`[pre-existing] <file:line> ...\`. It is never blocking and never a [bug] of this bucket, and the script sends it to no fixer; it is reported to the user.`,
+      editedTests().length ? `\n\nExisting test files this bucket changed: ${editedTests().join(', ')}. Check that each was not weakened (an assertion removed or loosened, a test skipped or deleted, an expected value changed to match wrong output); a weakened test is a blocking finding.` : '',
+      entry.lastReview ? `\n\nThis is review round ${entry.reviewRounds + 1}. The earlier review is in ${entry.lastReview}, and the fixer's report is the handoff file. First check that each earlier blocking and [bug] finding is fixed, and say so per finding. Keep the earlier severities: do not raise an earlier [nit] to [bug] or blocking unless the code it points at changed since. Report new findings for new or changed code, or for a real bug the earlier review missed.` : '',
+    ].join('');
+
     // One worker call: the prompt file, the process, the log and the usage record.
     let lastText = '';
     const callWorker = async (role, problemText) => {
@@ -581,8 +730,8 @@ async function run({ root, env, out }) {
       const number = entry.calls[role];
       const partly = (role === 'escalation' || (role === 'builder' && number > 1)) ? 'The files of this bucket may already be partly changed by an earlier attempt: run `git status` and `git diff` first and continue from there; do not start over.\n\n' : '';
       const commands = Object.entries(projectCommands(agentsText)).map(([key, command]) => `- ${key}: ${command}`).join('\n') || '- (none found in AGENTS.md)';
-      const task = role === 'fixer' ? `Fix bucket ${id} (${name}). The script found this wrong:\n\n${problemText}\n\nFix the cause, run the checks again and write the handoff file again (the whole report: its Changed lines must list every file of this bucket that differs from the last commit, by full path, not only the files you change now; git status shows them).`
-        : role === 'reviewer' ? `Review bucket ${id} (${name}): the staged change (\`git diff --cached\`). Read the handoff file, then judge the change from the diff and the files.`
+      const task = role === 'fixer' ? `Fix bucket ${id} (${name}). The script found this wrong:\n\n${problemText}\n\nFix the cause, run the checks again and write the handoff file again (the whole report: its Changed lines must list every file of this bucket that differs from the last commit, by full path, not only the files you change now; git status shows them). If your fix adds or changes logic, add or update a test that covers it and run it. Findings tagged [pre-existing] are about old code outside this bucket: leave them.`
+        : role === 'reviewer' ? `Review bucket ${id} (${name}): the staged change (\`git diff --cached\`). Read the handoff file, then judge the change from the diff and the files.${reviewChecklist()}`
           : `Build bucket ${id} (${name}).`;
       // What the user answered to an earlier "blocked" question of this bucket (a plain text file the user writes).
       const answerFile = join(root, FACTORY_DIR, 'answers', `${String(id).replace(/[^\w.-]+/g, '-')}.md`);
@@ -637,6 +786,9 @@ async function run({ root, env, out }) {
       const handoffTime = () => (existsSync(handoff) ? statSync(handoff).mtimeMs : null);
       const treeBefore = role === 'reviewer' ? null : treeFingerprint(root);
       const handoffBefore = handoffTime();
+      // A worker must not commit, reset or switch branches: the script owns git. Checked around every call.
+      const gitState = () => `${git(root, ['rev-parse', 'HEAD']).stdout.trim()} ${git(root, ['branch', '--show-current']).stdout.trim()}`;
+      const gitBefore = gitState();
       const result = await runWorker({ root, args, timeoutSeconds: worker.timeoutSeconds, env: { ...clean.env, ...worker.env }, maxOutputChars: orchestrator.limits.maxOutputChars });
       const logFile = join(root, FACTORY_DIR, 'logs', `${String(id).replace(/[^\w.-]+/g, '-')}-${role}-${number}.log`);
       mkdirSync(dirname(logFile), { recursive: true });
@@ -648,6 +800,7 @@ async function run({ root, env, out }) {
         out(`Warning: the ${role} worker started with ${result.startTokens.toLocaleString('en-US')} tokens of context before it read the task, and the model re-reads that on every turn. See docs/clean-start.md.`);
       }
       appendFileSync(join(root, FACTORY_DIR, 'usage.jsonl'), `${JSON.stringify({ at: new Date().toISOString(), bucket: String(id), role, round: number, tool: worker.tool, side: worker.side, exit: result.exit, timedOut: result.timedOut, seconds: result.seconds, promptChars: prompt.length, promptTokens, cleanStart: clean.applied, startTokens: result.startTokens, usage: parsed.usage })}\n`);
+      if (gitState() !== gitBefore) return { hard: true, reason: `the ${role} worker changed git state (a commit, a reset or another branch: now ${gitState()}, before ${gitBefore}); only the script may do that. Look at git log and git status before running again.`, details: parsed.text || result.output };
       if (result.timedOut) return { reason: `the ${role} worker ran past its time limit of ${worker.timeoutSeconds} s and was stopped.`, details: result.output };
       if (result.exit !== 0) return { reason: `the ${role} worker failed (exit code ${result.exit}).`, details: result.output };
       if (treeBefore !== null && treeFingerprint(root) === treeBefore && handoffTime() === handoffBefore) return { reason: `the ${role} worker finished but changed no files and wrote no handoff.`, details: parsed.text || result.output };
@@ -669,6 +822,7 @@ async function run({ root, env, out }) {
           tries += 1;
           break;
         }
+        if (failure.hard) return stop(`Bucket ${id}: ${failure.reason}`, failure.details);
       }
       if (failure && orchestrator.workers.escalation) {
         out(`Bucket ${id}: escalating to the ${orchestrator.workers.escalation.tool} worker.`);
@@ -691,12 +845,16 @@ async function run({ root, env, out }) {
     // The plan row and the staging come before the review: the review record is tied to the staged content, which must be
     // exactly what is committed.
     const stageBucket = () => {
-      const files = changedFiles(root).filter((file) => file !== 'PLAN.md');
+      const files = bucketFiles(root, state.untrackedAtStart ?? []);
       const marked = markBucketDone(readFileSync(join(root, 'PLAN.md'), 'utf8'), id, `built by the driver, ${files.length} file${files.length === 1 ? '' : 's'}`);
       if (marked === null) return { reason: `Bucket ${id}: its row was not found in the bucket map of PLAN.md.`, details: '' };
       writeFileSync(join(root, 'PLAN.md'), marked);
       const staged = git(root, ['add', '-A', '--', 'PLAN.md', ...files]);
       if (staged.status !== 0) return { reason: `Bucket ${id}: git add failed.`, details: staged.stderr };
+      // Only this bucket's files may be staged: anything else in the index (staged earlier by someone else) would be committed too.
+      const expected = new Set(['PLAN.md', ...files].map((file) => file.replaceAll('\\', '/')));
+      const extra = git(root, ['diff', '--cached', '--name-only']).stdout.split(/\r?\n/).filter((file) => file && !expected.has(file));
+      if (extra.length) return { reason: `Bucket ${id}: the index holds files that are not this bucket's, so they would be committed with it: ${extra.join(', ')}.`, details: 'Unstage them (git restore --staged <file>) and start the script again.' };
       return null;
     };
     entry.reviewRounds ??= 0;
@@ -709,8 +867,13 @@ async function run({ root, env, out }) {
           git(root, ['checkout', 'HEAD', '--', 'CHANGELOG.md']);
           out(`Bucket ${id}: CHANGELOG.md was changed by a worker; put back to its committed text, because the commit hook writes the entry.`);
         }
-        const verdict = assess({ root, handoff, agentsText, baseline });
+        const verdict = assess({ root, handoff, agentsText, baseline, planText, id, e2eOn, skip: state.untrackedAtStart ?? [] });
+        // The platform is missing (or the e2e command is): nothing a worker can fix, and the build is fine, so the next run
+        // checks again from here instead of building the bucket afresh.
+        if (verdict.kind === 'halt') return stop(`Bucket ${id}: ${verdict.reason}`, verdict.details, 'What to do next: provide what is named above, then start `node scripts/factory-run.mjs` again. It runs the checks and the end-to-end test of this bucket again; the build is kept.');
         if (verdict.kind === 'ok') {
+          entry.shots = verdict.shots;
+          entry.lastFailure = null;
           const problem = stageBucket();
           if (problem) return stop(problem.reason, problem.details);
           entry.step = reviewing ? 'review' : 'commit';
@@ -723,6 +886,10 @@ async function run({ root, env, out }) {
         }
         if (verdict.kind === 'stop') return stopAndRestart(`Bucket ${id}: ${verdict.reason}`, verdict.details);
         if (entry.fixRounds >= MAX_FIX_ROUNDS) return stopAndRestart(`Bucket ${id}: still failing after ${MAX_FIX_ROUNDS} fix rounds: ${verdict.summary}`, verdict.text);
+        // A fix that leaves the failure exactly as it was will not do better a second time: stop instead of spending rounds.
+        const fingerprint = failureFingerprint(verdict.text);
+        if (entry.fixRounds > 0 && entry.lastFailure === fingerprint) return stopAndRestart(`Bucket ${id}: the fix did not change the failure (${verdict.summary} failed the same way twice).`, verdict.text);
+        entry.lastFailure = fingerprint;
         entry.fixRounds += 1;
         const failure = await callWorker('fixer', verdict.text);
         if (failure) return stopAndRestart(`Bucket ${id}: ${failure.reason}`, failure.details);
@@ -734,10 +901,14 @@ async function run({ root, env, out }) {
       const failure = await callWorker('reviewer', null);
       if (failure) return stop(`Bucket ${id}: ${failure.reason}`, failure.details);
       if (treeFingerprint(root) !== before) return stopAndRestart(`Bucket ${id}: the reviewer changed files or the index; a reviewer must only read. Look at git status before running again.`, lastText);
-      const review = parseReview(lastText);
+      const review = parseReview(lastText, { tracked: lines(git(root, ['ls-files'])), changed: stagedFiles() });
       if (review.blocking === null) return stop(`Bucket ${id}: the reviewer's report has no "Blocking: <number>" line, so it cannot be recorded.`, lastText);
       const findings = writeFactoryText(join(root, FACTORY_DIR, 'review', `${String(id).replace(/[^\w.-]+/g, '-')}-${entry.calls.reviewer}.md`), lastText);
+      // Findings in old code are kept for the user (the finish summary, later the PR text), never sent to a fixer.
+      entry.preExisting = [...new Set([...(entry.preExisting ?? []), ...review.preExisting])];
+      if (review.preExisting.length) out(`Bucket ${id}: ${review.preExisting.length} finding(s) in code this bucket did not change; listed for you, not fixed.`);
       if (review.blocking > 0 || review.bugs > 0) {
+        entry.lastReview = findings;
         if (entry.reviewRounds >= MAX_FIX_ROUNDS) return stopAndRestart(`Bucket ${id}: the review still finds problems after ${MAX_FIX_ROUNDS} fix rounds (${review.blocking} blocking, ${review.bugs} [bug]).`, lastText);
         entry.reviewRounds += 1;
         out(`Bucket ${id}: review found ${review.blocking} blocking and ${review.bugs} [bug] finding(s); fix round ${entry.reviewRounds}`);
@@ -759,7 +930,12 @@ async function run({ root, env, out }) {
 
     // 3. Commit (the plan row and the staging were done before the review).
     if (entry.step === 'commit') {
-      const commitEnv = { ...process.env, CHANGELOG_BUMP: env.CHANGELOG_BUMP ?? process.env.CHANGELOG_BUMP ?? 'patch', CHANGELOG_ENTRY: `${env.CHANGELOG_ENTRY ?? process.env.CHANGELOG_ENTRY ?? name} (bucket ${id})` };
+      // The review gate checks the staged content against its record, as the interactive factory does before a commit.
+      if (reviewing) {
+        const gate = spawnSync('node', ['scripts/check-review-gate.mjs', '--staged'], { cwd: root, encoding: 'utf8' });
+        if (gate.status !== 0) return stop(`Bucket ${id}: the review gate refused the staged change.`, `${gate.stdout ?? ''}${gate.stderr ?? ''}`);
+      }
+      const commitEnv = { ...process.env, CHANGELOG_BUMP: env.CHANGELOG_BUMP ?? process.env.CHANGELOG_BUMP ?? changelogBump(planExcerpt(planText, id)) ?? 'patch', CHANGELOG_ENTRY: `${env.CHANGELOG_ENTRY ?? process.env.CHANGELOG_ENTRY ?? name} (bucket ${id})` };
       const committed = git(root, ['commit', '--quiet', '-m', `${name} (factory bucket ${id})`, '-m', `Built by the script-driven factory. Handoff: ${handoffRelative.replaceAll('\\', '/')}`], commitEnv);
       if (committed.status !== 0) return stop(`Bucket ${id}: git commit failed (a commit hook refused, or git reported an error).`, `${committed.stdout}${committed.stderr}`);
       // The commit hook may add a changelog line, so the committed tree is not the reviewed one. When that line is the only
@@ -773,6 +949,7 @@ async function run({ root, env, out }) {
         }
       }
       entry.step = 'done';
+      entry.commit = git(root, ['rev-parse', '--short', 'HEAD']).stdout.trim();
       writeState(root, state);
       built.push({ id, name, branch: entry.branch });
       out(`Bucket ${id} ${name}: built and committed on ${entry.branch}`);
@@ -780,7 +957,10 @@ async function run({ root, env, out }) {
   }
   const table = writeUsage();
   if (table) out(`\n${table}`);
-  out(`Done: ${built.map((item) => `${item.id} ${item.name}`).join(', ') || 'nothing new'}. Nothing was pushed.`);
+  const summary = finishSummary({ root, state });
+  writeFactoryText(join(root, FACTORY_DIR, 'summary.md'), `${summary}\n`);
+  out(`\n${summary}\n`);
+  out(`Done:${built.map((item) => `${item.id} ${item.name}`).join(', ') || 'nothing new'}. Nothing was pushed.`);
   return { status: 'done', built };
 }
 
@@ -788,7 +968,7 @@ async function run({ root, env, out }) {
  * The script's own verdict on a bucket after a worker call: `ok`, `blocked` (the worker asked a question), `fix` (send a
  * fixer the text) or `stop` (nothing a worker can fix).
  */
-function assess({ root, handoff, agentsText, baseline }) {
+function assess({ root, handoff, agentsText, baseline, planText, id, e2eOn, skip = [] }) {
   if (!existsSync(handoff)) return { kind: 'stop', reason: `the worker finished without writing its handoff file (${handoff}).`, details: '' };
   const text = readFileSync(handoff, 'utf8');
   const blocked = text.match(/^Status:\s*blocked:?\s*(.*)$/im);
@@ -805,9 +985,43 @@ function assess({ root, handoff, agentsText, baseline }) {
     const before = baseline?.commands?.[name]?.exit ?? 0;
     if (exit !== 0 && before === 0) failing.push({ command, exit, output: `${result.stdout ?? ''}${result.stderr ?? ''}` });
   }
+  // The commands of the bucket's "Verify by" line (the rest of that line is the reviewer's checklist). A command the script
+  // already ran as a check, or runs below as the e2e test, is not run twice.
+  const e2eRuns = e2eOn && bucketE2e(planText, id);
+  const already = new Set([...CHECKS.map((name) => projectCommands(agentsText)[name]), e2eRuns ? e2eCommand(agentsText) : null].filter(Boolean).map((command) => command.trim()));
+  for (const command of verifyBy(planExcerpt(planText, id)).commands) {
+    if (failing.length) break;
+    if (already.has(command)) continue;
+    const result = spawnSync(command, { cwd: root, shell: true, encoding: 'utf8', timeout: 600000 });
+    const exit = result.status ?? 1;
+    if (exit !== 0) failing.push({ command: `${command} (from "Verify by")`, exit, output: `${result.stdout ?? ''}${result.stderr ?? ''}` });
+  }
   if (failing.length) {
     const body = failing.map((item) => `$ ${item.command}  (exit ${item.exit})\n${cleanCiLog(item.output, { lines: 40 })}`).join('\n\n');
     return { kind: 'fix', summary: failing.map((item) => item.command).join(', '), text: body };
+  }
+
+  // The end-to-end test, after the unit checks pass, with fresh screenshots kept per bucket.
+  let shots = [];
+  if (e2eRuns) {
+    const command = e2eCommand(agentsText);
+    if (!command) return { kind: 'halt', reason: 'the bucket says E2E: yes and tests.e2e is on, but AGENTS.md names no e2e command (a command line ending in `# e2e`).', details: '' };
+    const outDir = join(root, E2E_OUT);
+    if (existsSync(outDir)) for (const file of readdirSync(outDir)) if (/\.png$/i.test(file)) rmSync(join(outDir, file), { force: true });
+    const result = spawnSync(command, { cwd: root, shell: true, encoding: 'utf8', timeout: 1200000 });
+    const exit = result.status ?? 1;
+    const output = `${result.stdout ?? ''}${result.stderr ?? ''}`;
+    if (exit !== 0) {
+      const missing = missingPlatform(output);
+      if (missing) return { kind: 'halt', reason: `the end-to-end test cannot run on this machine: ${missing} is missing.`, details: cleanCiLog(output, { lines: 40 }) };
+      return { kind: 'fix', summary: `${command} (end-to-end)`, text: `$ ${command}  (exit ${exit}, the end-to-end test)\n${cleanCiLog(output, { lines: 60 })}` };
+    }
+    const shotsDir = join(root, FACTORY_DIR, 'shots', String(id).replace(/[^\w.-]+/g, '-'));
+    rmSync(shotsDir, { recursive: true, force: true });
+    const pngs = existsSync(outDir) ? readdirSync(outDir).filter((file) => /\.png$/i.test(file)) : [];
+    if (pngs.length) mkdirSync(shotsDir, { recursive: true });
+    for (const file of pngs) copyFileSync(join(outDir, file), join(shotsDir, file));
+    shots = pngs.map((file) => join(FACTORY_DIR, 'shots', String(id).replace(/[^\w.-]+/g, '-'), file));
   }
 
   // The part of the handoff from "Changed:" up to the next section label.
@@ -815,7 +1029,7 @@ function assess({ root, handoff, agentsText, baseline }) {
   const rest = from === -1 ? '' : text.slice(from);
   const next = rest.slice(1).search(/^(Ran|Done when|Notes|Status):/m);
   const listed = (next === -1 ? rest : rest.slice(0, next + 1)).replaceAll('\\', '/');
-  const unlisted = changedFiles(root).filter((file) => file !== 'PLAN.md' && !listed.includes(file.replaceAll('\\', '/')));
+  const unlisted = bucketFiles(root, skip).filter((file) => !listed.includes(file.replaceAll('\\', '/')));
   // A handoff that leaves out a changed file is a paperwork problem, not a failed build: a fixer corrects the handoff (or undoes a
   // change that should not be there), so the bucket is not built again.
   if (unlisted.length) {
@@ -825,7 +1039,7 @@ function assess({ root, handoff, agentsText, baseline }) {
       text: `The handoff file does not list these changed files:\n${unlisted.map((file) => `- ${file}`).join('\n')}\n\nList each one in a Changed line by its full path from the project folder; a short form such as "en.json, pl.json" does not count. If one of them is a change that should not be there, undo it instead. Then write the handoff file again (the whole report).`,
     };
   }
-  return { kind: 'ok' };
+  return { kind: 'ok', shots };
 }
 
 // ---- Command line ----------------------------------------------------------------------------------------------
