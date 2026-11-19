@@ -27,6 +27,41 @@ describe('command line', () => {
   });
 });
 
+describe('MCP servers for a clean-start worker', () => {
+  const claudeWorker = (cleanStart, command = ['claude', '-p', 'x', '--allowedTools', 'Read Edit']) => ({ tool: 'claude', command, env: {}, cleanStart });
+  const paths = { mcp: 'clean/mcp-builder.json', settings: 'clean/settings.json' };
+  const figma = { figma: { type: 'http', url: 'https://mcp.figma.com/mcp' } };
+
+  it('gives a worker only the servers it names, and allows their tools', () => {
+    const clean = cleanStartFor(claudeWorker({ mcp: figma }), 'builder', paths);
+    assert.deepEqual(JSON.parse(clean.files.mcp), { mcpServers: figma });
+    assert.ok(clean.command.includes('--strict-mcp-config'));
+    assert.equal(clean.command[clean.command.indexOf('--allowedTools') + 1], 'Read Edit mcp__figma', 'added to the existing allow list');
+    assert.deepEqual(clean.mcpServers, ['figma']);
+    assert.ok(clean.notes.includes('only the MCP servers figma'));
+    assert.ok(clean.notes.includes('claude.ai connectors are off'), 'everything else stays clean');
+  });
+
+  it('a worker without an MCP list still gets none, and a command without an allow list gets one for the servers', () => {
+    const none = cleanStartFor(claudeWorker(undefined), 'reviewer', paths);
+    assert.deepEqual(JSON.parse(none.files.mcp), { mcpServers: {} });
+    assert.deepEqual(none.mcpServers, []);
+    const bare = cleanStartFor(claudeWorker({ mcp: figma }, ['claude', '-p', 'x']), 'builder', paths);
+    assert.equal(bare.command[bare.command.indexOf('--allowedTools') + 1], 'mcp__figma');
+  });
+
+  it('accepts an mcp object in the worker file and refuses a malformed one', () => {
+    const root = mkdtempSync(join(tmpdir(), 'mcp-config-'));
+    roots.push(root);
+    mkdirSync(join(root, '.claude'), { recursive: true });
+    const write = (cleanStart) => writeFileSync(join(root, '.claude', 'orchestrator.json'), JSON.stringify({ workers: { builder: { tool: 'claude', side: 'paid', command: ['claude', '-p', 'x'], cleanStart } } }));
+    write({ mcp: figma });
+    assert.deepEqual(loadOrchestratorConfig(root).problems, []);
+    write({ mcp: ['figma'] });
+    assert.match(loadOrchestratorConfig(root).problems.join('\n'), /"cleanStart" must be/);
+  });
+});
+
 const HERE = dirname(fileURLToPath(import.meta.url));
 const DRIVER = join(HERE, 'factory-run.mjs');
 const BUILDER_TEMPLATE = readFileSync(join(HERE, '..', 'agents', 'factory-builder.md'), 'utf8');
@@ -1091,11 +1126,11 @@ describe('clean start: a worker starts without the user\'s personal setup', () =
           assert.equal(valueOf(extra, '--setting-sources'), 'project,local');
           assert.equal(valueOf(extra, '--model'), 'sonnet');
           assert.equal(valueOf(extra, '--tools'), 'Bash,Read,Write,Edit,MultiEdit,Glob,Grep');
-          assert.equal(valueOf(extra, '--mcp-config'), join(project.root, '.claude', 'factory', 'clean', 'mcp.json'));
+          assert.equal(valueOf(extra, '--mcp-config'), join(project.root, '.claude', 'factory', 'clean', `mcp-${call.role}.json`), 'one MCP file per role');
           assert.equal(valueOf(extra, '--settings'), join(project.root, '.claude', 'factory', 'clean', 'settings.json'));
           assert.equal(call.cleanEnv, '1');
         }
-        assert.deepEqual(JSON.parse(readFileSync(join(project.root, '.claude', 'factory', 'clean', 'mcp.json'), 'utf8')), { mcpServers: {} });
+        assert.deepEqual(JSON.parse(readFileSync(join(project.root, '.claude', 'factory', 'clean', 'mcp-builder.json'), 'utf8')), { mcpServers: {} });
         assert.deepEqual(JSON.parse(readFileSync(join(project.root, '.claude', 'factory', 'clean', 'settings.json'), 'utf8')), { disableClaudeAiConnectors: true });
         assert.equal(project.output.filter((line) => /^Clean start \(builder\)/.test(line)).length, 1);
         const records = readFileSync(join(project.root, '.claude', 'factory', 'usage.jsonl'), 'utf8').split('\n').filter(Boolean).map((line) => JSON.parse(line));

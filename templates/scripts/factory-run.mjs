@@ -266,7 +266,7 @@ export function loadOrchestratorConfig(root) {
     } else if (!isEnvObject(worker.env ?? {})) {
       problems.push(`${label}: "env" must be an object of text values, like {"NAME": "value"}; a name has no "=" in it.`);
     } else if (!isCleanStartSetting(worker.cleanStart)) {
-      problems.push(`${label}: "cleanStart" must be true, false, or an object like {"model": "sonnet"}.`);
+      problems.push(`${label}: "cleanStart" must be true, false, or an object like {"model": "sonnet", "mcp": {"figma": {"type": "http", "url": "https://mcp.figma.com/mcp"}}}.`);
     } else {
       const seconds = Number(worker.timeoutSeconds);
       workers[role] = { command, tool: String(worker.tool ?? command[0]), side: worker.side, timeoutSeconds: seconds > 0 ? seconds : DEFAULT_TIMEOUT_SECONDS, env: { ...(worker.env ?? {}) }, cleanStart: worker.cleanStart };
@@ -297,8 +297,13 @@ const CLEAN_TOOLS = { reviewer: 'Bash,Read,Glob,Grep', other: 'Bash,Read,Write,E
 
 const hasFlag = (command, flag) => command.some((part) => part === flag || part.startsWith(`${flag}=`));
 const isClaudeWorker = (worker) => worker.tool === 'claude' || /^claude(\.exe|\.cmd)?$/i.test(String(worker.command[0]).split(/[\\/]/).pop());
+const isPlainObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
+// `cleanStart` is true, false, or `{ model?, mcp? }`; `mcp` names the MCP servers this worker may use, in the usual
+// `mcpServers` shape ({ "figma": { "type": "http", "url": "..." } }).
 const isCleanStartSetting = (value) => value === undefined || typeof value === 'boolean'
-  || (value !== null && typeof value === 'object' && !Array.isArray(value) && (value.model === undefined || (typeof value.model === 'string' && value.model.length > 0)));
+  || (isPlainObject(value)
+    && (value.model === undefined || (typeof value.model === 'string' && value.model.length > 0))
+    && (value.mcp === undefined || (isPlainObject(value.mcp) && Object.entries(value.mcp).every(([name, server]) => /^[\w-]+$/.test(name) && isPlainObject(server)))));
 
 /**
  * The command and environment a worker is started with after a clean start: `{ command, env, files, notes, applied }`.
@@ -330,10 +335,21 @@ export function cleanStartFor(worker, role, paths) {
     command.push('--disable-slash-commands');
     notes.push('skills and slash commands are off');
   }
+  let mcpServers = [];
   if (!hasFlag(given, '--mcp-config') && !hasFlag(given, '--strict-mcp-config')) {
+    // Only the servers this worker is given (none by default); their tools are allowed. A server that logs in (OAuth)
+    // uses the login stored on this machine: log in once with `claude` and /mcp (docs/clean-start.md).
+    const servers = options.mcp ?? {};
+    mcpServers = Object.keys(servers);
     command.push('--strict-mcp-config', '--mcp-config', paths.mcp);
-    files.mcp = CLEAN_FILES.mcp;
-    notes.push('no MCP servers');
+    files.mcp = mcpServers.length ? `${JSON.stringify({ mcpServers: servers })}\n` : CLEAN_FILES.mcp;
+    if (mcpServers.length) {
+      const allow = mcpServers.map((name) => `mcp__${name}`).join(' ');
+      const at = command.indexOf('--allowedTools');
+      if (at !== -1 && command[at + 1] !== undefined) command[at + 1] = `${command[at + 1]} ${allow}`;
+      else command.push('--allowedTools', allow);
+    }
+    notes.push(mcpServers.length ? `only the MCP servers ${mcpServers.join(', ')}` : 'no MCP servers');
   }
   if (!hasFlag(given, '--settings')) {
     command.push('--settings', paths.settings);
@@ -346,7 +362,7 @@ export function cleanStartFor(worker, role, paths) {
   }
   for (const [name, value] of Object.entries(CLEAN_ENV)) if (!(name in worker.env)) env[name] = value;
   if (Object.keys(env).length) notes.push('your CLAUDE.md files and saved memory are skipped');
-  return { command, env, files, notes, applied: notes.length > 0 };
+  return { command, env, files, notes, applied: notes.length > 0, mcpServers };
 }
 
 // ---- The context a worker starts with, and the program it is started with ---------------------------------------------
@@ -877,7 +893,8 @@ async function run({ root, env, out, pushApproved, ghCommand, ciWaitMs, ciTimeou
       ].join('\n');
       const promptFile = writeFactoryText(join(root, FACTORY_DIR, 'prompts', `${String(id).replace(/[^\w.-]+/g, '-')}-${role}-${number}.md`), prompt);
       const values = { '{prompt_file}': promptFile, '{handoff}': handoff, '{bucket}': String(id), '{role}': role, '{cwd}': root };
-      const cleanPaths = { mcp: join(root, FACTORY_DIR, 'clean', 'mcp.json'), settings: join(root, FACTORY_DIR, 'clean', 'settings.json') };
+      // One MCP file per role: each worker may be given its own servers.
+      const cleanPaths = { mcp: join(root, FACTORY_DIR, 'clean', `mcp-${role}.json`), settings: join(root, FACTORY_DIR, 'clean', 'settings.json') };
       const clean = cleanStartFor(worker, role, cleanPaths);
       for (const [key, text] of Object.entries(clean.files)) writeFactoryText(cleanPaths[key], text);
       if (clean.notes.length && !announced.has(role)) {
@@ -911,7 +928,7 @@ async function run({ root, env, out, pushApproved, ghCommand, ciWaitMs, ciTimeou
         warnedStart.add(role);
         out(`Warning: the ${role} worker started with ${result.startTokens.toLocaleString('en-US')} tokens of context before it read the task, and the model re-reads that on every turn. See docs/clean-start.md.`);
       }
-      appendFileSync(join(root, FACTORY_DIR, 'usage.jsonl'), `${JSON.stringify({ at: new Date().toISOString(), bucket: String(id), role, round: number, tool: worker.tool, side: worker.side, exit: result.exit, timedOut: result.timedOut, seconds: result.seconds, promptChars: prompt.length, promptTokens, cleanStart: clean.applied, startTokens: result.startTokens, usage: parsed.usage })}\n`);
+      appendFileSync(join(root, FACTORY_DIR, 'usage.jsonl'), `${JSON.stringify({ at: new Date().toISOString(), bucket: String(id), role, round: number, tool: worker.tool, side: worker.side, exit: result.exit, timedOut: result.timedOut, seconds: result.seconds, promptChars: prompt.length, promptTokens, cleanStart: clean.applied, mcp: clean.mcpServers ?? [], startTokens: result.startTokens, usage: parsed.usage })}\n`);
       if (gitState() !== gitBefore) return { hard: true, reason: `the ${role} worker changed git state (a commit, a reset or another branch: now ${gitState()}, before ${gitBefore}); only the script may do that. Look at git log and git status before running again.`, details: parsed.text || result.output };
       if (result.timedOut) return { reason: `the ${role} worker ran past its time limit of ${worker.timeoutSeconds} s and was stopped.`, details: result.output };
       if (result.exit !== 0) return { reason: `the ${role} worker failed (exit code ${result.exit}).`, details: result.output };

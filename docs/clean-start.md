@@ -91,9 +91,28 @@ A worker of another tool runs unchanged; if you set `cleanStart` on it, the driv
 
 **Starting context.** With `--output-format stream-json --verbose` (as in the installed file) the driver records how many tokens each worker carried on its first turn (`startTokens` in `.claude/factory/usage.jsonl`) and warns once per role when it is over 30,000, which usually means a personal setup is being loaded. To see what the clean start saved, the usage report (`.claude/factory/usage.md`) lists tokens and cost per worker. Compare a run with `"cleanStart": false` and one without.
 
-## Planned (not built)
+## MCP servers for a worker
 
-- MCP servers for a worker that needs them (for example Figma): a per-worker list instead of none.
+A clean-start worker gets no MCP servers, and your claude.ai connectors (Figma, Google Drive and so on) do not reach it:
+they load only with your user settings, which a clean start skips. A worker that needs one names it in its own
+`cleanStart.mcp`, in the usual `mcpServers` shape:
+
+```json
+"builder": { "tool": "claude", "side": "paid", "command": ["claude", "-p", "..."],
+  "cleanStart": { "mcp": { "figma": { "type": "http", "url": "https://mcp.figma.com/mcp" } } } }
+```
+
+The driver writes only those servers into that worker's MCP file and allows their tools (`mcp__figma`); everything
+else stays clean. A server that needs a login (Figma's does) uses the login stored on your machine, so log in once: in
+the project folder, put the same entry in `.mcp.json`, run `claude`, type `/mcp`, pick the server and choose
+Authenticate. After that every headless worker can use it (checked on Windows, 2026-11-19).
+
+Cost to know about: a server's tool definitions are part of every turn's context. Figma's 45 tools took a worker's
+starting context from about 7.8K to about 50K tokens (measured with Sonnet and Haiku; turning on tool search did not
+change it). Give a server only to the workers that need it.
+
+An OpenCode worker reads its MCP servers from the project's `opencode.json` instead: add one with
+`opencode mcp add figma --url https://mcp.figma.com/mcp`, then log in once with `opencode mcp auth figma`.
 
 ## Other tools
 
