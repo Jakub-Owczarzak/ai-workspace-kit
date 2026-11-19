@@ -971,10 +971,14 @@ async function run({ root, env, out, pushApproved, ghCommand, ciWaitMs, ciTimeou
       const marked = entry.ciFix ? planNow : markBucketDone(planNow, id, `built by the driver, ${files.length} file${files.length === 1 ? '' : 's'}`);
       if (marked === null) return { reason: `Bucket ${id}: its row was not found in the bucket map of PLAN.md.`, details: '' };
       writeFileSync(join(root, 'PLAN.md'), marked);
-      const staged = git(root, ['add', '-A', '--', 'PLAN.md', ...files]);
+      // A project that keeps its plan out of git (PLAN.md git-ignored) gets the row marked in its local file only.
+      const planTracked = git(root, ['check-ignore', '-q', 'PLAN.md']).status !== 0;
+      const paths = [...(planTracked ? ['PLAN.md'] : []), ...files];
+      if (!paths.length) return { reason: `Bucket ${id}: there is nothing of this bucket to stage.`, details: '' };
+      const staged = git(root, ['add', '-A', '--', ...paths]);
       if (staged.status !== 0) return { reason: `Bucket ${id}: git add failed.`, details: staged.stderr };
       // Only this bucket's files may be staged: anything else in the index (staged earlier by someone else) would be committed too.
-      const expected = new Set(['PLAN.md', ...files].map((file) => file.replaceAll('\\', '/')));
+      const expected = new Set(paths.map((file) => file.replaceAll('\\', '/')));
       const extra = git(root, ['diff', '--cached', '--name-only']).stdout.split(/\r?\n/).filter((file) => file && !expected.has(file));
       if (extra.length) return { reason: `Bucket ${id}: the index holds files that are not this bucket's, so they would be committed with it: ${extra.join(', ')}.`, details: 'Unstage them (git restore --staged <file>) and start the script again.' };
       return null;

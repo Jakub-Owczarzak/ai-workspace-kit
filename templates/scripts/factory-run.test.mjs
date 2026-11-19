@@ -311,6 +311,19 @@ process.exit(code);
     assert.equal(project.gh().prs.length, 0);
   });
 
+  it('a project that git-ignores PLAN.md: the row is marked in the local file, and PLAN.md is never committed', async () => {
+    const project = makeProject({ names: ['Alpha'] });
+    writeFileSync(join(project.root, '.gitignore'), '.claude/factory/\nPLAN.md\n');
+    git(project.root, 'rm', '-q', '--cached', 'PLAN.md');
+    git(project.root, 'add', '-A');
+    git(project.root, 'commit', '-q', '-m', 'keep the plan local');
+    const result = await project.run();
+    assert.equal(result.status, 'done', JSON.stringify(result));
+    assert.doesNotMatch(git(project.root, 'show', '--name-only', '--format=', 'HEAD'), /PLAN\.md/);
+    assert.match(git(project.root, 'show', '--name-only', '--format=', 'HEAD'), /1\.txt/);
+    assert.match(readFileSync(join(project.root, 'PLAN.md'), 'utf8'), /\| 1 \| Alpha \|.*built by the driver/);
+  });
+
   it('parses --push-approved', () => {
     assert.equal(parseArgs(['--push-approved']).pushApproved, true);
     assert.equal(parseArgs([]).pushApproved, false);

@@ -538,7 +538,7 @@
       "since": "0.6.0",
       "title": "Worker file with Claude Code workers (experimental)",
       "what": "The worker file the script-driven factory reads, .claude/orchestrator.json, set up with Claude Code workers (claude -p) for build, fix and review. Each Claude worker starts clean: a set model, no user-level CLAUDE.md, memory, skills, slash commands or MCP servers, so it gets only the project and the prompt (see docs/clean-start.md).",
-      "impact": "Writes .claude/orchestrator.json once; after that it is your file and is never replaced. Set \"cleanStart\": false on a worker to turn the clean start off for it. Needs Claude Code; without it the file is left for you to write. Experimental: this file as installed (with the full path to claude.exe) ran end to end on two small bench projects on Windows, with every worker starting clean.",
+      "impact": "Writes .claude/orchestrator.json once; after that it is your file and is never replaced. Set \"cleanStart\": false on a worker to turn the clean start off for it. The workers need the claude program installed, whichever assistant you chat with; the script says so before any worker starts if it is missing. Experimental: this file as installed (with the full path to claude.exe) ran end to end on two small bench projects on Windows, with every worker starting clean.",
       "default": false,
       "requires": ["factory-driver"],
       "installs": ["templates/orchestrator.claude.json"],
