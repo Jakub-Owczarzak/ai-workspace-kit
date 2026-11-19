@@ -211,6 +211,7 @@ process.exit(code);
     const result = await project.runPr({}, { FACTORY_CI_FIX_ATTEMPTS: '1' });
     assert.equal(result.status, 'stopped');
     assert.match(reportText(project), /CI is still red on .*pull\/1 after 1 fix attempt/);
+    assert.match(reportText(project), /## CI fix attempts used\n- factory\/1-alpha: 1/, 'the report counts the driver\'s own attempts');
   });
 
   it('with factory.ciFixAttempts 0 it only reports a red CI', async () => {

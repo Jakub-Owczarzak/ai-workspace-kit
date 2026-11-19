@@ -53,7 +53,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { appendFileSync, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { delimiter, dirname, isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { bucketE2e, cleanCiLog, e2eCommand, handoffPath, handoffProblems, isProtectedBranch, planExcerpt, preflight, projectCommands, recordBaseline, writeFactoryText, writeReport } from './factory-guard.mjs';
+import { buildReport, bucketE2e, cleanCiLog, e2eCommand, handoffPath, handoffProblems, isProtectedBranch, planExcerpt, preflight, projectCommands, recordBaseline, writeFactoryText, writeReport } from './factory-guard.mjs';
 import { loadWorkflowConfig } from './workflow-config.mjs';
 
 const FACTORY_DIR = join('.claude', 'factory');
@@ -789,7 +789,8 @@ async function run({ root, env, out, pushApproved, ghCommand, ciWaitMs, ciTimeou
   const stop = (reason, details = '', next = NEXT_STEP) => {
     writeState(root, state);
     writeUsage();
-    writeReport(root, { reason, details: `${next}\n\n${details}`.trim() });
+    // The CI fix attempts in the report are the driver's own count (per branch), not the interactive factory's file.
+    writeFactoryText(join(root, FACTORY_DIR, 'report.md'), buildReport({ reason, state: { attempts: state.ciAttempts ?? {} }, details: `${next}\n\n${details}`.trim() }));
     out(`Stopped: ${reason}`);
     out(`Report: ${join(FACTORY_DIR, 'report.md')}`);
     return { status: 'stopped', reason };
