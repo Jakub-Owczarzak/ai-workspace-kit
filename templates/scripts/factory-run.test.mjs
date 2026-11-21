@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { afterEach, describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { prFacts, changelogBump, cleanStartFor, findProgram, firstTurnTokens, handoffSection, loadOrchestratorConfig, markBucketDone, missingPlatform, parseArgs, parseReview, parseWorkerOutput, renderUsage, runFactory, verifyBy } from './factory-run.mjs';
+import { contextStats, renderContext, intentAnchorText, prFacts, changelogBump, cleanStartFor, findProgram, firstTurnTokens, handoffSection, loadOrchestratorConfig, markBucketDone, missingPlatform, parseArgs, parseReview, parseWorkerOutput, renderUsage, runFactory, verifyBy } from './factory-run.mjs';
 
 describe('command line', () => {
   it('--local runs in local mode this once, without changing the caller environment', () => {
@@ -362,6 +362,74 @@ process.exit(code);
   it('parses --push-approved', () => {
     assert.equal(parseArgs(['--push-approved']).pushApproved, true);
     assert.equal(parseArgs([]).pushApproved, false);
+  });
+});
+
+describe('context size of a worker call', () => {
+  it('reads the largest context, compaction events and context drops from an OpenCode event stream', () => {
+    const step = (input, read) => JSON.stringify({ type: 'step_finish', part: { tokens: { input, output: 5, reasoning: 0, cache: { read, write: 0 } } } });
+    const output = [step(1000, 9000), step(2000, 18000), JSON.stringify({ type: 'session_compacted' }), step(500, 4500), step(800, 6200)].join('\n');
+    const stats = contextStats(output);
+    assert.equal(stats.maxContext, 20000);
+    assert.equal(stats.firstContext, 10000);
+    assert.equal(stats.turns, 4);
+    assert.equal(stats.compactions, 1);
+    assert.equal(stats.drops, 1, 'the turn that fell from 20000 to 5000');
+  });
+
+  it('counts each Claude message once and only the main session, and a compact boundary as a compaction', () => {
+    const message = (id, input, parent = null) => JSON.stringify({ type: 'assistant', parent_tool_use_id: parent, message: { id, usage: { input_tokens: input, cache_creation_input_tokens: 100, cache_read_input_tokens: 900 } } });
+    const output = [message('m1', 10), message('m1', 10), message('m2', 20), message('sub', 5000, 'toolu_1'), JSON.stringify({ type: 'system', subtype: 'compact_boundary' }), message('m3', 30)].join('\n');
+    const stats = contextStats(output);
+    assert.equal(stats.turns, 3);
+    assert.equal(stats.maxContext, 1030);
+    assert.equal(stats.compactions, 1);
+    assert.deepEqual(contextStats('not json'), { maxContext: null, firstContext: null, turns: 0, compactions: 0, drops: 0, eventTypes: {} });
+  });
+
+  it('shows the context table in the usage report of a run and writes the figures into the usage record', async () => {
+    const project = makeProject({ names: ['Alpha'], worker: { side: 'local' } });
+    const result = await project.run();
+    assert.equal(result.status, 'done', JSON.stringify(result));
+    const records = readFileSync(join(project.root, '.claude', 'factory', 'usage.jsonl'), 'utf8').split('\n').filter(Boolean).map((line) => JSON.parse(line));
+    assert.ok(records.every((record) => record.context && 'maxContext' in record.context && 'compactions' in record.context));
+    assert.match(renderContext([{ role: 'builder', context: { maxContext: 52310, turns: 80, compactions: 0, drops: 2 } }]), /\| builder \| 1 \| 80 \| 52,310 \| 0 \| 2 \|/);
+  });
+});
+
+describe('what every worker is told of the plan', () => {
+  it('reads the Intent Anchor section of a plan, and nothing when there is none', () => {
+    const plan = '# Plan: x\n\n## Intent Anchor\n\nApproved.\n\n**Design source:** Figma file `abc123`.\n\n## Bucket map\n\n| 1 | A | b | todo |\n';
+    assert.equal(intentAnchorText(plan), '## Intent Anchor\n\nApproved.\n\n**Design source:** Figma file `abc123`.');
+    assert.equal(intentAnchorText('# Plan: y\n\nno anchor here\n'), '');
+  });
+
+  it('puts the Intent Anchor into the prompt of the builder, the fixer and the reviewer, before the bucket (seen live: a worker asked for a file key the plan already held)', async () => {
+    const project = makeProject({ names: ['Alpha'], review: {}, scenario: { '1:reviewer:1': { say: 'Blocking findings\n1. `1.txt:1` is wrong. Why: x.\n\nBlocking: 1' } } });
+    const plan = readFileSync(join(project.root, 'PLAN.md'), 'utf8').replace('**Goal:** Build the demo.', '**Goal:** Build the demo.\n\n**Design source:** Figma file `KEY123456789012345678`.');
+    writeFileSync(join(project.root, 'PLAN.md'), plan);
+    git(project.root, 'add', '-A');
+    git(project.root, 'commit', '-q', '--amend', '--no-edit');
+    const result = await project.run({ env: { ...ENV, REVIEW_MODE: 'advisory' } });
+    assert.equal(result.status, 'done', JSON.stringify(result));
+    for (const role of ['builder', 'reviewer', 'fixer']) {
+      const call = project.calls().find((item) => item.role === role);
+      assert.ok(call, `a ${role} call exists`);
+      assert.match(call.prompt, /## Intent Anchor[\s\S]*Figma file `KEY123456789012345678`[\s\S]*### ?Bucket 1|\*\*Bucket 1: Alpha\*\*/, `the ${role} prompt carries the anchor before its bucket`);
+      assert.ok(call.prompt.indexOf('KEY123456789012345678') < call.prompt.indexOf('Done when: file 1.txt exists'), `${role}: anchor before bucket`);
+    }
+  });
+
+  it('tells the reviewer that an item it cannot check with its tools is an unverified nit, not a blocking finding', async () => {
+    const project = makeProject({ names: ['Alpha'], review: {} });
+    const plan = readFileSync(join(project.root, 'PLAN.md'), 'utf8').replace('- TDD: no', '- Verify by: `node check.mjs`; the page matches the Figma frame `1:2`.\n- TDD: no');
+    writeFileSync(join(project.root, 'PLAN.md'), plan);
+    git(project.root, 'add', '-A');
+    git(project.root, 'commit', '-q', '--amend', '--no-edit');
+    const result = await project.run({ env: { ...ENV, REVIEW_MODE: 'advisory' } });
+    assert.equal(result.status, 'done', JSON.stringify(result));
+    const reviewer = project.calls().find((call) => call.role === 'reviewer');
+    assert.match(reviewer.prompt, /cannot check with the tools you have \(a visual comparison, a screenshot, a real device or browser\)[\s\S]*\[nit\] marked "unverified"/);
   });
 });
 

@@ -115,6 +115,18 @@ export function verifyBy(bucketText) {
   return { line, commands };
 }
 
+/** The `## Intent Anchor` section of the plan (up to the next `## ` heading), or '' when there is none. */
+export function intentAnchorText(planText) {
+  const lines = String(planText ?? '').split(/\r?\n/);
+  const start = lines.findIndex((line) => /^##\s+Intent Anchor\s*$/i.test(line.trim()));
+  if (start === -1) return '';
+  let end = lines.length;
+  for (let index = start + 1; index < lines.length; index += 1) {
+    if (/^##\s/.test(lines[index].trim())) { end = index; break; }
+  }
+  return lines.slice(start, end).join('\n').trimEnd();
+}
+
 /** The platform an e2e output says is missing, or null. */
 export function missingPlatform(output) {
   for (const [pattern, name] of PLATFORM_MISSING) if (pattern.test(String(output ?? ''))) return name;
@@ -627,6 +639,59 @@ export function renderUsage(records) {
   return blocks.length ? `## Token usage of this run\n\n${blocks.join('\n\n')}\n\nCounts come from what each tool printed; "Not measured" is the number of calls whose tool printed no usage.\n` : '';
 }
 
+/**
+ * Context facts of one worker call, from its full output: the largest context any single model turn carried (input plus
+ * cache read plus cache write tokens), the number of turns, the explicit compaction events, and the drops (a turn whose
+ * context is under 60% of the turn before it: a compaction that printed no event). Claude Code's stream-json counts the main
+ * session only; OpenCode's JSON events count each `step_finish`. Needs the whole output (limits.maxOutputChars).
+ */
+export function contextStats(output) {
+  const num = (value) => (Number.isFinite(Number(value)) ? Number(value) : 0);
+  const sizes = [];
+  const seen = new Set();
+  const types = {};
+  let compactions = 0;
+  for (const line of String(output ?? '').split(/\r?\n/)) {
+    if (!line.startsWith('{')) continue;
+    let event;
+    try {
+      event = JSON.parse(line);
+    } catch {
+      continue;
+    }
+    types[event.type] = (types[event.type] ?? 0) + 1;
+    if (/compact/i.test(String(event.subtype ?? '')) || /compact/i.test(String(event.type ?? '')) || /compact/i.test(String(event.part?.type ?? ''))) {
+      compactions += 1;
+    } else if (event.type === 'assistant' && !event.parent_tool_use_id && event.message?.usage) {
+      // One model message arrives as several events (one per content block): count it once.
+      const id = event.message.id;
+      if (id && seen.has(id)) continue;
+      if (id) seen.add(id);
+      const usage = event.message.usage;
+      sizes.push(num(usage.input_tokens) + num(usage.cache_creation_input_tokens) + num(usage.cache_read_input_tokens));
+    } else if (event.type === 'step_finish' && event.part?.tokens) {
+      const tokens = event.part.tokens;
+      sizes.push(num(tokens.input) + num(tokens.cache?.read) + num(tokens.cache?.write));
+    }
+  }
+  const drops = sizes.filter((size, index) => index > 0 && size < 0.6 * sizes[index - 1]).length;
+  return { maxContext: sizes.length ? Math.max(...sizes) : null, firstContext: sizes[0] ?? null, turns: sizes.length, compactions, drops, eventTypes: types };
+}
+
+/** A table of the context sizes per step, from the `context` of the usage records. */
+export function renderContext(records) {
+  const withContext = records.filter((record) => record.context && record.context.turns > 0);
+  if (!withContext.length) return '';
+  const roles = [...new Set(withContext.map((record) => record.role))];
+  const lines = ['### Context size per model turn', '', '| Step | Calls | Turns | Largest context (tokens) | Compaction events | Suspected compactions (context fell by 40% or more) |', '|---|--:|--:|--:|--:|--:|'];
+  for (const role of roles) {
+    const rows = withContext.filter((record) => record.role === role);
+    const sum = (key) => rows.reduce((total, record) => total + (record.context[key] ?? 0), 0);
+    lines.push(`| ${role} | ${rows.length} | ${whole(sum('turns'))} | ${whole(Math.max(...rows.map((record) => record.context.maxContext ?? 0)))} | ${sum('compactions')} | ${sum('drops')} |`);
+  }
+  return `\n${lines.join('\n')}\n`;
+}
+
 function readUsageRecords(root) {
   try {
     return readFileSync(join(root, FACTORY_DIR, 'usage.jsonl'), 'utf8').split('\n').filter(Boolean).map((line) => JSON.parse(line));
@@ -797,9 +862,11 @@ async function run({ root, env, out, pushApproved, ghCommand, ciWaitMs, ciTimeou
   }
 
   const writeUsage = () => {
-    const table = renderUsage(readUsageRecords(root));
-    if (table) writeFactoryText(join(root, FACTORY_DIR, 'usage.md'), table);
-    return table;
+    const records = readUsageRecords(root);
+    const table = renderUsage(records);
+    const text = table ? `${table}${renderContext(records)}` : '';
+    if (text) writeFactoryText(join(root, FACTORY_DIR, 'usage.md'), text);
+    return text;
   };
   const NEXT_STEP = 'What to do next: remove the cause named above, then start `node scripts/factory-run.mjs` again. It continues with this bucket where the step stopped (a stop in the build or check step builds the bucket again; the files already changed stay, and the builder is told to continue from them).';
   const stop = (reason, details = '', next = NEXT_STEP) => {
@@ -842,7 +909,7 @@ async function run({ root, env, out, pushApproved, ghCommand, ciWaitMs, ciTimeou
     const stagedFiles = () => lines(git(root, ['diff', '--cached', '--name-only']));
     const editedTests = () => lines(git(root, ['diff', '--cached', '--name-status'])).filter((line) => /^[MR]/.test(line)).map((line) => line.split('\t').at(-1)).filter((file) => TEST_FILE.test(file));
     const reviewChecklist = () => [
-      verify.line ? `\n\nThe bucket's "Verify by" line: ${verify.line}\nThe script ran ${verify.commands.length ? `these commands from it, and they passed: ${verify.commands.map((command) => `\`${command}\``).join(', ')}` : 'no command from it'}. Check every other item of that line yourself (read the code, run read-only commands). An item about what the product does or how the code is (a screen, a behaviour, a file) that is not met is a blocking finding. An item about what the builder had to show or report (a test seen failing first, an output or count to report) is checked against the handoff's evidence; when the handoff gives none, write it as a [nit] marked "unverified", not as a blocking finding, because nobody can prove it after the fact.` : '',
+      verify.line ? `\n\nThe bucket's "Verify by" line: ${verify.line}\nThe script ran ${verify.commands.length ? `these commands from it, and they passed: ${verify.commands.map((command) => `\`${command}\``).join(', ')}` : 'no command from it'}. Check every other item of that line yourself (read the code, run read-only commands). An item about what the product does or how the code is (a screen, a behaviour, a file) that is not met is a blocking finding. An item about what the builder had to show or report (a test seen failing first, an output or count to report) is checked against the handoff's evidence; when the handoff gives none, write it as a [nit] marked "unverified", not as a blocking finding, because nobody can prove it after the fact. An item you cannot check with the tools you have (a visual comparison, a screenshot, a real device or browser) is not "not met": write it as a [nit] marked "unverified", and say what you did check instead (for example the structure, text and values against the design through its tools).` : '',
       entry.shots?.length ? `\n\nScreenshots of the end-to-end test of this bucket (open one or two and check they show what the bucket promised; one that does not is a blocking finding):\n${entry.shots.map((file) => `- ${file}`).join('\n')}` : '',
       `\n\nThe files of this bucket (staged): ${stagedFiles().join(', ') || '(none)'}. A problem you find in any other file is old code: list it under Other findings as \`[pre-existing] <file:line> ...\`. It is never blocking and never a [bug] of this bucket, and the script sends it to no fixer; it is reported to the user.`,
       editedTests().length ? `\n\nExisting test files this bucket changed: ${editedTests().join(', ')}. Check that each was not weakened (an assertion removed or loosened, a test skipped or deleted, an expected value changed to match wrong output); a weakened test is a blocking finding.` : '',
@@ -885,9 +952,11 @@ async function run({ root, env, out, pushApproved, ghCommand, ciWaitMs, ciTimeou
         '',
         partly + (role === 'builder' || role === 'escalation' ? 'Build the bucket whose plan follows.' : task),
         '',
+        // The Intent Anchor first: the goal, constraints and anything that holds for every bucket (a design source, a file key).
+        // Without it a worker knows only its own bucket and has to ask for what the plan already says.
         '## The plan for this bucket',
         '',
-        planExcerpt(planText, id),
+        [intentAnchorText(planText), planExcerpt(planText, id)].filter(Boolean).join('\n\n'),
         '',
         ...(answers ? ['## The user\'s answers to your earlier questions', '', answers, ''] : []),
       ].join('\n');
@@ -928,7 +997,7 @@ async function run({ root, env, out, pushApproved, ghCommand, ciWaitMs, ciTimeou
         warnedStart.add(role);
         out(`Warning: the ${role} worker started with ${result.startTokens.toLocaleString('en-US')} tokens of context before it read the task, and the model re-reads that on every turn. See docs/clean-start.md.`);
       }
-      appendFileSync(join(root, FACTORY_DIR, 'usage.jsonl'), `${JSON.stringify({ at: new Date().toISOString(), bucket: String(id), role, round: number, tool: worker.tool, side: worker.side, exit: result.exit, timedOut: result.timedOut, seconds: result.seconds, promptChars: prompt.length, promptTokens, cleanStart: clean.applied, mcp: clean.mcpServers ?? [], startTokens: result.startTokens, usage: parsed.usage })}\n`);
+      appendFileSync(join(root, FACTORY_DIR, 'usage.jsonl'), `${JSON.stringify({ at: new Date().toISOString(), bucket: String(id), role, round: number, tool: worker.tool, side: worker.side, exit: result.exit, timedOut: result.timedOut, seconds: result.seconds, promptChars: prompt.length, promptTokens, cleanStart: clean.applied, mcp: clean.mcpServers ?? [], startTokens: result.startTokens, context: contextStats(result.output), usage: parsed.usage })}\n`);
       if (gitState() !== gitBefore) return { hard: true, reason: `the ${role} worker changed git state (a commit, a reset or another branch: now ${gitState()}, before ${gitBefore}); only the script may do that. Look at git log and git status before running again.`, details: parsed.text || result.output };
       if (result.timedOut) return { reason: `the ${role} worker ran past its time limit of ${worker.timeoutSeconds} s and was stopped.`, details: result.output };
       if (result.exit !== 0) return { reason: `the ${role} worker failed (exit code ${result.exit}).`, details: result.output };
