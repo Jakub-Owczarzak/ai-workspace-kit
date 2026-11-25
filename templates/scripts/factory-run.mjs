@@ -1061,7 +1061,11 @@ async function run({ root, env, out, pushApproved, ghCommand, ciWaitMs, ciTimeou
       const planTracked = git(root, ['check-ignore', '-q', 'PLAN.md']).status !== 0;
       const paths = [...(planTracked ? ['PLAN.md'] : []), ...files];
       if (!paths.length) return { reason: `Bucket ${id}: there is nothing of this bucket to stage.`, details: '' };
-      const staged = git(root, ['add', '-A', '--', ...paths]);
+      // A file the worker removed with `git rm` is already a staged deletion: its path is in neither the tree nor the
+      // index any more, and `git add` would reject it ("pathspec did not match"). It is staged already, so leave it out.
+      const stagedDeletions = new Set(git(root, ['diff', '--cached', '--name-only', '--diff-filter=D']).stdout.split(/\r?\n/).filter(Boolean));
+      const addable = paths.filter((file) => !stagedDeletions.has(file.replaceAll('\\', '/')));
+      const staged = addable.length ? git(root, ['add', '-A', '--', ...addable]) : { status: 0, stderr: '' };
       if (staged.status !== 0) return { reason: `Bucket ${id}: git add failed.`, details: staged.stderr };
       // Only this bucket's files may be staged: anything else in the index (staged earlier by someone else) would be committed too.
       const expected = new Set(paths.map((file) => file.replaceAll('\\', '/')));

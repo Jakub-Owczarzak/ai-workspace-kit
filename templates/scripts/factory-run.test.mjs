@@ -88,6 +88,7 @@ if (step.sleepMs) await new Promise((resolve) => setTimeout(resolve, step.sleepM
 const writes = step.writes ?? (role === 'builder' ? { [bucket + '.txt']: 'built ' + bucket } : {});
 for (const [file, text] of Object.entries(writes)) fs.writeFileSync(file, text);
 for (const file of step.removes ?? []) fs.rmSync(file, { force: true });
+for (const file of step.gitRemoves ?? []) execFileSync('git', ['rm', '-q', '--', file]);
 if (step.crashAfterWrite) process.exit(1);
 if (step.exit) process.exit(step.exit);
 const status = execFileSync('git', ['status', '--porcelain', '--untracked-files=all'], { encoding: 'utf8' });
@@ -357,6 +358,19 @@ process.exit(code);
     assert.doesNotMatch(git(project.root, 'show', '--name-only', '--format=', 'HEAD'), /PLAN\.md/);
     assert.match(git(project.root, 'show', '--name-only', '--format=', 'HEAD'), /1\.txt/);
     assert.match(readFileSync(join(project.root, 'PLAN.md'), 'utf8'), /\| 1 \| Alpha \|.*built by the driver/);
+  });
+
+  it('a file the builder deleted with git rm (a staged deletion) is committed as deleted, without a git add failure', async () => {
+    const project = makeProject({ names: ['Alpha'] });
+    writeFileSync(join(project.root, 'OLD.txt'), 'old\n');
+    git(project.root, 'add', 'OLD.txt');
+    git(project.root, 'commit', '-q', '-m', 'add OLD.txt');
+    project.setScenario({ '1:builder': { writes: { '1.txt': 'built 1' }, gitRemoves: ['OLD.txt'] } });
+    const result = await project.run();
+    assert.equal(result.status, 'done', JSON.stringify(result));
+    const shown = git(project.root, 'show', '--name-status', '--format=', 'HEAD');
+    assert.match(shown, /^D\s+OLD\.txt$/m);
+    assert.match(shown, /^A\s+1\.txt$/m);
   });
 
   it('parses --push-approved', () => {
