@@ -1,0 +1,6 @@
+# Read by Codex (per its skills documentation, read 2026-11-11; not run in Codex by this kit). It keeps the model from
+# starting this skill on its own: it starts a run that builds and commits code, so a person starts it, with
+# `$wk-run-factory-driver-local` or `/skills`. Other tools ignore this file. The first lines of SKILL.md also tell the agent
+# not to run unless the user asked.
+policy:
+  allow_implicit_invocation: false

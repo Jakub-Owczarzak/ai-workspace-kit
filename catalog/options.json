@@ -593,6 +593,30 @@
       "touches": [".claude/skills/wk-run-factory-driver/"]
     },
     {
+      "id": "check.local-llm-check",
+      "kind": "check",
+      "since": "0.6.0",
+      "title": "Local model server check",
+      "what": "A script that asks the local model server behind the factory's local workers (OpenCode with Unsloth or another OpenAI-compatible server) for its model list, and reports whether it answers, lists the model and has it loaded.",
+      "impact": "Only reads .claude/orchestrator.json and sends one GET request to the server address in it; no prompt is sent and the API key is never printed. Nothing is installed or changed besides the script.",
+      "default": false,
+      "installs": ["templates/scripts/local-llm-check.mjs"],
+      "touches": ["scripts/local-llm-check.mjs"]
+    },
+    {
+      "id": "skill.run-factory-driver-local",
+      "kind": "skill",
+      "since": "0.6.0",
+      "source": "skills/run-factory-driver-local",
+      "installAs": "wk-run-factory-driver-local",
+      "title": "Run the script-driven factory on a local model (experimental)",
+      "what": "Like /wk-run-factory-driver, for workers that run on a local model server: first checks that the server answers with the model loaded (scripts/local-llm-check.mjs), then starts the same script (scripts/factory-run.mjs), waits and reports. Started only by you, with /wk-run-factory-driver-local.",
+      "impact": "Nothing happens until you start it. It does not start or load the model server; if the server is not ready it says so and stops. Pushing works as in /wk-run-factory-driver: in pr mode the script pushes and opens GitHub pull requests, and with factory.pushConfirm ask the skill asks you first. It never merges or deploys.",
+      "default": false,
+      "requires": ["factory-driver", "check.local-llm-check"],
+      "touches": [".claude/skills/wk-run-factory-driver-local/"]
+    },
+    {
       "id": "check.e2e-shots",
       "kind": "check",
       "title": "Screenshot helper",

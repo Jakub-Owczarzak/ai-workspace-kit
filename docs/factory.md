@@ -109,6 +109,9 @@ workers that start clean, without your personal setup ([clean-start.md](clean-st
 `local` mode (the level's default) nothing is pushed. With `factory.mode` `pr` it pushes the branches and opens one
 GitHub pull request per branch, each targeting the branch below it (plain chained PRs, not `gh stack` yet); with
 `factory.pushConfirm` `ask` it first stops with the list, and `--push-approved` continues. `--local` forces a local run.
+For workers on a local model server, start it with `/wk-run-factory-driver-local` instead: it first runs
+`node scripts/local-llm-check.mjs`, which asks the server for its model list and stops with a plain message if the
+server does not answer or the model is not loaded, and then starts the same script.
 Then it watches CI on each pull request, bottom up (`gh pr checks --watch`): a red run goes back to a fixer with the
 cleaned failed log, through the usual checks, review and commit, up to `factory.ciFixAttempts` times per branch; the
 layers above a fixed one are restacked by merge. It never merges or force-pushes, and does not support GitLab yet. Commands in

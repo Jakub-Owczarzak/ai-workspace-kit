@@ -97,9 +97,9 @@
       "id": "local-llm-orchestrator",
       "group": "factory",
       "title": "Local LLM workers for the script-driven factory (experimental)",
-      "what": "An example worker file that lets the script-driven factory use a local model through OpenCode. It needs the script-driven level of the factory (the script), and adds no code of its own.",
-      "impact": "Installs one example file, .claude/orchestrator.opencode.example.json, and the script-driven script if it is not there yet. You copy the example to .claude/orchestrator.json and fill in the placeholders. Experimental: one live run with a local Qwen on a tiny project; a 32K window was just big enough for one small bucket (32.4K tokens used), so expect trouble with larger buckets. Your existing factory is not changed.",
-      "options": ["factory-driver-local-preset"],
+      "what": "An example worker file that lets the script-driven factory use a local model through OpenCode, a script that checks the local model server before a run, and the skill /wk-run-factory-driver-local that runs that check and then starts the factory. It needs the script-driven level of the factory (the script).",
+      "impact": "Installs one example file, .claude/orchestrator.opencode.example.json, the check scripts/local-llm-check.mjs (one GET request to the server address in .claude/orchestrator.json; no prompt is sent and the key is never printed), the skill, and the script-driven script if it is not there yet. You copy the example to .claude/orchestrator.json and fill in the placeholders. Experimental: one live run with a local Qwen on a tiny project; a 32K window was just big enough for one small bucket (32.4K tokens used), so expect trouble with larger buckets. Your existing factory is not changed.",
+      "options": ["factory-driver-local-preset", "check.local-llm-check", "skill.run-factory-driver-local"],
       "controls": {}
     },
     {

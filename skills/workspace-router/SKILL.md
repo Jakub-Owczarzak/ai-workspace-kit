@@ -54,6 +54,7 @@ what order things are true. Fill the tables in section 2 for this project (the s
 | `e2e-tests` | Adding, running or fixing end-to-end UI tests, or a pull request needs screenshots (only when `tests.e2e` is not `off`) |
 | `run-factory` | Only when the user starts it by hand: carry an approved plan through build, review, commit and (when `factory.mode` is `pr`) pull requests and CI |
 | `run-factory-driver` | Only when the user starts it by hand: start the script-driven factory (`scripts/factory-run.mjs`) on an approved plan and report its result; in pr mode it pushes and opens GitHub pull requests, asking first when factory.pushConfirm is ask |
+| `run-factory-driver-local` | Only when the user starts it by hand: the same script-driven factory for workers on a local model server; it first checks with `scripts/local-llm-check.mjs` that the server answers with the model loaded |
 
 ### 2.2 Project skills (add rows for this project)
 
