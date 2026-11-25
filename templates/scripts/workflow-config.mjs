@@ -83,7 +83,7 @@ export const CONTROL_SPECS = {
     allowed: ['single', 'stack'],
     env: 'FACTORY_PR_LAYOUT',
     description:
-      'how a multi-bucket plan becomes pull requests (single = one PR for the whole plan, stack = one layer per bucket: `gh stack` on GitHub, chained merge requests on GitLab, one PR per bucket where stacking is unavailable)',
+      'how a multi-bucket plan becomes pull requests (single = one PR for the whole plan, stack = one layer per bucket, all the pull requests of a run in one stack merged from the bottom up: `gh stack` on GitHub, chained merge requests on GitLab, pull requests chained by their base branches where the extension is missing)',
   },
   'factory.ciFixAttempts': {
     type: 'number',

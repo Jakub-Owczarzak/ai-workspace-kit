@@ -33,6 +33,7 @@ import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSyn
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { loadWorkflowConfig } from './workflow-config.mjs';
+import { parseDesignLine } from './design-guard.mjs';
 
 const FACTORY_DIR = join('.claude', 'factory');
 
@@ -93,8 +94,13 @@ export function bucketPlanProblems(planText, buckets = parseBucketMap(planText).
     const label = `Bucket ${bucket.id} (${bucket.name})`;
     if (!block) {
       problems.push(`${label} has no plan in PLAN.md. Write its goal, steps and "Done when" (and get them approved) before a factory run.`);
-    } else if (!/done when/i.test(lines.slice(block.start, block.end).join('\n'))) {
-      problems.push(`${label} has a plan in PLAN.md but no "Done when" line. Add the acceptance criteria before a factory run.`);
+    } else {
+      const text = lines.slice(block.start, block.end).join('\n');
+      if (!/done when/i.test(text)) problems.push(`${label} has a plan in PLAN.md but no "Done when" line. Add the acceptance criteria before a factory run.`);
+      // A bucket that implements a design must say where the design is, so every screenshot can be compared with it.
+      const design = parseDesignLine(text);
+      if (!design && /[\w./\\-]*design[\w./\\-]*\.(?:png|jpe?g|webp)/i.test(text)) problems.push(`${label} names design images but has no "Design: <folder>" line, so the factory cannot check the build against all of the design. Add "- Design: <folder of the reference images>" (screenshots and references are paired by viewport and theme, e.g. home-web-1440-light.png with web-1440-light.png).`);
+      if (design && !/^\s*-\s*E2E:\s*yes\b/im.test(text)) problems.push(`${label} has a "Design:" line but is not marked "E2E: yes", so it would produce no screenshots to compare with the design. Mark it "- E2E: yes".`);
     }
   }
   return problems;

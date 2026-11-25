@@ -79,7 +79,9 @@ The preflight lists the buckets still to build. For each one:
 1. **Branch.** Name it `factory/<id>-<short-name>` (lower case, hyphens). Do this from the branch the run started on.
    - `prLayout` `single`: one branch for the whole plan, `factory/<plan-name>`, made once.
    - `prLayout` `stack`: **[host: branches]**. Without a stack tool, `git switch -c <branch>` from the previous
-     bucket's branch (the first one from the start branch); each PR will target the branch below it.
+     bucket's branch (the first one from the start branch); each PR will target the branch below it. The pull requests
+     of one run are always one stack (the rule is at the top of `references/github.md`, with GitHub's links): never
+     open independent PRs for the buckets of one run.
 2. **Build.** Start the `factory-builder` subagent with the bucket id, the project commands (and the e2e command for an
    `E2E: yes` bucket), the rules in force, the `factory.untrustedText` value, and the handoff path `.claude/factory/handoff/<id>.md`. It gets its own plan
    with `node scripts/factory-guard.mjs plan-excerpt --bucket <id>`: do not print that excerpt and paste it into the
@@ -101,6 +103,9 @@ The preflight lists the buckets still to build. For each one:
      browser, no emulator, no device), stop (section 4) and name what is missing; never go on without it.
    - After a passing run, copy the PNGs from `e2e-out/` into `.claude/factory/shots/<id>/` (git-ignored), so a later
      bucket cannot overwrite them. A bucket that is not marked `E2E: yes` runs no e2e tests and takes no screenshots.
+   - **A bucket with a `Design: <folder>` line** implements a design. Every screenshot must be checked against the
+     reference of its own viewport and theme (`web-1440-light.png` with `home-web-1440-light.png`): see the design check
+     in step 5. If the folder has no reference images, or the bucket made no screenshots, stop (section 4).
 4. **Update `PLAN.md`** now, before the review: set the bucket's status to `done: <one line>` and add any decision made. The
    plan goes in the same commit as the work, and doing it first means the tree that is reviewed is the tree that is
    committed (the commit hook may still add a changelog line after it).
@@ -109,6 +114,16 @@ The preflight lists the buckets still to build. For each one:
    as `e2e-out/`, `node_modules/` or build output must not go in, and a leftover from another branch's run shows up as
    untracked after a switch) together with `node scripts/check-review-gate.mjs --staged`, and if there is no clean record
    start the `reviewer` subagent (give it the handoff path with the bucket and the `factory.untrustedText` value).
+   - **The design check, for a bucket with a `Design:` line.** Before the review run
+     `node scripts/design-guard.mjs pairs --shots .claude/factory/shots/<id> --refs <the Design folder> --docs <folder>/README.md`
+     (add `--only <prefix*,prefix*>` for the line's `screenshots:` list). It prints which screenshot goes with which
+     reference (same viewport, same theme), any screenshot without a reference or reference without a screenshot, and any
+     written rule that may contradict the references ("always dark" while light references exist). Give the reviewer that
+     list: it must open both images of every pair and list them under `Compared:`. When it returns, save its report to a
+     file and run `node scripts/design-guard.mjs verify --review <file> --shots ... --refs ...` (or `--review -` with the
+     report on standard input). Exit 1 means the review left a pair out or claimed a reference does not exist: send the
+     printed problems back to the reviewer, at most 2 more times, then stop (section 4). A finding tagged
+     `[spec-conflict]` (the written spec and an image disagree) is never fixed by a builder: stop and ask the user.
    - **No known bug leaves this step.** Have a builder fix every blocking finding **and** every `[bug]` finding (a race, a
      missed case, a broken test, an accessibility failure), and anything wrong you noticed yourself. Only `[nit]` findings
      (style, naming, taste) may stay; list them in the PR. Do not defer a bug to the PR text.

@@ -26,6 +26,23 @@ change itself from the diff and the files, not from the handoff's own claims.
 4. Walk the checklist in `REVIEW.md` in order and note each finding with `file:line`, what is wrong, why it
    matters, and a suggested fix in words.
 
+## When the bucket implements a design
+
+If the bucket's plan has a `Design: <folder>` line, or the caller lists design images and screenshots, the images are the
+design and the written spec (a README, the plan text, a code comment) is only a description of them.
+
+- **Open both images of every pair the caller lists** (the screenshot and the reference of the same viewport and the same
+  theme), with the Read tool, and compare them. Never compare a light screenshot with a dark reference, or the reverse.
+  Opening them is part of the review, not an optional look: a pair you could not open is a blocking finding, not "unverified".
+- **List every pair** in a block that starts with the line `Compared:`, one line each:
+  `- <screenshot> <-> <reference>: <what you saw>`. The script checks this list and the files you really opened, and sends
+  a review that leaves a pair out back to you.
+- **Never write that a reference does not exist** (for example "there is no light reference") without listing the design
+  folder first (Glob). The script checks that claim too.
+- **When the written spec and an image disagree**, or two written rules disagree (text says "always dark" and the light
+  reference shows light), do not choose and do not follow the text: report a blocking finding tagged `[spec-conflict]`
+  that names both statements with their `file:line`. The user decides.
+
 ## Limits you keep
 
 - **Read only.** With Bash you may run: `git status`, `git diff`, `git log`, `git show`, `git ls-files`, `git rev-parse`,
@@ -67,6 +84,9 @@ naming or taste. Anything that makes the software do the wrong thing is a [bug],
 call it blocking. A problem in code this change did not touch is [pre-existing], whatever its kind: list it, but it
 is not this change's to fix and never counts as blocking.
 1. [bug|nit|pre-existing] <file:line>  <...>
+
+Compared: (only when the bucket implements a design)
+- <screenshot> <-> <reference>: <what you saw>
 
 Not checked: <what you could not or did not verify>
 

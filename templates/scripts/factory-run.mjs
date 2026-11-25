@@ -51,13 +51,16 @@
 // reviewer to look at.
 import { spawn, spawnSync } from 'node:child_process';
 import { appendFileSync, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { delimiter, dirname, isAbsolute, join } from 'node:path';
+import { basename, delimiter, dirname, isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { buildReport, bucketE2e, cleanCiLog, e2eCommand, handoffPath, handoffProblems, isProtectedBranch, planExcerpt, preflight, projectCommands, recordBaseline, writeFactoryText, writeReport } from './factory-guard.mjs';
 import { loadWorkflowConfig } from './workflow-config.mjs';
+import { designPairs, designWarnings, filesRead, listImages, onlyFilter, parseDesignLine, verifyReview } from './design-guard.mjs';
 
 const FACTORY_DIR = join('.claude', 'factory');
 const MAX_FIX_ROUNDS = 3;
+// How many times a review that did not cover the whole design is asked again before the run stops (scripts/design-guard.mjs).
+const MAX_DESIGN_ASKS = 2;
 const DEFAULT_TIMEOUT_SECONDS = 900;
 // A local worker is meant for a small context window (the design target is 32K, a prompt of about 25K tokens or less).
 const DEFAULT_LOCAL_PROMPT_TOKENS = 25000;
@@ -905,12 +908,47 @@ async function run({ root, env, out, pushApproved, ghCommand, ciWaitMs, ciTimeou
     // What the reviewer checks beyond the diff: the prose of "Verify by", the e2e screenshots, which files are this bucket's,
     // the existing tests it changed and, from the second round on, the earlier review.
     const verify = verifyBy(planExcerpt(planText, id));
+    // The design this bucket implements: a `Design: <folder> (screenshots: <prefix*>, ...)` line of its plan block. The script
+    // pairs each screenshot with the reference of the same viewport and theme, and the review must compare every pair
+    // (scripts/design-guard.mjs); the written spec is checked against the references too.
+    const designLine = parseDesignLine(planExcerpt(planText, id));
+    const designRefs = designLine ? listImages(join(root, designLine.dir)) : [];
+    const designDocs = designLine
+      ? [...['README.md'].map((name) => join(root, designLine.dir, name)).filter((file) => existsSync(file)).map((file) => ({ file: `${designLine.dir}/${basename(file)}`, text: readFileSync(file, 'utf8') })), { file: 'PLAN.md', text: planExcerpt(planText, id) }]
+      : [];
+    const designShots = () => (entry.shots ?? []).filter(onlyFilter(designLine?.only ?? [])).map((file) => join(root, file));
+    const designOn = () => Boolean(designLine && designRefs.length && entry.shots?.length);
+    let designFeedback = '';
+    const designText = () => {
+      if (!designOn()) return '';
+      const pairs = designPairs({ shots: designShots(), refs: designRefs });
+      const warnings = designWarnings({ docs: designDocs, refs: designRefs });
+      const names = (files) => files.map((file) => basename(file)).join(', ');
+      return [
+        `\n\nThe design this bucket implements is in ${designLine.dir}. The script pairs each screenshot with the reference of the SAME viewport and theme. Open BOTH images of every pair, compare them, and list each pair in a block that starts with the line \`Compared:\`, one line each: \`- <screenshot> <-> <reference>: <what you saw>\`. The script checks that list and the files you really opened: a review that leaves a pair out is sent back, and a light screenshot is never compared with a dark reference.`,
+        pairs.compare.map((item) => `- ${item.viewport} ${item.theme}: ${names(item.shots)} <-> ${names(item.refs)}`).join('\n'),
+        pairs.uncovered.length ? `No reference exists for ${pairs.uncovered.map((item) => `${item.viewport} ${item.theme}`).join(', ')}: report that as a blocking finding.` : '',
+        pairs.unchecked.length ? `The build has no screenshot for ${pairs.unchecked.map((item) => `${item.viewport} ${item.theme}`).join(', ')}: report that as a blocking finding.` : '',
+        warnings.length ? `The script found written rules that may contradict the references:\n${warnings.map((warning) => `- ${warning}`).join('\n')}\n` : '',
+        'If a written rule and a reference image disagree, or two written rules disagree, do not choose between them: report a blocking finding tagged `[spec-conflict]`, naming both. The image is the design; the text is only a description of it.',
+      ].filter(Boolean).join('\n');
+    };
+    const reviewReads = () => {
+      try {
+        return filesRead(readFileSync(join(root, FACTORY_DIR, 'logs', `${String(id).replace(/[^\w.-]+/g, '-')}-reviewer-${entry.calls.reviewer}.log`), 'utf8'));
+      } catch {
+        return null;
+      }
+    };
+    const checkDesign = () => verifyReview({ reviewText: lastText, shots: designShots(), refs: designRefs, docs: designDocs, reads: reviewReads() });
     const lines = (result) => result.stdout.split(/\r?\n/).filter(Boolean);
     const stagedFiles = () => lines(git(root, ['diff', '--cached', '--name-only']));
     const editedTests = () => lines(git(root, ['diff', '--cached', '--name-status'])).filter((line) => /^[MR]/.test(line)).map((line) => line.split('\t').at(-1)).filter((file) => TEST_FILE.test(file));
     const reviewChecklist = () => [
       verify.line ? `\n\nThe bucket's "Verify by" line: ${verify.line}\nThe script ran ${verify.commands.length ? `these commands from it, and they passed: ${verify.commands.map((command) => `\`${command}\``).join(', ')}` : 'no command from it'}. Check every other item of that line yourself (read the code, run read-only commands). An item about what the product does or how the code is (a screen, a behaviour, a file) that is not met is a blocking finding. An item about what the builder had to show or report (a test seen failing first, an output or count to report) is checked against the handoff's evidence; when the handoff gives none, write it as a [nit] marked "unverified", not as a blocking finding, because nobody can prove it after the fact. An item you cannot check with the tools you have (a visual comparison, a screenshot, a real device or browser) is not "not met": write it as a [nit] marked "unverified", and say what you did check instead (for example the structure, text and values against the design through its tools).` : '',
       entry.shots?.length ? `\n\nScreenshots of the end-to-end test of this bucket (open one or two and check they show what the bucket promised; one that does not is a blocking finding):\n${entry.shots.map((file) => `- ${file}`).join('\n')}` : '',
+      designText(),
+      designFeedback ? `\n\nYour previous report was sent back by the script because:\n${designFeedback}\nReview the change again, this time opening and comparing every pair, and write the whole report again.` : '',
       `\n\nThe files of this bucket (staged): ${stagedFiles().join(', ') || '(none)'}. A problem you find in any other file is old code: list it under Other findings as \`[pre-existing] <file:line> ...\`. It is never blocking and never a [bug] of this bucket, and the script sends it to no fixer; it is reported to the user.`,
       editedTests().length ? `\n\nExisting test files this bucket changed: ${editedTests().join(', ')}. Check that each was not weakened (an assertion removed or loosened, a test skipped or deleted, an expected value changed to match wrong output); a weakened test is a blocking finding.` : '',
       entry.lastReview ? `\n\nThis is review round ${entry.reviewRounds + 1}. The earlier review is in ${entry.lastReview}, and the fixer's report is the handoff file. First check that each earlier blocking and [bug] finding is fixed, in a section \`Earlier findings\` with one plain line each, \`- fixed: <finding>\` or \`- not fixed: <finding>\`, without a [bug] or [nit] tag; repeat a finding that is not fixed under Blocking findings or Other findings with its tag. Keep the earlier severities: do not raise an earlier [nit] to [bug] or blocking unless the code it points at changed since. Report new findings for new or changed code, or for a real bug the earlier review missed.` : '',
@@ -1115,10 +1153,37 @@ async function run({ root, env, out, pushApproved, ghCommand, ciWaitMs, ciTimeou
 
       // The review of the staged change by a fresh worker that must not change anything.
       const before = treeFingerprint(root);
-      const failure = await callWorker('reviewer', null);
+      // A bucket that names a design must be able to be checked against it: references to compare with, screenshots to compare.
+      if (designLine && !designRefs.length) return stop(`Bucket ${id}: its plan says "Design: ${designLine.dir}", but that folder has no reference images, so the build cannot be checked against the design.`, '', `What to do next: put the reference images (named like web-1440-light.png) in ${designLine.dir}, or correct the Design line, then start the script again.`);
+      if (designLine && !entry.shots?.length) return stop(`Bucket ${id}: its plan says "Design: ${designLine.dir}", but the bucket produced no screenshots to compare with it.`, '', 'What to do next: mark the bucket `E2E: yes` with tests.e2e on, and make the e2e test save one screenshot per viewport and theme (named like home-web-1440-light.png) in e2e-out/, then start the script again.');
+      designFeedback = '';
+      let failure = await callWorker('reviewer', null);
       if (failure) return stop(`Bucket ${id}: ${failure.reason}`, failure.details);
       if (treeFingerprint(root) !== before) return stopAndRestart(`Bucket ${id}: the reviewer changed files or the index; a reviewer must only read. Look at git status before running again.`, lastText);
+      // The design check: the review must have compared every viewport and theme, and really opened the pictures.
+      let designCheck = designOn() ? checkDesign() : null;
+      let designAsks = 0;
+      while (designCheck && !designCheck.ok && designAsks < MAX_DESIGN_ASKS) {
+        designAsks += 1;
+        designFeedback = designCheck.problems.map((problem) => `- ${problem}`).join('\n');
+        out(`Bucket ${id}: the review did not cover the design (${designCheck.problems.length} problem(s)); asking the reviewer again (${designAsks} of ${MAX_DESIGN_ASKS}).`);
+        failure = await callWorker('reviewer', null);
+        if (failure) return stop(`Bucket ${id}: ${failure.reason}`, failure.details);
+        if (treeFingerprint(root) !== before) return stopAndRestart(`Bucket ${id}: the reviewer changed files or the index; a reviewer must only read. Look at git status before running again.`, lastText);
+        designCheck = checkDesign();
+      }
+      if (designCheck && !designCheck.ok) {
+        writeFactoryText(join(root, FACTORY_DIR, 'review', `${String(id).replace(/[^\w.-]+/g, '-')}-${entry.calls.reviewer}.md`), lastText);
+        return stop(`Bucket ${id}: the reviewer did not compare the whole design after ${MAX_DESIGN_ASKS} more tries, so the review cannot be trusted.`, designCheck.problems.map((problem) => `- ${problem}`).join('\n'), 'What to do next: look at the screenshots and the design images yourself, or start the script again to have the reviewer try once more.');
+      }
+      for (const warning of designCheck?.warnings ?? []) out(`Bucket ${id}: design warning: ${warning}`);
       const review = parseReview(lastText, { tracked: lines(git(root, ['ls-files'])), changed: stagedFiles() });
+      // A conflict between the written spec and the design is for the user to decide, never for a fixer.
+      const conflicts = lastText.split(/\r?\n/).filter((line) => /\[spec-conflict\]/i.test(line));
+      if (conflicts.length) {
+        writeFactoryText(join(root, FACTORY_DIR, 'review', `${String(id).replace(/[^\w.-]+/g, '-')}-${entry.calls.reviewer}.md`), lastText);
+        return stop(`Bucket ${id}: the reviewer found a conflict between the written spec and the design, which only you can decide.`, conflicts.map((line) => line.trim()).join('\n'), 'What to do next: decide which is right, the design image or the text; correct the wrong one (the design pack or PLAN.md), then start the script again.');
+      }
       if (review.blocking === null) return stop(`Bucket ${id}: the reviewer's report has no "Blocking: <number>" line, so it cannot be recorded.`, lastText);
       const findings = writeFactoryText(join(root, FACTORY_DIR, 'review', `${String(id).replace(/[^\w.-]+/g, '-')}-${entry.calls.reviewer}.md`), lastText);
       // Findings in old code are kept for the user (the finish summary, later the PR text), never sent to a fixer.
@@ -1287,7 +1352,10 @@ export function pushAndOpen({ root, state, pre, control, pushApproved, host, out
   // Only branches that differ from the remote are pushed; each push needs the user's yes when factory.pushConfirm is ask.
   const remoteSha = (branch) => git(root, ['ls-remote', 'origin', `refs/heads/${branch}`]).stdout.split(/\s/)[0] || null;
   const toPush = plan.filter((item) => remoteSha(item.branch) !== git(root, ['rev-parse', item.branch]).stdout.trim());
-  if (!toPush.length && plan.every((item) => state.prs[item.branch])) return { pushed: [] };
+  if (!toPush.length && plan.every((item) => state.prs[item.branch])) {
+    stackPass({ root, state, plan, host, out, start });
+    return { pushed: [] };
+  }
   if (toPush.length && control('factory.pushConfirm') === 'ask' && !pushApproved) {
     const list = toPush.map((item) => (state.prs[item.branch]
       ? `- ${item.branch}: new commits on pull request #${state.prs[item.branch].number} (last: "${git(root, ['log', '-1', '--format=%s', item.branch]).stdout.trim()}")`
@@ -1338,7 +1406,73 @@ export function pushAndOpen({ root, state, pre, control, pushApproved, host, out
     writeState(root, state);
     out(`${item.branch}: pushed; pull request ${state.prs[item.branch].url} (base ${item.base})`);
   }
+  stackPass({ root, state, plan, host, out, start });
   return { pushed };
+}
+
+const STACK_START = '<!-- factory-stack:start -->';
+const STACK_END = '<!-- factory-stack:end -->';
+const STACK_DOCS = 'https://docs.github.com/en/pull-requests/reference/stacked-pull-requests';
+
+/** The "Stack" section of one pull request body: its layer, the other layers and the order to merge them in. */
+export function stackSection(layers, index) {
+  const order = layers.map((layer) => `#${layer.number}`).join(', then ');
+  const rows = layers.map((layer, position) => `| ${position + 1} | #${layer.number} ${layer.title}${position === index ? ' (this pull request)' : ''} |`);
+  return [
+    STACK_START,
+    '## Stack',
+    '',
+    `This pull request is layer ${index + 1} of ${layers.length} of one stack. The layers build on each other, so merge them from the bottom up: ${order}. Each layer targets the branch of the layer below it. How GitHub shows and merges a stack: ${STACK_DOCS}`,
+    '',
+    '| Layer | Pull request |',
+    '|---|---|',
+    ...rows,
+    STACK_END,
+  ].join('\n');
+}
+
+/** The body with the stack section added, or replaced when it has one already (line endings compared as LF). */
+export function withStackSection(body, section) {
+  const text = String(body ?? '').replace(/\r\n/g, '\n');
+  const pattern = new RegExp(`${STACK_START}[\\s\\S]*?${STACK_END}`);
+  return pattern.test(text) ? text.replace(pattern, section) : `${text.replace(/\s+$/, '')}\n\n${section}\n`;
+}
+
+/**
+ * After the pull requests exist: puts the stack section into each body and links the branches into a GitHub stack
+ * (`gh stack link`, which takes the open pull requests of those branches and corrects their bases). All of it is
+ * best effort: the pull requests are already stacked by their base branches, so a failure only says so.
+ */
+function stackPass({ root, state, plan, host, out, start }) {
+  if (plan.length < 2 || !plan.every((item) => state.prs[item.branch])) return;
+  const layers = plan.map((item) => ({ number: state.prs[item.branch].number, title: item.title }));
+  plan.forEach((item, index) => {
+    const number = state.prs[item.branch].number;
+    const viewed = host(['pr', 'view', String(number), '--json', 'body']);
+    let current = '';
+    try {
+      current = JSON.parse(viewed.stdout || '{}').body ?? '';
+    } catch {
+      current = '';
+    }
+    if (viewed.status !== 0) return out(`${item.branch}: could not read pull request #${number}, so its stack section was not added.`);
+    const next = withStackSection(current, stackSection(layers, index));
+    if (next === String(current).replace(/\r\n/g, '\n')) return;
+    const file = writeFactoryText(join(root, FACTORY_DIR, `pr-body-${slug(item.branch)}.md`), next);
+    const edited = host(['pr', 'edit', String(number), '--body-file', file]);
+    if (edited.status !== 0) out(`${item.branch}: could not add the stack section to pull request #${number}.`);
+  });
+  const branches = plan.map((item) => item.branch);
+  if (state.stack?.linked && JSON.stringify(state.stack.branches) === JSON.stringify(branches)) return;
+  const linked = host(['stack', 'link', '--base', start, ...branches]);
+  if (linked.status === 0) {
+    state.stack = { linked: true, branches };
+    writeState(root, state);
+    out(`Linked ${branches.length} pull requests into a GitHub stack (gh stack link).`);
+  } else {
+    const why = `${linked.stderr ?? ''}${linked.stdout ?? ''}`.trim().split(/\r?\n/)[0] || `exit ${linked.status}`;
+    out(`The pull requests are stacked by their base branches but not linked as a GitHub stack: gh stack link failed (${why}). To link them by hand: gh stack link --base ${start} ${branches.join(' ')}`);
+  }
 }
 
 // Words in a CI log that mean a person outside the run has to approve something (a protected environment, a first-time

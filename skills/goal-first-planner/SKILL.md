@@ -61,6 +61,13 @@ Break the work into small, agile buckets. Rules:
 
 Present as a short table: `# | Bucket | Output | Why this order`. Get approval.
 
+**The buckets of one plan become one stack of pull requests.** When the factory runs the plan, bucket 1's pull request
+targets the branch the run started on and each next bucket's targets the branch of the bucket before it, so they are
+reviewed one layer at a time and merged from the bottom up, and merging in that order cannot conflict. So put the buckets
+in the order they build on each other, and keep work that does not build on the rest of the plan out of it: a separate
+plan gets its own stack. GitHub's documentation on stacked pull requests:
+https://docs.github.com/en/pull-requests/reference/stacked-pull-requests
+
 ## Phase 4 — Per-bucket loop
 
 For the current bucket, present a plan **before doing it**:
@@ -74,11 +81,18 @@ Done when: <acceptance criteria>
 Verify by: <test, command, demo, or review method>
 TDD: <yes | no — yes when the acceptance criteria are fixed here and a mistake is costly; see the test-discipline rule when the project has it>
 E2E: <yes | no — yes when the bucket changes what a user sees or does and the project uses end-to-end tests (`tests.e2e` is not off); see the e2e-tests skill when the project has it>
+Design: <optional — the folder of the reference images when the bucket implements a design: one image per viewport and theme, named like `web-1440-light.png` and `phone-360-dark.png`; needs E2E: yes. The factory pairs each e2e screenshot with the reference of its own viewport and theme, and the review must compare every pair>
 Review focus: <optional — failure modes this plan implies that no step tests>
 Consumes / Produces: <optional — what this bucket needs from earlier ones and hands to later ones>
 Risks / open questions: <bullets>
 Key decisions in this bucket: <each with chosen option + 1-line why + alternative>
 ```
+
+**When a bucket implements a design, the images are the design.** Put the reference images in one folder, one per viewport
+and theme, and name that folder on the bucket's `Design:` line. Before writing any rule about the design in the plan or a
+README ("the phones are always dark"), open the image of every theme and viewport and check the rule against each one; a
+rule that holds in one image and not in another is a spec conflict to settle with the user now, not a sentence to write.
+The factory stops on a rule that contradicts a reference.
 
 Check the plan twice before presenting it: could an engineer who has never seen this conversation implement the change from the plan alone? And, for a plan of code work, is it shorter than the code it describes? (A plan longer than the code has written the code.)
 

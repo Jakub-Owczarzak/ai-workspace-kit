@@ -62,6 +62,8 @@ describe('MCP servers for a clean-start worker', () => {
   });
 });
 
+import { stackSection, withStackSection } from './factory-run.mjs';
+
 const HERE = dirname(fileURLToPath(import.meta.url));
 const DRIVER = join(HERE, 'factory-run.mjs');
 const BUILDER_TEMPLATE = readFileSync(join(HERE, '..', 'agents', 'factory-builder.md'), 'utf8');
@@ -182,9 +184,12 @@ if (args[0] === 'pr' && args[1] === 'create') {
   data.prs.push({ number, url, head: flag('--head'), base: flag('--base'), title: flag('--title'), body: fs.readFileSync(flag('--body-file'), 'utf8') });
   out = url;
 }
-if (args[0] === 'pr' && args[1] === 'edit') { const pr = data.prs.find((item) => String(item.number) === args[2]); pr.base = flag('--base'); pr.body = fs.readFileSync(flag('--body-file'), 'utf8'); }
+if (args[0] === 'pr' && args[1] === 'edit') { const pr = data.prs.find((item) => String(item.number) === args[2]); if (args.includes('--base')) pr.base = flag('--base'); pr.body = fs.readFileSync(flag('--body-file'), 'utf8'); }
 let code = 0;
 let err = '';
+if (args[0] === 'pr' && args[1] === 'view') { const pr = data.prs.find((item) => String(item.number) === args[2]); out = JSON.stringify({ body: pr.body }); }
+// data.stackFail makes "gh stack link" fail the way gh does when the extension is not installed.
+if (args[0] === 'stack' && args[1] === 'link' && data.stackFail) { code = 1; err = 'unknown command "stack" for "gh"'; }
 // CI: data.checks maps a PR number to the results of its next watches ('pass', 'fail' or 'none'); a missing one passes.
 if (args[0] === 'pr' && args[1] === 'checks') {
   if (args.includes('--json')) out = JSON.stringify([{ name: 'test', state: 'FAILURE', link: 'https://github.com/owner/repo/actions/runs/77/job/1' }]);
@@ -315,6 +320,58 @@ process.exit(code);
     assert.ok(project.gh().calls.some((call) => call[0] === 'pr' && call[1] === 'edit'));
   });
 
+  it('adds a Stack section to each pull request and links the branches into a GitHub stack', async () => {
+    const project = prProject();
+    assert.equal((await project.runPr()).status, 'done');
+    const { prs, calls } = project.gh();
+    assert.equal(prs.length, 2);
+    assert.match(prs[0].body, /## Stack\n\nThis pull request is layer 1 of 2 of one stack/);
+    assert.match(prs[1].body, /layer 2 of 2 of one stack/);
+    assert.match(prs[1].body, /merge them from the bottom up: #1, then #2/);
+    assert.match(prs[1].body, /\| 2 \| #2 .* \(this pull request\) \|/);
+    assert.match(prs[0].body, /stacked-pull-requests/);
+    assert.deepEqual(calls.find((call) => call[0] === 'stack' && call[1] === 'link'), ['stack', 'link', '--base', 'main', 'factory/1-alpha', 'factory/2-beta']);
+  });
+
+  it('a run that updates the pull requests again keeps one Stack section per body and links the stack once', async () => {
+    const project = prProject();
+    assert.equal((await project.runPr()).status, 'done');
+    const file = join(project.root, '.claude', 'factory', 'driver-state.json');
+    const state = JSON.parse(readFileSync(file, 'utf8'));
+    delete state.prs;
+    writeFileSync(file, JSON.stringify(state));
+    assert.equal((await project.runPr()).status, 'done');
+    const { prs, calls } = project.gh();
+    for (const pr of prs) assert.equal(pr.body.split('<!-- factory-stack:start -->').length - 1, 1);
+    assert.equal(calls.filter((call) => call[0] === 'stack').length, 1, 'linked once');
+  });
+
+  it('a failed gh stack link is not a stop: the pull requests stay chained and the output says how to link them', async () => {
+    const project = prProject({ ci: { stackFail: true } });
+    const result = await project.runPr();
+    assert.equal(result.status, 'done', JSON.stringify(result));
+    assert.equal(project.gh().prs.length, 2);
+    assert.match(project.gh().prs[1].body, /## Stack/);
+    assert.match(project.output.join('\n'), /not linked as a GitHub stack: gh stack link failed \(unknown command "stack" for "gh"\)/);
+    assert.match(project.output.join('\n'), /gh stack link --base main factory\/1-alpha factory\/2-beta/);
+  });
+
+  it('stackSection lists every layer, marks this one and names the merge order; withStackSection adds or replaces it', () => {
+    const layers = [{ number: 4, title: 'Tokens' }, { number: 5, title: 'Shell' }, { number: 6, title: 'Footer' }];
+    const section = stackSection(layers, 1);
+    assert.match(section, /layer 2 of 3 of one stack/);
+    assert.match(section, /bottom up: #4, then #5, then #6/);
+    assert.match(section, /\| 2 \| #5 Shell \(this pull request\) \|/);
+    assert.doesNotMatch(section, /\(this pull request\).*\n.*\(this pull request\)/);
+    const added = withStackSection('Body\r\n', section);
+    assert.equal(added, `Body\n\n${section}\n`);
+    const replaced = withStackSection(added, stackSection([{ number: 9, title: 'X' }, { number: 10, title: 'Y' }], 0));
+    assert.equal(replaced.split('<!-- factory-stack:start -->').length - 1, 1);
+    assert.match(replaced, /bottom up: #9, then #10/);
+    assert.doesNotMatch(replaced, /#4/);
+    assert.match(replaced, /^Body\n/);
+  });
+
   it('refuses when the base branch is not on the remote, and pushes nothing', async () => {
     const project = prProject();
     git(project.root, 'switch', '-q', '-c', 'feature/start');
@@ -408,6 +465,150 @@ describe('context size of a worker call', () => {
     const records = readFileSync(join(project.root, '.claude', 'factory', 'usage.jsonl'), 'utf8').split('\n').filter(Boolean).map((line) => JSON.parse(line));
     assert.ok(records.every((record) => record.context && 'maxContext' in record.context && 'compactions' in record.context));
     assert.match(renderContext([{ role: 'builder', context: { maxContext: 52310, turns: 80, compactions: 0, drops: 2 } }]), /\| builder \| 1 \| 80 \| 52,310 \| 0 \| 2 \|/);
+  });
+});
+
+describe('the design guard in the review loop (scripts/design-guard.mjs)', () => {
+  // A bucket with `Design: design/home` and `E2E: yes`: the fake e2e saves one screenshot per viewport and theme, the design
+  // folder holds the matching references, and its README says "always dark" (the rule that was wrong in the experiment).
+  const SHOT_NAMES = ['home-web-1440-dark', 'home-web-1440-light', 'home-phone-360-dark', 'home-phone-360-light'];
+  const REF_NAMES = ['web-1440-dark', 'web-1440-light', 'phone-360-dark', 'phone-360-light'];
+  const E2E_SHOTS = `import { mkdirSync, writeFileSync } from 'node:fs';\nmkdirSync('e2e-out', { recursive: true });\nfor (const name of ${JSON.stringify(SHOT_NAMES)}) writeFileSync('e2e-out/' + name + '.png', 'png');\n`;
+  const PAIRS = SHOT_NAMES.map((shot, index) => `- ${shot}.png <-> ${REF_NAMES[index]}.png: same`);
+  const COMPLETE = ['Compared:', ...PAIRS, '', 'Blocking: 0'].join('\n');
+  const claudeRead = (path) => JSON.stringify({ type: 'assistant', message: { content: [{ type: 'tool_use', name: 'Read', input: { file_path: path } }] } });
+  const opencodeRead = (path) => JSON.stringify({ type: 'tool_use', part: { type: 'tool', tool: 'read', state: { status: 'completed', input: { path } } } });
+  const readsOf = (read, names) => names.map((name) => read(name.startsWith('home-') ? `e2e-out/${name}.png` : `design/home/${name}.png`));
+  const ENV_DESIGN = { ...ENV, REVIEW_MODE: 'advisory', TEST_E2E: 'browser' };
+
+  const designProject = ({ scenario = {}, refs = true, e2e = true, saveShots = true } = {}) => {
+    const project = makeProject({ names: ['Alpha'], review: {}, scenario });
+    const plan = readFileSync(join(project.root, 'PLAN.md'), 'utf8').replace('- Done when: file 1.txt exists (Alpha).', `- Done when: file 1.txt exists (Alpha).\n- Design: design/home${e2e ? '\n- E2E: yes' : ''}`);
+    writeFileSync(join(project.root, 'PLAN.md'), plan);
+    writeFileSync(join(project.root, 'AGENTS.md'), '# Demo\n\n## Commands\n\n```\nnode check.mjs   # test\nnode e2e.mjs   # e2e\n```\n');
+    writeFileSync(join(project.root, 'e2e.mjs'), saveShots ? E2E_SHOTS : "import { mkdirSync } from 'node:fs';\nmkdirSync('e2e-out', { recursive: true });\n");
+    if (refs) {
+      mkdirSync(join(project.root, 'design', 'home'), { recursive: true });
+      for (const name of REF_NAMES) writeFileSync(join(project.root, 'design', 'home', `${name}.png`), 'png');
+      writeFileSync(join(project.root, 'design', 'home', 'README.md'), 'The two phones always use the dark palette, in the light theme too.\n');
+    }
+    git(project.root, 'add', '-A');
+    git(project.root, 'commit', '-q', '--amend', '--no-edit');
+    return project;
+  };
+  const reviewerCalls = (project) => project.calls().filter((call) => call.role === 'reviewer');
+  const commits = (project) => git(project.root, 'log', '--oneline').split('\n').length;
+
+  it('tells the reviewer to compare each screenshot with the reference of its own viewport and theme, and shows the README warning', async () => {
+    const project = designProject({ scenario: { '1:reviewer:1': { say: COMPLETE } } });
+    const result = await project.run({ env: ENV_DESIGN });
+    assert.equal(result.status, 'done', JSON.stringify(result));
+    assert.equal(reviewerCalls(project).length, 1);
+    const { prompt } = reviewerCalls(project)[0];
+    assert.match(prompt, /The design this bucket implements is in design\/home/);
+    assert.match(prompt, /- web-1440 light: home-web-1440-light\.png <-> web-1440-light\.png/);
+    assert.match(prompt, /- phone-360 dark: home-phone-360-dark\.png <-> phone-360-dark\.png/);
+    assert.match(prompt, /design\/home\/README\.md:1: .*always use the dark palette.*light references exist/);
+    assert.match(prompt, /\[spec-conflict\]/);
+    assert.ok(project.output.some((line) => /design warning: design\/home\/README\.md:1/.test(line)));
+  });
+
+  it('sends a review that left out a variant back to the reviewer, with the reason, and goes on when the second one is complete', async () => {
+    const project = designProject({ scenario: { '1:reviewer:1': { say: 'Looks fine.\n\nBlocking: 0' }, '1:reviewer:2': { say: COMPLETE } } });
+    const result = await project.run({ env: ENV_DESIGN });
+    assert.equal(result.status, 'done', JSON.stringify(result));
+    assert.equal(reviewerCalls(project).length, 2);
+    assert.match(reviewerCalls(project)[1].prompt, /Your previous report was sent back by the script because:[\s\S]*did not compare web-1440 light/);
+    assert.ok(project.output.some((line) => /asking the reviewer again \(1 of 2\)/.test(line)));
+    assert.equal(commits(project), 2, 'the bucket was committed after the good review');
+  });
+
+  it('stops after two more tries when the review never covers the design, and commits nothing', async () => {
+    const project = designProject({ scenario: { default: { say: 'Looks fine.\n\nBlocking: 0' } } });
+    const result = await project.run({ env: ENV_DESIGN });
+    assert.equal(result.status, 'stopped', JSON.stringify(result));
+    assert.match(JSON.stringify(result), /did not compare the whole design after 2 more tries/);
+    assert.equal(reviewerCalls(project).length, 3, 'the first review and two more tries');
+    assert.equal(commits(project), 1, 'nothing was committed');
+  });
+
+  it('treats the light shot compared with a dark reference as no comparison (the bucket 7 instruction of the experiment)', async () => {
+    const wrong = ['Compared:', '- home-web-1440-dark.png <-> web-1440-dark.png: same', '- home-web-1440-light.png <-> hero-mockup.png: same', '- home-phone-360-dark.png <-> phone-360-dark.png: same', '- home-phone-360-light.png <-> phone-360-light.png: same', '', 'Blocking: 0'].join('\n');
+    const project = designProject({ scenario: { '1:reviewer:1': { say: wrong }, '1:reviewer:2': { say: COMPLETE } } });
+    assert.equal((await project.run({ env: ENV_DESIGN })).status, 'done');
+    assert.match(reviewerCalls(project)[1].prompt, /did not compare web-1440 light/);
+  });
+
+  it('catches the claim "there is no light reference" when light references exist', async () => {
+    const claim = ['Compared:', ...PAIRS, '', 'The light phone is a flat grey; there is no light reference image, so I cannot tell.', '', 'Blocking: 0'].join('\n');
+    const project = designProject({ scenario: { '1:reviewer:1': { say: claim }, '1:reviewer:2': { say: COMPLETE } } });
+    assert.equal((await project.run({ env: ENV_DESIGN })).status, 'done');
+    assert.match(reviewerCalls(project)[1].prompt, /says there is no light reference/);
+  });
+
+  it('stops for the user on a [spec-conflict] finding, and sends nothing to a fixer', async () => {
+    const conflict = ['Compared:', ...PAIRS, '', 'Blocking findings', '1. [spec-conflict] `design/home/README.md:1` says the phones are always dark, but `web-1440-light.png` shows them light.', '', 'Blocking: 1'].join('\n');
+    const project = designProject({ scenario: { '1:reviewer:1': { say: conflict } } });
+    const result = await project.run({ env: ENV_DESIGN });
+    assert.equal(result.status, 'stopped', JSON.stringify(result));
+    assert.match(JSON.stringify(result), /conflict between the written spec and the design, which only you can decide/);
+    assert.equal(project.calls().filter((call) => call.role === 'fixer').length, 0);
+    assert.equal(reviewerCalls(project).length, 1);
+    assert.equal(commits(project), 1);
+  });
+
+  it('stops before any review when the Design folder has no reference images, or the bucket made no screenshots', async () => {
+    const noRefs = designProject({ refs: false });
+    const first = await noRefs.run({ env: ENV_DESIGN });
+    assert.equal(first.status, 'stopped');
+    assert.match(JSON.stringify(first), /that folder has no reference images/);
+    assert.equal(reviewerCalls(noRefs).length, 0);
+    const noShots = designProject({ saveShots: false });
+    const second = await noShots.run({ env: ENV_DESIGN });
+    assert.equal(second.status, 'stopped', JSON.stringify(second));
+    assert.match(JSON.stringify(second), /produced no screenshots to compare/);
+    assert.equal(reviewerCalls(noShots).length, 0);
+  });
+
+  it('refuses at preflight a plan whose Design bucket is not marked E2E: yes, and one that names design images without a Design line', async () => {
+    const noE2e = designProject({ e2e: false });
+    const first = await noE2e.run({ env: ENV_DESIGN });
+    assert.equal(first.status, 'not-ready', JSON.stringify(first));
+    assert.match(JSON.stringify(first), /has a \\"Design:\\" line but is not marked \\"E2E: yes\\"/);
+    assert.equal(noE2e.calls().length, 0, 'no worker was started');
+    const unnamed = makeProject({ names: ['Alpha'], review: {} });
+    const plan = readFileSync(join(unnamed.root, 'PLAN.md'), 'utf8').replace('- Done when: file 1.txt exists (Alpha).', '- Done when: file 1.txt exists (Alpha).\n- Verify by: the page matches `design/home/web-1440-light.png`.\n- E2E: yes');
+    writeFileSync(join(unnamed.root, 'PLAN.md'), plan);
+    git(unnamed.root, 'add', '-A');
+    git(unnamed.root, 'commit', '-q', '--amend', '--no-edit');
+    const second = await unnamed.run({ env: ENV_DESIGN });
+    assert.equal(second.status, 'not-ready', JSON.stringify(second));
+    assert.match(JSON.stringify(second), /names design images but has no \\"Design: <folder>\\" line/);
+  });
+
+  it('rejects a review whose text lists every pair but whose Claude Code log shows a reference was never opened', async () => {
+    const opened = readsOf(claudeRead, ['home-web-1440-dark', 'web-1440-dark', 'home-web-1440-light', 'home-phone-360-dark', 'phone-360-dark', 'home-phone-360-light', 'phone-360-light']);
+    const project = designProject({ scenario: { '1:reviewer:1': { say: [...opened, COMPLETE].join('\n') }, '1:reviewer:2': { say: [...opened, claudeRead('design/home/web-1440-light.png'), COMPLETE].join('\n') } } });
+    const result = await project.run({ env: ENV_DESIGN });
+    assert.equal(result.status, 'done', JSON.stringify(result));
+    assert.equal(reviewerCalls(project).length, 2);
+    assert.match(reviewerCalls(project)[1].prompt, /never opened the light reference \(web-1440-light\.png\)/);
+  });
+
+  it('does the same for an OpenCode log (a local model), and passes when everything was opened', async () => {
+    const all = readsOf(opencodeRead, [...SHOT_NAMES, ...REF_NAMES]);
+    const project = designProject({ scenario: { '1:reviewer:1': { say: [...all.filter((line) => !line.includes('phone-360-light.png') || line.includes('home-phone')), COMPLETE].join('\n') }, '1:reviewer:2': { say: [...all, COMPLETE].join('\n') } } });
+    const result = await project.run({ env: ENV_DESIGN });
+    assert.equal(result.status, 'done', JSON.stringify(result));
+    assert.equal(reviewerCalls(project).length, 2);
+    assert.match(reviewerCalls(project)[1].prompt, /never opened the light reference \(phone-360-light\.png\)/);
+  });
+
+  it('does not touch a bucket that has no Design line', async () => {
+    const project = makeProject({ names: ['Alpha'], review: {} });
+    const result = await project.run({ env: ENV_DESIGN });
+    assert.equal(result.status, 'done', JSON.stringify(result));
+    assert.doesNotMatch(reviewerCalls(project)[0].prompt, /The design this bucket implements/);
   });
 });
 

@@ -142,7 +142,7 @@
       "control": "factory.prLayout",
       "title": "Factory: one PR or a stack",
       "what": "Decides how a plan with several features becomes pull requests.",
-      "impact": "single: one PR for the whole plan. stack: one layer per bucket, each reviewable on its own. On GitHub this uses 'gh stack'; on GitLab it uses chained merge requests; where neither is available it opens one PR per bucket.",
+      "impact": "single: one PR for the whole plan. stack: one layer per bucket, each reviewable on its own; the pull requests of one run are always one stack, merged from the bottom up. On GitHub the layers target each other's branches and are linked into a GitHub stack with 'gh stack' (the script-driven factory runs 'gh stack link'); on GitLab it uses chained merge requests; where the extension is missing the pull requests stay chained by their base branches.",
       "values": {
         "single": "One PR for the whole plan",
         "stack": "One stacked layer per bucket"
@@ -501,12 +501,12 @@
       "id": "factory-core",
       "kind": "agent",
       "title": "Factory guard and builder",
-      "what": "A script that decides whether an automatic delivery run (the factory) may start, lists what is left to build in the plan, counts CI fix attempts against a cap, refuses pushes to the protected branch, and writes a stop report; plus the builder subagent that builds one bucket of the plan in a fresh context.",
+      "what": "A script that decides whether an automatic delivery run (the factory) may start, lists what is left to build in the plan, counts CI fix attempts against a cap, refuses pushes to the protected branch, and writes a stop report; a design guard that pairs every e2e screenshot with the design reference of the same viewport and theme and checks that the review compared each pair; plus the builder subagent that builds one bucket of the plan in a fresh context.",
       "impact": "Only used when the factory is on (factory.mode is local or pr). It never merges or deploys. Keeps its counts and report in .claude/factory/, which is git-ignored. The builder subagent is a Claude Code feature.",
       "default": false,
       "requires": ["check.static"],
-      "installs": ["templates/scripts/factory-guard.mjs", "templates/agents/factory-builder.md"],
-      "touches": ["scripts/factory-guard.mjs", ".claude/agents/factory-builder.md", ".claude/factory/ (git-ignored)"]
+      "installs": ["templates/scripts/factory-guard.mjs", "templates/scripts/design-guard.mjs", "templates/agents/factory-builder.md"],
+      "touches": ["scripts/factory-guard.mjs", "scripts/design-guard.mjs", ".claude/agents/factory-builder.md", ".claude/factory/ (git-ignored)"]
     },
     {
       "id": "factory-driver",

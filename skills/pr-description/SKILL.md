@@ -16,6 +16,10 @@ Run these from the repository root.
 - Base branch: use the project's instructions if they name it. Otherwise take the remote's default
   branch (`git symbolic-ref --short refs/remotes/origin/HEAD`, without `origin/`). If still unclear,
   ask once. The commands below say `BASE`.
+- Stacked pull requests: when the PR is one layer of a stack (it targets another feature branch such as
+  `factory/<n>-...`, not the default branch), `BASE` is that branch below, so the diff shows this layer only. Add a
+  short **Stack** section: which layer this is ("layer 2 of 3"), the other pull requests, and "merge from the bottom
+  up". GitHub's documentation: https://docs.github.com/en/pull-requests/reference/stacked-pull-requests
 - `git branch --show-current`: the branch name. If the project's branch names carry a ticket id
   (for example `feat/ABC-123-short-name`), use it in the title.
 - `git log --oneline BASE..HEAD`: the commits.

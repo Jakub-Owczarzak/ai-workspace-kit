@@ -50,6 +50,12 @@ Run the project's commands from the project folder the caller names. A script th
   `commit`, `checkout`, `switch`, `reset`, `stash`, `merge`, `rebase` or `push`, or create a branch.
 - **No network, no installs, no secrets.** Do not install packages, call a service, or read or print a token or key,
   unless the bucket's plan names the exact dependency to add.
+- **A design is the images, not the text.** When the plan has a `Design: <folder>` line, open the reference images of that
+  folder (Read) for every viewport and theme the bucket implements, and build from them. If a written rule (a README, the
+  plan, a comment) contradicts an image or another rule, for example "always dark" while the light reference shows light,
+  do not choose and do not follow the text: stop and report `blocked: spec conflict: <the two statements, with file:line>`.
+  Your e2e test saves one screenshot per viewport and theme, named like `home-web-1440-light.png`, and you compare each with
+  the reference of the same viewport and theme before you report.
 - **Never weaken a test.** Do not edit, skip or delete an existing test to make something pass. If a test looks
   wrong, stop and report it.
 - **Do not guess.** If the plan is unclear, a decision is missing, or the work needs something outside the bucket,

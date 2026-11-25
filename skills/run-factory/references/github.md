@@ -5,6 +5,18 @@ Needs the `gh` command, logged in. `gh stack` (an extension, v0.3.0 when tested)
 
 Each heading is a **[host: ...]** step named in `SKILL.md`. Commands are run from the project root.
 
+## The rule: one run is one stack
+
+The pull requests of one run are always **one stack**. The first targets the branch the run started on, each next one
+targets the branch of the layer below it, and a person merges them from the bottom up (each layer contains the one
+below it, so that order cannot conflict). Never open independent pull requests for the buckets of one plan; work that
+does not build on the other buckets goes in its own plan, with its own stack. A stack needs all branches in one
+repository. GitHub documents it here (a preview feature):
+[creating stacked pull requests](https://docs.github.com/en/pull-requests/how-tos/create-pull-requests/creating-stacked-pull-requests),
+[reference](https://docs.github.com/en/pull-requests/reference/stacked-pull-requests),
+[`gh stack` commands](https://docs.github.com/en/pull-requests/reference/stacked-prs-cli-commands). Every PR body says
+which layer it is and the merge order (a **Stack** section: "layer 2 of 3, merge bottom first, #4, then #5, then #6").
+
 ## branches
 
 - `prLayout` `stack` and `gh stack` installed: the first bucket `gh stack init <branch>`, the next ones
@@ -21,6 +33,9 @@ Each heading is a **[host: ...]** step named in `SKILL.md`. Commands are run fro
 - `stack` with `gh stack`: `gh stack submit --auto --open`. This cannot set a body.
 - Otherwise, for each branch from the bottom up: `git push -u origin <branch>`, then
   `gh pr create --base <branch below, or the default branch> --head <branch> --title "<title>" --body-file <file>`.
+  When the last one exists and `gh stack` is installed, link them into a GitHub stack, bottom to top:
+  `gh stack link --base <start branch> <branch-1> <branch-2> ...`. If that fails, the pull requests are still stacked by
+  their base branches; say so.
 
 ## description
 

@@ -178,6 +178,27 @@ describe('bucketPlanProblems', () => {
     assert.doesNotMatch(FILLED_PLAN, /Bucket 1:/);
     assert.deepEqual(bucketPlanProblems(FILLED_PLAN), []);
   });
+
+  describe('designs', () => {
+    const plan = (lines) => `## Bucket map\n\n| # | Bucket | Output | Status |\n|---|---|---|---|\n| 5 | Hero | x | todo |\n\n## Current bucket\n\n**Bucket 5: Hero**\n- Done when: the hero matches.\n${lines}`;
+    it('asks for a Design line when the bucket names design images without one (the plan of the experiment)', () => {
+      const problems = bucketPlanProblems(plan('- E2E: yes\n- Verify by: the reviewer compares `e2e-out/hero-web-1440-light.png` with `design/home/hero-mockup.png`.\n'));
+      assert.equal(problems.length, 1);
+      assert.match(problems[0], /Bucket 5 \(Hero\) names design images but has no "Design: <folder>" line/);
+    });
+    it('accepts a bucket with a Design line and E2E: yes, with or without a screenshot filter', () => {
+      assert.deepEqual(bucketPlanProblems(plan('- Design: design/home\n- E2E: yes\n- Verify by: `design/home/web-1440-light.png`\n')), []);
+      assert.deepEqual(bucketPlanProblems(plan('- Design: design/home (screenshots: home-*, hero-*)\n- E2E: yes\n')), []);
+    });
+    it('asks for E2E: yes when a bucket has a Design line but would make no screenshots', () => {
+      const problems = bucketPlanProblems(plan('- Design: design/home\n- E2E: no\n'));
+      assert.equal(problems.length, 1);
+      assert.match(problems[0], /has a "Design:" line but is not marked "E2E: yes"/);
+    });
+    it('says nothing about a bucket that mentions no design image and has no Design line', () => {
+      assert.deepEqual(bucketPlanProblems(plan('- Verify by: `npm test`\n')), []);
+    });
+  });
 });
 
 describe('bucketE2e', () => {

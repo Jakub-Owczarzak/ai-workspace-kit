@@ -83,6 +83,15 @@ After a finished run, `.claude/factory/summary.md` holds the script's own summar
   word: a gate that wants an independent review will ask for one at push time.
 - Any line starting with `Warning:`, word for word.
 - What reached the remote: the `Done:` line says whether branches were pushed. Nothing was merged.
+- The stack: in pr mode all the pull requests of the run are **one stack**, merged from the bottom up (each targets the
+  branch of the layer below it; each body has a Stack section). The script links them into a GitHub stack with
+  `gh stack link`: report its line `Linked N pull requests into a GitHub stack`, or, if linking failed, its line
+  `not linked as a GitHub stack` word for word and tell the user that the pull requests are still stacked by their
+  base branches. GitHub's documentation: https://docs.github.com/en/pull-requests/reference/stacked-pull-requests
+- A design bucket (a `Design:` line in its plan): a stop that says the review did not compare the whole design, that a
+  `[spec-conflict]` was found, or that the folder has no references or the bucket no screenshots: show the lines word for
+  word and do not decide. The user corrects the design images, the written rule or the plan, then starts the script again.
+  A `design warning:` line (a written rule that may contradict a reference) goes into the report word for word.
 
 ## Never
 
