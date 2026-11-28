@@ -21,6 +21,13 @@
 //                                                         and entry set for this one commit only (- reads the message on
 //                                                         standard input). For a manager that cannot export variables
 //                                                         and must not repeat one entry: the hook turns a repeat down
+//   node scripts/factory-guard.mjs verify --bucket <id> [--e2e]   Run the project's checks (and the e2e command with --e2e) and
+//                                                         the handoff check, ONE simple command for a manager that must not
+//                                                         write compound shell: prints each exit code, keeps the evidence in
+//                                                         .claude/factory/evidence/<id>.md and, after a passing e2e run, copies
+//                                                         the screenshots to .claude/factory/shots/<id>/. 0 all pass, 1 not
+//   node scripts/factory-guard.mjs borrow-local-files     Copy a git-ignored local file (AGENTS.md) that a fresh worktree does
+//                                                         not have from another worktree of the same repository
 //   node scripts/factory-guard.mjs report --reason <text> [--details-file <file>]   Write .claude/factory/report.md
 //   node scripts/factory-guard.mjs reset                  Forget the attempt counts
 //   node scripts/factory-guard.mjs clean-log [--lines 40] Read a CI log on stdin; print it without color codes, markers
@@ -34,7 +41,7 @@
 // command that cannot run is reported as a problem.
 
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { loadWorkflowConfig } from './workflow-config.mjs';
@@ -595,12 +602,25 @@ export function preflight(root, { env = process.env, run } = {}) {
   const defaultBranch = ask('git', ['symbolic-ref', '--short', 'refs/remotes/origin/HEAD']).stdout.trim().replace(/^origin\//, '');
   if (defaultBranch) result.defaultBranch = defaultBranch;
 
-  const changed = ask('git', ['status', '--porcelain']).stdout.split(/\r?\n/).filter(Boolean).map((line) => line.slice(3).trim());
+  const lines = ask('git', ['status', '--porcelain']).stdout.split(/\r?\n/).filter(Boolean);
+  const changed = lines.map((line) => line.slice(3).trim());
   const planChanged = changed.includes('PLAN.md');
-  const foreign = changed.filter((path) => path !== 'PLAN.md' && !path.replaceAll('\\', '/').startsWith('.claude/factory/'));
+  const outside = lines.filter((line) => {
+    const path = line.slice(3).trim();
+    return path !== 'PLAN.md' && !path.replaceAll('\\', '/').startsWith('.claude/factory/');
+  });
+  // A change to a tracked file is somebody's unfinished work and stops the run. A file git does not know (`??`) is a stray:
+  // the script never stages what was untracked at the start, so it cannot end up in a bucket's commit. It is listed, not a stop.
+  const foreign = outside.filter((line) => !line.startsWith('??')).map((line) => line.slice(3).trim());
+  const strays = outside.filter((line) => line.startsWith('??')).map((line) => line.slice(3).trim());
   if (foreign.length) {
     const shown = foreign.slice(0, 5).join(', ') + (foreign.length > 5 ? `, and ${foreign.length - 5} more` : '');
     problems.push(`There are uncommitted changes outside PLAN.md: ${shown}. Commit or stash them first.`);
+  }
+  if (strays.length) {
+    const shown = strays.slice(0, 5).join(', ') + (strays.length > 5 ? `, and ${strays.length - 5} more` : '');
+    result.strays = strays;
+    notes.push(`Untracked files that are not part of any bucket: ${shown}. They are left alone and never committed; list them under Known gaps.`);
   }
   if (planChanged) notes.push('PLAN.md has uncommitted changes; they will be committed with the first bucket.');
 
@@ -712,11 +732,122 @@ function parseArguments(argv) {
     else if (argv[index] === '--default-branch' && next) options.defaultBranch = argv[(index += 1)];
     else if (argv[index] === '--lines' && next) options.lines = Number(argv[(index += 1)]);
     else if (argv[index] === '--bucket' && next) options.bucket = argv[(index += 1)];
+    else if (argv[index] === '--e2e') options.e2e = true;
     else if (argv[index] === '--message-file' && next) options.messageFile = argv[(index += 1)];
     else if (argv[index] === '--entry' && next) options.entry = argv[(index += 1)];
     else if (argv[index] === '--bump' && next) options.bump = argv[(index += 1)];
   }
   return options;
+}
+
+/** Files git ignores that a project keeps beside its work; a fresh worktree of the repository does not get them. */
+export const LOCAL_FILES = ['AGENTS.md'];
+
+/**
+ * Copies a missing, git-ignored local file (AGENTS.md: the commands and the e2e line the factory reads) from another worktree
+ * of the same repository into this one. Nothing else is touched: a tracked file is the checkout's own, and a file git does
+ * not ignore is not a local setting. Returns the list of { file, from } it copied.
+ */
+export function borrowLocalFiles(root, { files = LOCAL_FILES } = {}) {
+  const git = (args) => spawnSync('git', args, { cwd: root, encoding: 'utf8' });
+  const same = (first, second) => {
+    try {
+      return realpathSync.native(first) === realpathSync.native(second);
+    } catch {
+      return false;
+    }
+  };
+  const others = (git(['worktree', 'list', '--porcelain']).stdout ?? '').split(/\r?\n/).filter((line) => line.startsWith('worktree ')).map((line) => line.slice('worktree '.length).trim());
+  const copied = [];
+  for (const file of files) {
+    if (existsSync(join(root, file))) continue;
+    if (git(['check-ignore', '-q', file]).status !== 0) continue;
+    const from = others.find((dir) => !same(dir, root) && existsSync(join(dir, file)));
+    if (!from) continue;
+    copyFileSync(join(from, file), join(root, file));
+    copied.push({ file, from });
+  }
+  return copied;
+}
+
+const safeId = (id) => String(id).replace(/[^\w.-]+/g, '-');
+
+/**
+ * The verification of one bucket in one call: the handoff check, every project command of AGENTS.md (lint, type check, test,
+ * build) and, with `e2e`, the e2e command. A command that failed at the baseline and fails again is pre-existing and does not
+ * fail the verification. The result is kept as evidence in .claude/factory/evidence/<id>.md, so a claim that a bucket was
+ * verified can be checked against what really ran. After a passing e2e run the screenshots of e2e-out/ are copied to
+ * .claude/factory/shots/<id>/ (the old ones were removed before the run, so a stale picture cannot pass for a new one).
+ */
+export function verifyBucket(root, bucket, { e2e = false, run = defaultRun, timeoutMs = 600000 } = {}) {
+  let agents = '';
+  try {
+    agents = readFileSync(join(root, 'AGENTS.md'), 'utf8');
+  } catch {
+    // No AGENTS.md: no command to run (and an e2e request is reported below).
+  }
+  let baseline = {};
+  try {
+    baseline = JSON.parse(readFileSync(join(root, FACTORY_DIR, 'baseline.json'), 'utf8')).commands ?? {};
+  } catch {
+    // No baseline: every failure counts.
+  }
+  let handoffText = null;
+  try {
+    handoffText = readFileSync(handoffPath(root, bucket), 'utf8');
+  } catch {
+    // Missing handoff: a problem below.
+  }
+  const handoff = handoffText === null ? [`no handoff file for bucket ${bucket} (expected ${handoffPath(root, bucket)}).`] : handoffProblems(handoffText);
+  const results = [];
+  const record = (name, command) => {
+    const result = run(command, { cwd: root, timeoutMs });
+    const output = `${result.stdout ?? ''}${result.stderr ?? ''}`.trimEnd();
+    const exit = result.status ?? 1;
+    return { name, command, exit, tail: output.split(/\r?\n/).slice(-12).join('\n').slice(-1500), preExisting: exit !== 0 && baseline[name] !== undefined && baseline[name].exit !== 0 };
+  };
+  for (const [name, command] of Object.entries(projectCommands(agents))) results.push(record(name, command));
+  let shots = 0;
+  if (e2e) {
+    const command = e2eCommand(agents);
+    const outDir = join(root, 'e2e-out');
+    if (!command) {
+      results.push({ name: 'e2e', command: '(none)', exit: 1, tail: 'AGENTS.md has no line of the Commands block ending with "# e2e".', preExisting: false });
+    } else {
+      if (existsSync(outDir)) for (const file of readdirSync(outDir)) if (/\.png$/i.test(file)) rmSync(join(outDir, file), { force: true });
+      const result = record('e2e', command);
+      results.push(result);
+      if (result.exit === 0 && existsSync(outDir)) {
+        const target = join(root, FACTORY_DIR, 'shots', safeId(bucket));
+        mkdirSync(target, { recursive: true });
+        for (const file of readdirSync(outDir)) {
+          if (!/\.png$/i.test(file)) continue;
+          copyFileSync(join(outDir, file), join(target, file));
+          shots += 1;
+        }
+      }
+    }
+  }
+  const failing = results.filter((result) => result.exit !== 0 && !result.preExisting);
+  const ok = handoff.length === 0 && failing.length === 0;
+  const evidence = join(root, FACTORY_DIR, 'evidence', `${safeId(bucket)}.md`);
+  const text = [
+    `# Verification of bucket ${bucket}`,
+    '',
+    `Recorded ${new Date().toISOString()} by factory-guard.mjs verify. Result: ${ok ? 'all passed' : 'NOT passed'}.`,
+    '',
+    `Handoff: ${handoff.length ? handoff.join(' ') : 'complete and done'}`,
+    '',
+    ...results.flatMap((result) => [`## ${result.name}: ${result.exit === 0 ? 'passes' : result.preExisting ? `fails (exit ${result.exit}), as it did before the run` : `FAILS (exit ${result.exit})`}`, '', `Command: \`${result.command}\``, '', '```', result.tail, '```', '']),
+    ...(e2e ? [`Screenshots copied to .claude/factory/shots/${safeId(bucket)}/: ${shots}`, ''] : []),
+  ].join('\n');
+  try {
+    mkdirSync(dirname(evidence), { recursive: true });
+    writeFileSync(evidence, text);
+  } catch {
+    // Not writable: the result is still printed.
+  }
+  return { ok, results, handoffProblems: handoff, evidence, shots: e2e ? shots : null };
 }
 
 function explainPreflight(result) {
@@ -736,6 +867,24 @@ function main(argv) {
       const result = preflight(options.root);
       console.log(options.json ? JSON.stringify(result, null, 2) : explainPreflight(result));
       return result.ok ? 0 : 1;
+    }
+    case 'verify': {
+      if (!options.bucket) {
+        console.error('verify needs --bucket <id> [--e2e]');
+        return 2;
+      }
+      const result = verifyBucket(options.root, options.bucket, { e2e: options.e2e === true });
+      for (const check of result.results) console.log(`${check.name}: ${check.exit === 0 ? 'passes' : check.preExisting ? `FAILS (exit ${check.exit}), as before the run` : `FAILS (exit ${check.exit})`}  [${check.command}]`);
+      console.log(result.handoffProblems.length ? result.handoffProblems.map((problem) => `handoff: ${problem}`).join('\n') : 'handoff: complete and done');
+      if (result.shots !== null) console.log(`screenshots: ${result.shots} copied to .claude/factory/shots/${String(options.bucket).replace(/[^\w.-]+/g, '-')}/`);
+      for (const check of result.results.filter((item) => item.exit !== 0 && !item.preExisting)) console.log(`--- ${check.name}, last lines ---\n${check.tail}`);
+      console.log(`evidence: ${result.evidence}`);
+      return result.ok ? 0 : 1;
+    }
+    case 'borrow-local-files': {
+      const copied = borrowLocalFiles(options.root);
+      console.log(copied.length ? copied.map((item) => `copied ${item.file} from ${item.from} (a git-ignored local file this worktree did not have)`).join('\n') : 'nothing to copy');
+      return 0;
     }
     case 'attempt': {
       if (!options.key) {
@@ -881,7 +1030,7 @@ function main(argv) {
       return 0;
     }
     default:
-      console.error('usage: factory-guard.mjs preflight | baseline | fast-check | plan-excerpt [--bucket <id>] | handoff-check --bucket <id> | handoff-write --bucket <id> < text | pr-write --branch <id> < text | attempt --key <name> | push-check --branch <name> | commit --message-file <file|-> --entry <text> [--bump <kind>] | report --reason <text> | reset | clean-log [--lines <n>] < log  [--root <dir>]');
+      console.error('usage: factory-guard.mjs preflight | baseline | fast-check | plan-excerpt [--bucket <id>] | handoff-check --bucket <id> | verify --bucket <id> [--e2e] | borrow-local-files | handoff-write --bucket <id> < text | pr-write --branch <id> < text | attempt --key <name> | push-check --branch <name> | commit --message-file <file|-> --entry <text> [--bump <kind>] | report --reason <text> | reset | clean-log [--lines <n>] < log  [--root <dir>]');
       return 2;
   }
 }

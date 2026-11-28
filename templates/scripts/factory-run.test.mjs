@@ -1519,13 +1519,23 @@ describe('a worker program that cannot be started', () => {
 });
 
 describe('what keeps a run from starting', () => {
-  it('stops before any worker when the tree has changes outside PLAN.md', async () => {
+  it('stops before any worker when a tracked file has changes outside PLAN.md', async () => {
     const project = makeProject();
-    writeFileSync(join(project.root, 'stray.txt'), 'x');
+    writeFileSync(join(project.root, 'check.mjs'), '// changed by somebody, not committed\n');
     const result = await project.run();
     assert.equal(result.status, 'not-ready');
-    assert.match(result.problems.join('\n'), /uncommitted changes/);
+    assert.match(result.problems.join('\n'), /uncommitted changes outside PLAN\.md: check\.mjs/);
     assert.equal(project.calls().length, 0);
+  });
+
+  it('goes on past an untracked stray file, and never commits it', async () => {
+    const project = makeProject({ names: ['Alpha'] });
+    writeFileSync(join(project.root, 'stray.txt'), 'left by an earlier run');
+    const result = await project.run();
+    assert.equal(result.status, 'done', project.output.join('\n'));
+    assert.ok(project.calls().length > 0, 'the run started');
+    assert.equal(git(project.root, 'log', '--all', '--name-only', '--format=').includes('stray.txt'), false, 'the stray is in no commit');
+    assert.equal(readFileSync(join(project.root, 'stray.txt'), 'utf8'), 'left by an earlier run', 'and it was left where it was');
   });
 
   it('pr mode without an origin remote is not ready, and nothing is built', async () => {
@@ -2036,6 +2046,87 @@ describe('MCP sources: raw results captured by the script before the first bucke
   };
   const sourceCalls = (project) => project.allCalls().filter((call) => call.role === 'sources');
 
+  // A design node the server calls too large comes back as an outline (no fills, no text styles) with a closing sentence. The
+  // script must not save it as if it were the values: it asks for each part of it on its own.
+  const OUTLINE = [
+    '<frame id="72:18550" name="Visual" x="760" y="96" width="560" height="760">',
+    '  <frame id="72:18551" name="Phone A" x="210" y="0" width="380" height="864" />',
+    '  <frame id="72:18606" name="Phone B" x="0" y="60" width="380" height="864" />',
+    '</frame>',
+  ].join('\n') + 'IMPORTANT: The design was too large to fit into context with get_design_context. Instead you have received a sparse metadata response, you MUST call get_design_context on the IDs of the sublayers to get the full code. Split up the calls to ensure the sublayers do not also exceed the context limit.';
+  const CONTEXT = { ...SOURCE, calls: [{ tool: 'get_design_context', args: { fileKey: 'n5iABADfx4c0Ju4OW6KcmE', nodeId: '72:18550' }, file: 'hero-visual.txt' }] };
+  const PHONE_A = 'export default function PhoneA() { return <div className="bg-[var(--color\\/surface-2,white)] p-[8px]" /> }';
+  const PHONE_B = 'export default function PhoneB() { return <div className="p-[8px]" /> }';
+
+  it('asks for the parts of an outline one by one, keeps the outline as returned and marks it in the index', async () => {
+    const scenario = { 'sources:sources:1': { stdout: [event(OUTLINE)] }, 'sources:sources:2': { stdout: [event(PHONE_A)] }, 'sources:sources:3': { stdout: [event(PHONE_B)] } };
+    const project = makeProject({ names: ['Alpha'], scenario });
+    withSources(project, [CONTEXT]);
+    const result = await project.run();
+    assert.equal(result.status, 'done', project.output.join('\n'));
+    const dir = join(project.root, 'design', 'sources', 'figma');
+    assert.equal(readFileSync(join(dir, 'hero-visual.txt'), 'utf8'), OUTLINE, 'the outline is kept exactly as returned');
+    assert.equal(readFileSync(join(dir, 'hero-visual--72-18551.txt'), 'utf8'), PHONE_A);
+    assert.equal(readFileSync(join(dir, 'hero-visual--72-18606.txt'), 'utf8'), PHONE_B);
+    const index = JSON.parse(readFileSync(join(dir, 'index.json'), 'utf8'));
+    assert.deepEqual(index.calls.map((call) => call.file), ['hero-visual.txt', 'hero-visual--72-18551.txt', 'hero-visual--72-18606.txt']);
+    assert.equal(index.calls[0].sparse, true);
+    assert.deepEqual(index.calls[0].children, ['hero-visual--72-18551.txt', 'hero-visual--72-18606.txt']);
+    assert.equal(index.calls[0].ownValuesSaved, false);
+    assert.equal(index.calls[1].parent, 'hero-visual.txt');
+    assert.equal(sourceCalls(project).length, 3);
+    assert.match(sourceCalls(project)[1].prompt, /72:18551/);
+    assert.match(sourceCalls(project)[2].prompt, /72:18606/);
+    const text = project.output.join('\n');
+    assert.match(text, /hero-visual\.txt is only an outline \(the design is too large\); asking for its 2 parts/);
+    assert.match(text, /1 node\(s\) were too large and came back as outlines \(hero-visual\.txt\)/);
+    assert.match(text, /own fill, padding and radius of the node itself are not/);
+    const given = savedSourcesText(project.root);
+    assert.match(given, /hero-visual\.txt \(\d+ characters\): get_design_context .*ONLY AN OUTLINE/);
+    assert.match(given, /values of its parts are in hero-visual--72-18551\.txt, hero-visual--72-18606\.txt/);
+    assert.doesNotMatch(given, /hero-visual--72-18551\.txt \(\d+ characters\)[^\n]*ONLY AN OUTLINE/, 'a part that came back whole is not marked');
+  });
+
+  it('stops once, before any bucket, when the parts are outlines again and again', async () => {
+    const project = makeProject({ names: ['Alpha'], scenario: { 'sources:sources': { stdout: [event(OUTLINE)] } } });
+    withSources(project, [CONTEXT]);
+    const result = await project.run();
+    assert.equal(result.status, 'stopped');
+    assert.match(result.reason, /came back as an outline only \(the server says the design is too large\), and its parts cannot be asked for: it is already 3 levels below the node of the plan/);
+    assert.equal(sourceCalls(project).length, 8, 'one node, two parts, four parts and the first outline of the third level');
+    assert.equal(project.calls().filter((call) => call.role !== 'sources').length, 0, 'no builder was started');
+    assert.equal(existsSync(join(project.root, 'design', 'sources')), false, 'nothing is published from a half-done retrieval');
+    const report = readFileSync(join(project.root, '.claude', 'factory', 'report.md'), 'utf8');
+    assert.match(report, /list smaller nodes/);
+  });
+
+  it('stops when an outline has no part to ask for', async () => {
+    const leaf = `<frame id="72:18550" name="Visual" x="0" y="0" width="1" height="1" />${OUTLINE.slice(OUTLINE.indexOf('IMPORTANT'))}`;
+    const project = makeProject({ names: ['Alpha'], scenario: { 'sources:sources': { stdout: [event(leaf)] } } });
+    withSources(project, [CONTEXT]);
+    const result = await project.run();
+    assert.equal(result.status, 'stopped');
+    assert.match(result.reason, /its outline lists no part to ask for/);
+    assert.equal(sourceCalls(project).length, 1);
+  });
+
+  it('remembers the asked-for parts: a second start makes only the missing call and never asks for the outline again', async () => {
+    const scenario = { 'sources:sources:1': { stdout: [event(OUTLINE)] }, 'sources:sources:2': { stdout: [event(PHONE_A)] }, 'sources:sources:3': { stdout: [] }, 'sources:sources:4': { stdout: [] } };
+    const project = makeProject({ names: ['Alpha'], scenario });
+    withSources(project, [CONTEXT]);
+    const first = await project.run();
+    assert.equal(first.status, 'stopped');
+    assert.match(first.reason, /hero-visual--72-18606\.txt\) failed 2 times: the worker did not make the call/);
+    assert.equal(sourceCalls(project).length, 4);
+    project.setScenario({ default: { stdout: [event(PHONE_B)] } });
+    const again = await project.run();
+    assert.equal(again.status, 'done', project.output.join('\n'));
+    assert.equal(sourceCalls(project).length, 5, 'only the missing part was asked for again');
+    const dir = join(project.root, 'design', 'sources', 'figma');
+    assert.equal(readFileSync(join(dir, 'hero-visual--72-18606.txt'), 'utf8'), PHONE_B);
+    assert.equal(JSON.parse(readFileSync(join(dir, 'index.json'), 'utf8')).calls.length, 3);
+  });
+
   it('saves the raw result, publishes it with an index, and the first bucket commit carries it', async () => {
     const project = makeProject({ names: ['Alpha'], scenario: { 'sources:sources': { stdout: [event(TREE)] } } });
     withSources(project);
@@ -2139,6 +2230,26 @@ describe('MCP sources: raw results captured by the script before the first bucke
     assert.match(sourceCalls(project)[0].prompt, /tool get_metadata exactly once/);
   });
 
+  it('says which icons of the saved design the plan does not name, and keeps the list in the run state', async () => {
+    const ICONS = '<frame id="72:19984" name="Mobile" x="0" y="0" width="360" height="100">\n  <instance id="72:1" name="icon/check-thin" x="0" y="0" width="14" height="14" />\n  <instance id="72:2" name="icon/zoom-in" x="20" y="0" width="14" height="14" />\n</frame>';
+    const project = makeProject({ names: ['Alpha'], scenario: { 'sources:sources': { stdout: [event(ICONS)] } } });
+    writeFileSync(join(project.root, 'PLAN.md'), `${readFileSync(join(project.root, 'PLAN.md'), 'utf8')}\nIcons: the zoom-in icon.\n`);
+    withSources(project);
+    const result = await project.run();
+    assert.equal(result.status, 'done', project.output.join('\n'));
+    const text = project.output.join('\n');
+    assert.match(text, /the design uses 1 icon\(s\) the plan does not name: check-thin\./);
+    assert.doesNotMatch(text, /does not name: .*zoom-in/);
+    const state = JSON.parse(readFileSync(join(project.root, '.claude', 'factory', 'driver-state.json'), 'utf8'));
+    assert.deepEqual(state.mcpSources.iconsNotInPlan, ['check-thin']);
+  });
+  it('says nothing about icons when the plan names them all or the design has none', async () => {
+    const project = makeProject({ names: ['Alpha'], scenario: { 'sources:sources': { stdout: [event(TREE)] } } });
+    withSources(project);
+    assert.equal((await project.run()).status, 'done', project.output.join('\n'));
+    assert.doesNotMatch(project.output.join('\n'), /icon\(s\) the plan does not name/);
+  });
+
   it('--sources-only saves the sources and builds nothing: no bucket, no branch, exit status done', async () => {
     const project = makeProject({ names: ['Alpha'], scenario: { 'sources:sources': { stdout: [event(TREE)] } } });
     withSources(project);
@@ -2192,6 +2303,102 @@ describe('MCP sources: raw results captured by the script before the first bucke
     const writer = project.allCalls().find((call) => call.role === 'writer').prompt;
     assert.doesNotMatch(writer, /Exact design values/);
     assert.doesNotMatch(sourceCalls(project)[0].prompt, /Exact design values/, 'the retrieval worker has its own short prompt');
+  });
+});
+
+// Autonomous mode (scripts/autonomy.mjs): no permission prompts for a worker that changes files, and a deny list instead of an allowed list.
+describe('autonomous mode: "autonomy": "full" in .claude/orchestrator.json', () => {
+  const configure = (project, change) => {
+    const file = join(project.root, '.claude', 'orchestrator.json');
+    const config = JSON.parse(readFileSync(file, 'utf8'));
+    change(config);
+    writeFileSync(file, JSON.stringify(config));
+    git(project.root, 'add', '-A');
+    git(project.root, 'commit', '-q', '-m', 'orchestrator');
+  };
+  it('replaces the permission flags of a Claude builder with no prompts and the deny list, and leaves the reviewer alone', async () => {
+    const project = makeProject({ names: ['Alpha'], worker: { tool: 'claude' } });
+    configure(project, (config) => {
+      config.autonomy = 'full';
+      config.workers.builder.command.push('--permission-mode', 'acceptEdits', '--allowedTools', 'Bash(git *)');
+    });
+    const result = await project.run();
+    assert.equal(result.status, 'done', project.output.join('\n'));
+    const builder = project.allCalls().find((call) => call.role === 'builder');
+    assert.ok(builder, 'a builder was started');
+    assert.equal(builder.argv.includes('acceptEdits'), false);
+    assert.equal(builder.argv[builder.argv.indexOf('--permission-mode') + 1], 'bypassPermissions');
+    const deny = builder.argv[builder.argv.indexOf('--disallowedTools') + 1];
+    assert.match(deny, /Bash\(git push --force \*\)/);
+    assert.match(deny, /Bash\(git commit \*\)/);
+    for (const call of project.allCalls().filter((other) => other.role === 'reviewer')) assert.equal(call.argv.includes('bypassPermissions'), false, 'the reviewer stays read-only');
+    assert.match(project.output.join('\n'), /Autonomous mode \(builder\): no permission prompts/);
+  });
+  it('does nothing without the setting', async () => {
+    const project = makeProject({ names: ['Alpha'], worker: { tool: 'claude' } });
+    configure(project, (config) => config.workers.builder.command.push('--permission-mode', 'acceptEdits'));
+    assert.equal((await project.run()).status, 'done', project.output.join('\n'));
+    const builder = project.allCalls().find((call) => call.role === 'builder');
+    assert.equal(builder.argv[builder.argv.indexOf('--permission-mode') + 1], 'acceptEdits');
+    assert.equal(builder.argv.includes('--disallowedTools'), false);
+    assert.doesNotMatch(project.output.join('\n'), /Autonomous mode/);
+  });
+  it('does not widen a worker that is not Claude', async () => {
+    const project = makeProject({ names: ['Alpha'] });
+    configure(project, (config) => { config.autonomy = 'full'; });
+    assert.equal((await project.run()).status, 'done', project.output.join('\n'));
+    const builder = project.allCalls().find((call) => call.role === 'builder');
+    assert.equal(builder.argv.includes('bypassPermissions'), false);
+  });
+  it('answers a blocked builder once from the plan\'s Decision policy and goes on, without asking the owner', async () => {
+    const project = makeProject({ names: ['Alpha'], scenario: { '1:builder:1': { handoff: 'blocked' } } });
+    configure(project, (config) => { config.autonomy = 'full'; });
+    const result = await project.run();
+    assert.equal(result.status, 'done', project.output.join('\n'));
+    const prompts = project.calls().filter((call) => call.role === 'builder').map((call) => call.prompt);
+    assert.equal(prompts.length, 2, 'the builder was asked to go on once');
+    assert.doesNotMatch(prompts[0], /Your question was:/, 'the first prompt carries no answer');
+    assert.match(prompts[1], /The user's answers to your earlier questions[\s\S]*Your question was: which format do you want\?[\s\S]*Decision policy[\s\S]*Decision: <question> -> <choice>/);
+    assert.match(project.output.join('\n'), /the builder asked "which format do you want\?"; the plan's Decision policy answers it/);
+    assert.equal(existsSync(join(project.root, '.claude', 'factory', 'report.md')), false, 'no stop was reported');
+  });
+  it('lists every Decision: line of a handoff under Known gaps of the pull request text, for the owner to read at the merge', async () => {
+    const { prFacts } = await import('./factory-run.mjs');
+    const root = mkdtempSync(join(tmpdir(), 'factory-decisions-'));
+    try {
+      mkdirSync(join(root, '.claude', 'factory', 'handoff'), { recursive: true });
+      writeFileSync(join(root, '.claude', 'factory', 'handoff', '1.md'), ['Changed: a.js', 'Ran: node check.mjs: exit 0', 'Done when:', '- done: done (checked)', 'Notes: Decision: PhoneFrame fill of the second phone -> the first phone\'s (rule: source order, no saved value)', '- Decision: thin check icon -> created from design/system/icons (rule: asset the plan forgot)', '- something else the caller should know', '', 'Status: done', ''].join('\n'));
+      const { gaps } = prFacts({ root, state: { buckets: { 1: {} } }, ids: ['1'] });
+      assert.ok(gaps.includes('Decided by the run, not by the owner: PhoneFrame fill of the second phone -> the first phone\'s (rule: source order, no saved value)'), JSON.stringify(gaps));
+      assert.ok(gaps.includes('Decided by the run, not by the owner: thin check icon -> created from design/system/icons (rule: asset the plan forgot)'), JSON.stringify(gaps));
+      assert.equal(gaps.some((line) => /something else/.test(line)), false, 'only Decision: lines are listed');
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+  it('asks the owner when the builder is blocked again after that one answer', async () => {
+    const project = makeProject({ names: ['Alpha'], scenario: { '1:builder:1': { handoff: 'blocked' }, '1:builder:2': { handoff: 'blocked' } } });
+    configure(project, (config) => { config.autonomy = 'full'; });
+    const result = await project.run();
+    assert.equal(result.status, 'stopped');
+    assert.equal(project.calls().filter((call) => call.role === 'builder').length, 2, 'one automatic answer, not more');
+    const report = readFileSync(join(project.root, '.claude', 'factory', 'report.md'), 'utf8');
+    assert.match(report, /which format do you want\?/);
+    assert.match(report, /\.claude[\\/]factory[\\/]answers[\\/]1\.md/);
+  });
+  it('does not answer for the owner without the setting', async () => {
+    const project = makeProject({ names: ['Alpha'], scenario: { '1:builder:1': { handoff: 'blocked' } } });
+    const result = await project.run();
+    assert.equal(result.status, 'stopped');
+    assert.equal(project.calls().filter((call) => call.role === 'builder').length, 1);
+    assert.equal(existsSync(join(project.root, '.claude', 'factory', 'answers', '1.md')), false);
+  });
+  it('stops with the fix when the setting has a value it does not know', async () => {
+    const project = makeProject({ names: ['Alpha'] });
+    configure(project, (config) => { config.autonomy = 'sometimes'; });
+    const result = await project.run();
+    assert.equal(result.status, 'not-ready');
+    assert.match(`${JSON.stringify(result)}\n${project.output.join('\n')}`, /"autonomy" must be "full" or "off"/);
   });
 });
 

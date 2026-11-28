@@ -12,7 +12,7 @@
 //       "calls": [ { "tool": "get_metadata", "args": { "fileKey": "...", "nodeId": "72:19984" }, "file": "mobile-light.txt" } ] } ] }
 //
 // Works with any worker that can use MCP: Claude Code (headless, stream-json) and OpenCode (run --format json).
-import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { dirname, join } from 'node:path';
 
@@ -20,6 +20,10 @@ export const SOURCES_FILE = join('.claude', 'sources.json');
 export const CAPTURE_DIR = join('.claude', 'factory', 'sources');
 export const SAVED_DIR = join('design', 'sources');
 export const MAX_TRIES = 2;
+// A design node the server calls too large comes back as an outline only. The script then asks for its children one by one:
+// at most this many levels down, and at most this many extra calls for one source.
+export const MAX_DEPTH = 3;
+export const MAX_FOLLOW_UPS = 60;
 
 const NAME = /^[a-z0-9][a-z0-9-]*$/;
 const TOOL = /^[A-Za-z][A-Za-z0-9_]*$/;
@@ -173,6 +177,69 @@ export function validateCapture(text, tool) {
   return problems;
 }
 
+const SPARSE_TAIL = /too large to fit into context[\s\S]{0,200}sparse metadata/i;
+
+/**
+ * True when a get_design_context answer is only the outline of a node (positions and sizes, no fills, no text styles): the
+ * server says so at the end of the answer when the design is too large. Such an answer is whole as an outline and useless as
+ * a source of values, so it must not be saved as if it were the values.
+ */
+export function isSparse(text, tool) {
+  if (tool !== 'get_design_context') return false;
+  return SPARSE_TAIL.test(String(text ?? '').slice(-1500));
+}
+
+const NODE_TAG = /^(\s*)<([a-z][a-z-]*)\s+id="([^"]+)"/;
+
+/**
+ * The follow-up calls of a sparse answer: one get_design_context call for each direct child of the node in the outline (the
+ * outline is indented two spaces per level). Each is saved as <name>--<node id>.txt and remembers its parent file and depth.
+ * `taken` holds the file names already in use. Returns [] when the outline has no child to ask for.
+ */
+export function childCalls(text, call, taken = new Set()) {
+  const lines = String(text ?? '').split(/\r?\n/).map((line) => NODE_TAG.exec(line));
+  const root = lines.find(Boolean);
+  if (!root) return [];
+  const base = call.file.replace(/\.txt$/, '');
+  const calls = [];
+  for (const match of lines) {
+    if (!match || match[1].length !== root[1].length + 2) continue;
+    const nodeId = match[3];
+    const file = `${base}--${nodeId.replace(/[^\w]+/g, '-')}.txt`;
+    if (taken.has(file) || calls.some((other) => other.file === file)) continue;
+    calls.push({ tool: call.tool, args: { ...call.args, nodeId }, file, parent: call.file, depth: (call.depth ?? 0) + 1 });
+  }
+  return calls;
+}
+
+/**
+ * The icon names a saved design uses, from the raw results under design/sources/<name>/: a layer called `icon/check-thin`
+ * (`name="icon/check-thin"` in an outline, `data-name="icon/check-thin"` in code) gives `check-thin`. Sorted, no repeats.
+ */
+export function iconsInSources(root) {
+  const base = join(root, SAVED_DIR);
+  const names = new Set();
+  if (!existsSync(base)) return [];
+  for (const source of readdirSync(base)) {
+    let files = [];
+    try {
+      files = readdirSync(join(base, source));
+    } catch {
+      continue; // A file, not a source folder.
+    }
+    for (const file of files.filter((name) => name.endsWith('.txt'))) {
+      for (const match of readFileSync(join(base, source, file), 'utf8').matchAll(/\bname="icon\/([\w-]+)"/g)) names.add(match[1].toLowerCase());
+    }
+  }
+  return [...names].sort();
+}
+
+/** Of `names`, those the plan text does not mention as a word (a name like check-thin is one word; `check` does not cover it). */
+export function iconsMissingFromPlan(names, planText) {
+  const words = new Set(String(planText ?? '').toLowerCase().match(/[a-z0-9]+(?:-[a-z0-9]+)*/g) ?? []);
+  return names.filter((name) => !words.has(name));
+}
+
 const sha = (text) => createHash('sha256').update(text).digest('hex');
 
 /** Keeps one captured result in the ignored run folder until every call of every source is done. */
@@ -192,7 +259,13 @@ export function publishCaptures(root, sources, records, { workerTool = 'unknown'
     const entries = source.calls.map((call) => {
       const record = records[`${source.name}:${call.file}`];
       copyFileSync(join(root, CAPTURE_DIR, source.name, call.file), join(dir, call.file));
-      return { tool: call.tool, args: call.args, file: call.file, chars: record.chars, sha256: record.sha256 };
+      // A sparse answer is kept as the server returned it and marked; the values of its children are in the files it lists.
+      // The own fill, padding and radius of such a node are not in any file: the server only returns them with the whole node.
+      return {
+        tool: call.tool, args: call.args, file: call.file, chars: record.chars, sha256: record.sha256,
+        ...(call.parent ? { parent: call.parent } : {}),
+        ...(record.sparse ? { sparse: true, children: record.children ?? [], ownValuesSaved: false } : {}),
+      };
     });
     writeFileSync(join(dir, 'index.json'), `${JSON.stringify({ source: source.name, url: source.url, capturedAt: at, capturedBy: workerTool, note: 'Raw results exactly as the MCP server returned them. Do not edit.', calls: entries }, null, 2)}\n`);
     written.push(join(SAVED_DIR, source.name));

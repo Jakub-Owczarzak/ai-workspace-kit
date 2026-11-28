@@ -48,6 +48,10 @@ design and the written spec (a README, the plan text, a code comment) is only a 
 - **When the written spec and an image disagree**, or two written rules disagree (text says "always dark" and the light
   reference shows light), and no saved value settles it, do not choose and do not follow the text: report a blocking finding
   tagged `[spec-conflict]` that names both statements with their `file:line`. The user decides.
+  When the plan has a `## Decision policy`, its source order (saved values, then images, then written text) settles the
+  conflict: check the code against the winner, and a difference from the winner is an ordinary finding. A conflict is a
+  `[spec-conflict]` only when the policy lists it as a hard stop (two saved values that disagree, or a saved value against a
+  constraint of the plan).
 
 ## Limits you keep
 

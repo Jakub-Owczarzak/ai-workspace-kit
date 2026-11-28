@@ -505,8 +505,8 @@
       "impact": "Only used when the factory is on (factory.mode is local or pr). It never merges or deploys. Keeps its counts and report in .claude/factory/, which is git-ignored. The builder subagent is a Claude Code feature.",
       "default": false,
       "requires": ["check.static"],
-      "installs": ["templates/scripts/factory-guard.mjs", "templates/scripts/design-guard.mjs", "templates/agents/factory-builder.md"],
-      "touches": ["scripts/factory-guard.mjs", "scripts/design-guard.mjs", ".claude/agents/factory-builder.md", ".claude/factory/ (git-ignored)"]
+      "installs": ["templates/scripts/factory-guard.mjs", "templates/scripts/design-guard.mjs", "templates/scripts/autonomy.mjs", "templates/scripts/factory-manager.mjs", "templates/agents/factory-builder.md"],
+      "touches": ["scripts/factory-guard.mjs", "scripts/design-guard.mjs", "scripts/autonomy.mjs (the deny lists of the autonomous mode)", "scripts/factory-manager.mjs (starts the AI manager headless: clean, no permission prompts, deny list, cost recorded)", ".claude/agents/factory-builder.md", ".claude/factory/ (git-ignored)"]
     },
     {
       "id": "factory-driver",

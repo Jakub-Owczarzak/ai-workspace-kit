@@ -46,6 +46,14 @@ the worker's own output, checks it (not empty, not an error, and for Figma metad
 tries a call at most twice. When every call is done the captures are published unchanged under `design/sources/<name>/`
 with an `index.json` that says what was asked and what came back (size and SHA-256).
 
+**A node the server calls too large.** For a big frame `get_design_context` answers with an outline only (positions and sizes, no
+fills, no text styles) and ends with a sentence that the design was too large. The script does not save that as the values of the
+node. It keeps the outline exactly as returned, marks it `sparse` in `index.json`, and asks for each direct part of the node with
+its own call (saved as `<file>--<node id>.txt`, with its `parent` in the index). A part that is an outline too is split the same
+way, down to 3 levels and at most 60 extra calls per source. Two things stay missing and the run says so: the own fill, padding,
+radius and border of an outline node (the server returns them only with the whole node; the index says `ownValuesSaved: false`).
+Builders are told not to guess those. To get them, add the node as its own, smaller call in `.claude/sources.json`.
+
 How the server reaches the worker, and where the raw result is read:
 
 | Worker | The server is given through | The raw result is read from |
@@ -65,7 +73,8 @@ difference as a blocking finding.
 ## The one stop before the first bucket
 
 A run stops once, before any bucket, when a declared source cannot be read: no `FIGMA_TOKEN`, a token Figma rejects, a server
-that is not logged in or returns nothing twice. The report says what to do. Calls already captured are kept.
+that is not logged in or returns nothing twice, or an outline whose parts cannot be asked for (too deep, no part to ask for, more
+than 60 extra calls). The report says what to do. Calls already captured are kept.
 
 - **Logins need a person once per machine.** Create the token, or log in to the server for the worker tool: Claude Code: run
   `claude`, `/mcp`, Authenticate (the claude.ai connectors are off in a clean start, so the server needs its own login);

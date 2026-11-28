@@ -1,0 +1,159 @@
+import { afterEach, describe, it } from 'node:test';
+import assert from 'node:assert/strict';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { DEFAULT_BUDGET, DEFAULT_PROMPT, MANAGER_TOOLS, managerArgs, parseArgs, runManager, summarize } from './factory-manager.mjs';
+import { MANAGER_DENY } from './autonomy.mjs';
+
+const roots = [];
+afterEach(() => {
+  delete process.env.FAKE_SCENARIO;
+  while (roots.length) rmSync(roots.pop(), { recursive: true, force: true });
+});
+const tempRoot = () => {
+  const root = mkdtempSync(join(tmpdir(), 'factory-manager-'));
+  roots.push(root);
+  mkdirSync(join(root, '.claude', 'factory'), { recursive: true });
+  return root;
+};
+
+const line = (value) => `${JSON.stringify(value)}\n`;
+const RESULT = { type: 'result', subtype: 'success', is_error: false, num_turns: 42, duration_ms: 125000, total_cost_usd: 3.1415, terminal_reason: 'completed', result: 'All 9 buckets are committed and the stack is open.', permission_denials: [] };
+const LIMIT = { type: 'result', subtype: 'success', is_error: true, api_error_status: 429, num_turns: 94, duration_ms: 1345161, total_cost_usd: 4.5036, terminal_reason: 'api_error', result: "You've hit your 5-hour limit · resets 3:10pm (Europe/Warsaw)", permission_denials: [{ tool_name: 'Bash' }] };
+
+// A stand-in for `claude`: records its arguments and environment, then prints the stream of the scenario in FAKE_SCENARIO.
+const FAKE = `
+import { writeFileSync } from 'node:fs';
+const scenario = process.env.FAKE_SCENARIO;
+writeFileSync(process.env.FAKE_RECORD, JSON.stringify({ argv: process.argv.slice(2), env: { CLAUDE_CODE_DISABLE_CLAUDE_MDS: process.env.CLAUDE_CODE_DISABLE_CLAUDE_MDS, CLAUDE_CODE_DISABLE_AUTO_MEMORY: process.env.CLAUDE_CODE_DISABLE_AUTO_MEMORY }, cwd: process.cwd() }));
+const lines = JSON.parse(process.env.FAKE_LINES ?? '[]');
+for (const text of lines) console.log(typeof text === 'string' ? text : JSON.stringify(text));
+process.exit(Number(process.env.FAKE_EXIT ?? 0));
+`;
+const setup = (lines, exit = 0) => {
+  const root = tempRoot();
+  const script = join(root, 'fake-claude.mjs');
+  writeFileSync(script, FAKE);
+  process.env.FAKE_RECORD = join(root, 'record.json');
+  process.env.FAKE_LINES = JSON.stringify(lines);
+  process.env.FAKE_EXIT = String(exit);
+  const said = [];
+  const run = (more = {}) => runManager({ root, budget: 12, model: 'sonnet', prompt: DEFAULT_PROMPT, claude: [process.execPath, script], ...more }, { out: (text) => said.push(text) });
+  return { root, said, run, record: () => JSON.parse(readFileSync(process.env.FAKE_RECORD, 'utf8')) };
+};
+
+describe('parseArgs', () => {
+  it('has a budget, a model and the continue-to-the-end prompt by default', () => {
+    const { options, problems } = parseArgs([]);
+    assert.deepEqual(problems, []);
+    assert.equal(options.budget, DEFAULT_BUDGET);
+    assert.equal(options.model, 'sonnet');
+    assert.equal(options.prompt, DEFAULT_PROMPT);
+    assert.match(DEFAULT_PROMPT, /^\/wk-run-factory /);
+    assert.match(DEFAULT_PROMPT, /never start over, never ask what to do/);
+  });
+  it('reads the options and names a wrong one', () => {
+    const { options } = parseArgs(['--budget', '7.5', '--model', 'opus', '--prompt', '/wk-run-factory go', '--root', tmpdir()]);
+    assert.equal(options.budget, 7.5);
+    assert.equal(options.model, 'opus');
+    assert.equal(options.prompt, '/wk-run-factory go');
+    assert.match(parseArgs(['--budget', 'free']).problems.join('\n'), /--budget needs a number/);
+    assert.match(parseArgs(['--nonsense']).problems.join('\n'), /Unknown option --nonsense/);
+  });
+});
+
+describe('managerArgs', () => {
+  it('starts clean, has no connectors or MCP servers, loads only the manager tools, and runs without prompts with the deny list', () => {
+    const args = managerArgs({ prompt: '/wk-run-factory', model: 'sonnet', budget: 9 }, { settings: 'S.json', mcp: 'M.json' });
+    const at = (flag) => args[args.indexOf(flag) + 1];
+    assert.equal(args[0], '-p');
+    assert.equal(at('--max-budget-usd'), '9');
+    assert.equal(at('--setting-sources'), 'project,local');
+    assert.equal(at('--settings'), 'S.json');
+    assert.ok(args.includes('--strict-mcp-config'));
+    assert.equal(at('--mcp-config'), 'M.json');
+    assert.equal(at('--tools'), MANAGER_TOOLS);
+    assert.equal(at('--permission-mode'), 'bypassPermissions');
+    assert.equal(at('--disallowedTools'), MANAGER_DENY.join(' '));
+    assert.equal(args.includes('--disable-slash-commands'), false, 'the manager is a skill and needs slash commands');
+    assert.equal(args.includes('--allowedTools'), false, 'no allowed list: it is the thing that stops a run');
+  });
+});
+
+describe('summarize', () => {
+  it('reads a finished session', () => {
+    const summary = summarize(line({ type: 'system', subtype: 'init' }) + line(RESULT));
+    assert.deepEqual({ status: summary.status, cost: summary.cost, turns: summary.turns, seconds: summary.seconds, denials: summary.denials }, { status: 'finished', cost: 3.1415, turns: 42, seconds: 125, denials: 0 });
+  });
+  it('knows the usage limit of the account by its status and by its words', () => {
+    assert.equal(summarize(line(LIMIT)).status, 'usage-limit');
+    assert.equal(summarize(line({ ...RESULT, api_error_status: undefined, is_error: true, result: 'You have reached the 5-hour limit' })).status, 'usage-limit');
+    assert.equal(summarize(line(LIMIT)).denials, 1);
+  });
+  it('tells an error from a finish, and no result from both', () => {
+    assert.equal(summarize(line({ ...RESULT, is_error: true, result: 'boom' })).status, 'error');
+    assert.equal(summarize('not json\n').status, 'no-result');
+    assert.equal(summarize('').status, 'no-result');
+  });
+});
+
+describe('runManager', () => {
+  it('runs the manager clean in the project, records its stream and its cost, and exits 0 when it finished', async () => {
+    const t = setup([{ type: 'system', subtype: 'init' }, RESULT]);
+    const result = await t.run();
+    assert.equal(result.status, 'finished');
+    assert.equal(result.exit, 0);
+    const record = t.record();
+    assert.equal(record.argv[record.argv.indexOf('--permission-mode') + 1], 'bypassPermissions');
+    assert.equal(record.env.CLAUDE_CODE_DISABLE_CLAUDE_MDS, '1');
+    assert.equal(record.env.CLAUDE_CODE_DISABLE_AUTO_MEMORY, '1');
+    assert.equal(realpathSync(record.cwd), realpathSync(t.root), 'the session starts in the project');
+    assert.match(readFileSync(join(t.root, '.claude', 'factory', 'manager', 'manager-1.jsonl'), 'utf8'), /All 9 buckets are committed/);
+    assert.deepEqual(JSON.parse(readFileSync(join(t.root, '.claude', 'factory', 'manager', 'settings.json'), 'utf8')), { disableClaudeAiConnectors: true });
+    assert.deepEqual(JSON.parse(readFileSync(join(t.root, '.claude', 'factory', 'manager', 'mcp.json'), 'utf8')), { mcpServers: {} });
+    const usage = readFileSync(join(t.root, '.claude', 'factory', 'usage.jsonl'), 'utf8').trim().split('\n').map((text) => JSON.parse(text));
+    assert.equal(usage.length, 1);
+    assert.deepEqual({ bucket: usage[0].bucket, role: usage[0].role, tool: usage[0].tool, side: usage[0].side, cost: usage[0].usage.cost, status: usage[0].status }, { bucket: 'manager', role: 'manager', tool: 'claude', side: 'paid', cost: 3.1415, status: 'finished' });
+    assert.match(t.said.join('\n'), /Manager session 1 finished: \$3\.14, 42 turns, 0 permission denials/);
+  });
+  it('says the state is on disk and exits 2 at the usage limit of the account', async () => {
+    const t = setup([LIMIT]);
+    const result = await t.run();
+    assert.equal(result.status, 'usage-limit');
+    assert.equal(result.exit, 2);
+    assert.match(t.said.join('\n'), /usage limit of the account.*resets 3:10pm.*start this script again after the reset and it continues/s);
+  });
+  it('exits 1 and points at the stream when the session left no result', async () => {
+    const t = setup(['no json at all'], 1);
+    const result = await t.run();
+    assert.equal(result.status, 'no-result');
+    assert.equal(result.exit, 1);
+    assert.match(t.said.join('\n'), /left no result.*manager-1\.jsonl/s);
+  });
+  it('tells the manager the branch prefix of the run, when there is one, and names a prefix that cannot be a branch name', async () => {
+    assert.equal(parseArgs(['--prefix', 'r4-arm1c']).options.prefix, 'r4-arm1c');
+    assert.equal(parseArgs([]).options.prefix, '');
+    assert.match(parseArgs(['--prefix', 'Bad Prefix']).problems.join('\n'), /--prefix needs lower-case letters, digits and dashes/);
+    const t = setup([RESULT]);
+    await t.run({ prefix: 'r4-arm1c' });
+    const prompt = t.record().argv[t.record().argv.indexOf('-p') + 1];
+    assert.match(prompt, /Name every bucket branch factory\/r4-arm1c-<bucket id>-<short name> \(for example factory\/r4-arm1c-1-e2e-harness\), stacked on the one before\./);
+    assert.match(prompt, /^\/wk-run-factory /, 'the skill is still what starts');
+  });
+  it('gives no branch instruction without a prefix', async () => {
+    const t = setup([RESULT]);
+    await t.run();
+    assert.doesNotMatch(t.record().argv[t.record().argv.indexOf('-p') + 1], /Name every bucket branch/);
+  });
+  it('moves the old stop report aside, numbers the sessions, and appends to the usage file', async () => {
+    const t = setup([RESULT]);
+    writeFileSync(join(t.root, '.claude', 'factory', 'report.md'), '# Factory stopped\nReason: old');
+    await t.run();
+    assert.equal(existsSync(join(t.root, '.claude', 'factory', 'report.md')), false, 'a finished run shows no old stop');
+    assert.match(readFileSync(join(t.root, '.claude', 'factory', 'report.previous.md'), 'utf8'), /Reason: old/);
+    await t.run();
+    assert.ok(existsSync(join(t.root, '.claude', 'factory', 'manager', 'manager-2.jsonl')));
+    assert.equal(readFileSync(join(t.root, '.claude', 'factory', 'usage.jsonl'), 'utf8').trim().split('\n').length, 2);
+  });
+});

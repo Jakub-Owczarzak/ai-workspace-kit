@@ -55,14 +55,27 @@ import { spawn, spawnSync } from 'node:child_process';
 import { appendFileSync, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { basename, delimiter, dirname, isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { buildReport, bucketE2e, cleanCiLog, e2eCommand, handoffPath, handoffProblems, isProtectedBranch, planExcerpt, preflight, projectCommands, recordBaseline, writeFactoryText, writeReport } from './factory-guard.mjs';
+import { borrowLocalFiles, buildReport, bucketE2e, cleanCiLog, e2eCommand, handoffPath, handoffProblems, isProtectedBranch, planExcerpt, preflight, projectCommands, recordBaseline, writeFactoryText, writeReport } from './factory-guard.mjs';
 import { loadWorkflowConfig } from './workflow-config.mjs';
 import { designPairs, designWarnings, filesRead, listImages, onlyFilter, parseDesignLine, verifyReview } from './design-guard.mjs';
 import { SPEC_FILE, connectSources, saveSpec, specSummary } from './figma-spec.mjs';
-import { MAX_TRIES, SAVED_DIR, captureResult, loadSources, publishCaptures, retrievalPrompt, validateCapture, writeCapture } from './mcp-capture.mjs';
+import { makeAutonomous } from './autonomy.mjs';
+import { CAPTURE_DIR, MAX_DEPTH, MAX_FOLLOW_UPS, MAX_TRIES, SAVED_DIR, captureResult, childCalls, iconsInSources, iconsMissingFromPlan, isSparse, loadSources, publishCaptures, retrievalPrompt, validateCapture, writeCapture } from './mcp-capture.mjs';
 
 const FACTORY_DIR = join('.claude', 'factory');
 const MAX_FIX_ROUNDS = 3;
+// In autonomous mode a builder that reports `blocked` gets this many answers from the plan's Decision policy before the owner is asked.
+const MAX_AUTO_ANSWERS = 1;
+/** The answer given in the owner's place: the plan's Decision policy decides; a hard stop of the policy asks the owner. */
+export const autoAnswerText = (question) => [
+  `Your question was: ${question}`,
+  '',
+  'Nobody answers during an unattended run, so the plan answers for you. Read the "Decision policy" section of PLAN.md and apply it:',
+  '- the source order decides any value or conflict (saved design values, then the reference images, then the written spec, then the code that exists);',
+  '- a minor question (a name, a place, an asset the plan forgot, a value in no saved source) is settled by its rule or by the pattern the repo already has;',
+  '- write `Decision: <question> -> <choice> (rule: <which>)` on a `Notes:` line of your handoff, and finish the bucket.',
+  'Report `Status: blocked` again only if the question is one of the policy\'s hard stops (or the plan has no such section and the answer would change what is built). Then the owner is asked.',
+].join('\n');
 // How many times a review that did not cover the whole design is asked again before the run stops (scripts/design-guard.mjs).
 const MAX_DESIGN_ASKS = 2;
 const DEFAULT_TIMEOUT_SECONDS = 900;
@@ -220,6 +233,8 @@ export function prFacts({ root, state, ids, baseline = {}, agentsText = '', e2eO
     gaps.push(...notChecked.split(/\r?\n/).map((line) => line.trim().replace(/^[-*]\s*/, '')).filter(Boolean).map((line) => `${label}Not checked by the reviewer: ${line}`));
     gaps.push(...(bucket.preExisting ?? []).map((line) => `${label}In code this change did not touch (not fixed): ${line.replace(/^(?:\d+\.|[-*])\s*/, '')}`));
     gaps.push(...handoffSection(handoff, 'Notes').filter((line) => /instruction|untrusted/i.test(line)).map((line) => `${label}Text that tried to give orders: ${line}`));
+    // A question the plan's Decision policy settled (autonomous run): the owner did not decide it, so the owner reads it here.
+    gaps.push(...handoffSection(handoff, 'Notes').map((line) => line.trim().replace(/^[-*]\s*/, '')).filter((line) => /^Decision:/i.test(line)).map((line) => `${label}Decided by the run, not by the owner: ${line.replace(/^Decision:\s*/i, '')}`));
   }
   for (const check of Object.values(baseline.commands ?? {})) {
     if (check.exit !== 0) gaps.push(`\`${check.command}\` already failed before this change (exit ${check.exit})${check.tail ? `: ${String(check.tail).trim().split(/\r?\n/).at(-1)}` : ''}.`);
@@ -299,7 +314,11 @@ export function loadOrchestratorConfig(root) {
     if (!Number.isInteger(value) || value < 1) problems.push(`.claude/orchestrator.json, limits.${key} must be a whole number of 1 or more.`);
     else limits[key] = value;
   }
-  return { workers, limits, problems };
+  // `"autonomy": "full"`: the builder, fixer and escalation workers run without permission prompts, with a deny list that
+  // nothing switches off (scripts/autonomy.mjs). Off by default.
+  const autonomy = data?.autonomy;
+  if (autonomy !== undefined && !['full', 'off'].includes(autonomy)) problems.push('.claude/orchestrator.json, "autonomy" must be "full" or "off" (the default).');
+  return { workers, limits, autonomy: autonomy === 'full' ? 'full' : 'off', problems };
 }
 
 // ---- Clean start -----------------------------------------------------------------------------------------------
@@ -463,7 +482,7 @@ export function savedSourcesText(root) {
       if (!existsSync(indexPath)) continue;
       try {
         const index = JSON.parse(readFileSync(indexPath, 'utf8'));
-        lines.push(`- ${SAVED_DIR.replaceAll('\\', '/')}/${name}/ holds the raw results of the ${name} server, exactly as it returned them (search them with Grep, do not read a whole file unless you need it):`, ...index.calls.map((call) => `  - ${call.file} (${call.chars} characters): ${call.tool} ${JSON.stringify(call.args)}`));
+        lines.push(`- ${SAVED_DIR.replaceAll('\\', '/')}/${name}/ holds the raw results of the ${name} server, exactly as it returned them (search them with Grep, do not read a whole file unless you need it):`, ...index.calls.map((call) => `  - ${call.file} (${call.chars} characters): ${call.tool} ${JSON.stringify(call.args)}${call.sparse ? ` — ONLY AN OUTLINE (positions and sizes, no fills or text styles): the values of its parts are in ${(call.children ?? []).join(', ') || 'no file'}; this node's own fill, padding, radius and border are NOT saved, so never guess them: put the missing value on a \`Notes:\` line of your handoff` : ''}`));
       } catch {
         lines.push(`- ${SAVED_DIR.replaceAll('\\', '/')}/${name}/index.json could not be read: say so on a \`Notes:\` line of your handoff.`);
       }
@@ -843,6 +862,7 @@ async function run({ root, env, out, pushApproved, sourcesOnly = false, ghComman
   // The host CLI (gh) is a command list so tests can put a stand-in in its place; everything else runs as it is.
   const host = (args, timeout) => spawnSync(ghCommand[0], [...ghCommand.slice(1), ...args], { cwd: root, encoding: 'utf8', env: { ...process.env, ...env }, ...(timeout ? { timeout } : {}) });
   const hostRunner = (command, args) => (command === 'gh' ? host(args) : spawnSync(command, args, { cwd: root, encoding: 'utf8' }));
+  for (const item of borrowLocalFiles(root)) out(`Carried ${item.file} over from ${item.from} (a git-ignored local file this worktree did not have; the preflight reads it).`);
   const pre = preflight(root, { env, run: hostRunner });
   const inProgress = Object.entries(state.buckets).filter(([, bucket]) => bucket.step && bucket.step !== 'done');
   // Finished buckets whose PR text is missing (a stop after the commit, or a run from before PR texts existed).
@@ -989,6 +1009,9 @@ async function run({ root, env, out, pushApproved, sourcesOnly = false, ghComman
       return { text: captured.text };
     };
     state.captures ??= {};
+    // The follow-up calls of outlines asked for in an earlier start of this run are part of the work to do.
+    state.followUps ??= {};
+    for (const source of declared.sources) source.calls.push(...(state.followUps[source.name] ?? []));
     for (const source of declared.sources) {
       for (const call of source.calls) {
         const key = `${source.name}:${call.file}`;
@@ -1002,15 +1025,44 @@ async function run({ root, env, out, pushApproved, sourcesOnly = false, ghComman
         if (outcome.text === undefined) {
           return stop(`Sources: ${source.name} ${call.tool} (${call.file}) failed ${MAX_TRIES} times: ${outcome.problem}`, `Worker logs: ${join(FACTORY_DIR, 'logs')} (sources-${source.name}-*).`, `What to do next: check that the ${source.name} server is reachable and logged in for the ${worker.tool} worker (Claude Code: run claude, /mcp, Authenticate; OpenCode: opencode mcp auth ${source.name}), then start the script again. The calls already captured are kept.`);
         }
-        state.captures[key] = writeCapture(root, source.name, call, outcome.text);
+        const record = writeCapture(root, source.name, call, outcome.text);
+        // A design node the server calls too large comes back as an outline without fills or text styles. It is not a source
+        // of values: the script asks for each part of it on its own (one call each) and stops, once and before any bucket,
+        // when that is not possible. The outline itself is kept as returned and marked in the index.
+        if (isSparse(outcome.text, call.tool)) {
+          const used = (state.followUps[source.name] ?? []).length;
+          const children = (call.depth ?? 0) >= MAX_DEPTH ? [] : childCalls(outcome.text, call, new Set(source.calls.map((other) => other.file)));
+          const why = (call.depth ?? 0) >= MAX_DEPTH ? `it is already ${MAX_DEPTH} levels below the node of the plan`
+            : !children.length ? 'its outline lists no part to ask for'
+              : used + children.length > MAX_FOLLOW_UPS ? `its parts would need more than ${MAX_FOLLOW_UPS} extra calls` : '';
+          if (why) {
+            return stop(`Sources: ${source.name} ${call.tool} (${call.file}) came back as an outline only (the server says the design is too large), and its parts cannot be asked for: ${why}.`, `The outline is kept in ${join(CAPTURE_DIR, source.name, call.file)}.`, 'What to do next: list smaller nodes (the ids of its parts) as calls in .claude/sources.json, then start the script again. The calls already captured are kept.');
+          }
+          record.sparse = true;
+          record.children = children.map((child) => child.file);
+          source.calls.push(...children);
+          (state.followUps[source.name] ??= []).push(...children);
+          out(`Sources: ${call.file} is only an outline (the design is too large); asking for its ${children.length} parts one by one.`);
+        }
+        state.captures[key] = record;
         writeState(root, state);
         out(`Sources: ${source.name} ${call.tool} captured (${outcome.text.length} characters) as ${call.file}.`);
       }
     }
     const published = publishCaptures(root, declared.sources, state.captures, { workerTool: worker.tool });
-    state.mcpSources = { dirs: published, at: new Date().toISOString() };
+    const outlines = Object.entries(state.captures).filter(([, record]) => record.sparse).map(([key]) => key.split(':').slice(1).join(':'));
+    state.mcpSources = { dirs: published, at: new Date().toISOString(), outlines };
     writeState(root, state);
     out(`Sources saved under ${published.join(', ')}.`);
+    // Icons the design uses and the plan does not name (the plan's icon list is written by hand and misses some): listed once,
+    // so the run and the owner know; a builder creates them from the design pack (the Decision policy) and lists them as a gap.
+    const iconNames = iconsMissingFromPlan(iconsInSources(root), existsSync(join(root, 'PLAN.md')) ? readFileSync(join(root, 'PLAN.md'), 'utf8') : '');
+    if (iconNames.length) {
+      state.mcpSources.iconsNotInPlan = iconNames;
+      writeState(root, state);
+      out(`Sources: the design uses ${iconNames.length} icon(s) the plan does not name: ${iconNames.join(', ')}. (An icon the plan names in other words may be listed too.) A bucket that needs one creates it from the design pack and lists it under Known gaps.`);
+    }
+    if (outlines.length) out(`Sources: ${outlines.length} node(s) were too large and came back as outlines (${outlines.join(', ')}). The values of their parts are saved; the own fill, padding and radius of the node itself are not, because the server returns them only with the whole node.`);
   }
 
   // `--sources-only`: the design sources are read and saved, and nothing is built. A manager that is not this script (the
@@ -1145,11 +1197,17 @@ async function run({ root, env, out, pushApproved, sourcesOnly = false, ghComman
       const values = { '{prompt_file}': promptFile, '{handoff}': handoff, '{bucket}': String(id), '{role}': role, '{cwd}': root };
       // One MCP file per role: each worker may be given its own servers.
       const cleanPaths = { mcp: join(root, FACTORY_DIR, 'clean', `mcp-${role}.json`), settings: join(root, FACTORY_DIR, 'clean', 'settings.json') };
-      const clean = cleanStartFor(worker, role, cleanPaths);
+      // Autonomous mode: no permission prompts for a Claude worker that changes files, and the deny list instead of an allowed list.
+      const autonomous = orchestrator.autonomy === 'full' && isClaudeWorker(worker) ? makeAutonomous(worker.command, role) : { applied: false };
+      const clean = cleanStartFor(autonomous.applied ? { ...worker, command: autonomous.command } : worker, role, cleanPaths);
       for (const [key, text] of Object.entries(clean.files)) writeFactoryText(cleanPaths[key], text);
       if (clean.notes.length && !announced.has(role)) {
         announced.add(role);
         out(`Clean start (${role}): ${clean.notes.join('; ')}`);
+      }
+      if (autonomous.applied && !announced.has(`autonomy-${role}`)) {
+        announced.add(`autonomy-${role}`);
+        out(`Autonomous mode (${role}): no permission prompts; the deny list of scripts/autonomy.mjs still applies.`);
       }
       const args = clean.command.map((part) => Object.entries(values).reduce((text, [key, value]) => text.replaceAll(key, value), part));
       // A prompt over the worker's context budget is a failed attempt before any worker is started: the same prompt would
@@ -1280,6 +1338,18 @@ async function run({ root, env, out, pushApproved, sourcesOnly = false, ghComman
         }
         if (verdict.kind === 'blocked') {
           const answerFile = join(FACTORY_DIR, 'answers', `${String(id).replace(/[^\w.-]+/g, '-')}.md`);
+          // Autonomous mode: the plan's Decision policy answers once, the builder goes on from the tree it has; a second
+          // block (a hard stop of the policy, or a question it does not cover) is the owner's.
+          if (orchestrator.autonomy === 'full' && (entry.autoAnswers ?? 0) < MAX_AUTO_ANSWERS) {
+            entry.autoAnswers = (entry.autoAnswers ?? 0) + 1;
+            writeFactoryText(join(root, answerFile), autoAnswerText(verdict.question));
+            writeState(root, state);
+            out(`Bucket ${id}: the builder asked "${verdict.question}"; the plan's Decision policy answers it (autonomous mode). The owner is asked only if it asks again.`);
+            const again = await callWorker('builder', null);
+            if (again) return stopAndRestart(`Bucket ${id}: ${again.reason}`, again.details);
+            entry.fixRounds = 0;
+            continue;
+          }
           return stopAndRestart(`Bucket ${id}: the builder is blocked: ${verdict.question}`, verdict.details, `What to do next: the builder asked a question that needs you. Write your answer as plain text in \`${answerFile}\` and start \`node scripts/factory-run.mjs\` again; the script puts the answer into the worker's prompt. (If the question was only about running a project command, tell it in the answer that it may run the command as often as it needs.)`);
         }
         if (verdict.kind === 'stop') return stopAndRestart(`Bucket ${id}: ${verdict.reason}`, verdict.details);

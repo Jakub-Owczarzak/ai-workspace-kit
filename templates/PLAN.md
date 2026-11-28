@@ -29,6 +29,33 @@ the current bucket's "Done when") to check a change against what was agreed.
 **Top risks and unknowns**
 - <risk>
 
+## Decision policy
+
+Questions that come up during the run are answered from this section, not by asking the owner. It is written with the owner while
+planning and approved once with the plan. A worker that meets a minor question applies the rule, records it on a `Notes:` line
+of its handoff as `Decision: <question> -> <choice> (rule: <which>)`, and goes on; the pull request lists every such decision
+under Known gaps for the owner to read at the merge.
+
+**Source order for any value** (the first that has it wins): saved design values (`design/figma-spec.json`, `design/sources/`),
+the reference images, the written spec (a README, this plan), then the code that already exists.
+
+**Minor questions the run answers itself**
+- A written number differs from a saved value: use the saved value.
+- A value is in no saved source: use the reference image, then the README, then the closest existing token; mark it unverified.
+- A name, file location or small structure the plan does not fix: follow the pattern the repo already has.
+- An icon or asset the design uses and the plan does not list: create it from the design pack, in the same pattern as the others.
+- A stray untracked file left by an earlier run: leave it alone and list it.
+- <the owner's own rules for this project>
+
+**Hard stops** (the only reasons to stop and ask the owner; never answered by the run itself)
+- Spending past the budget.
+- Anything that touches the default branch, force-pushes, merges a pull request, or deletes files outside the run's own output.
+- A missing credential or login.
+- A product decision the plan and the saved sources do not settle and that changes what is built (scope, a new feature, behaviour).
+- A conflict between two saved values, or between a saved value and a constraint above.
+- A check that still fails after the allowed fix rounds.
+- <anything else the owner wants to decide personally>
+
 ## Bucket map
 
 | # | Bucket | Output | Status |

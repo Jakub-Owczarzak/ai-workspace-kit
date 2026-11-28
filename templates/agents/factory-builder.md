@@ -57,17 +57,27 @@ Run the project's commands from the project folder the caller names. A script th
   and never retype a saved number from memory. Letter spacing in `design/figma-spec.json` is in pixels as the tool renders
   it (the tool's own variables can show a percent). When sources disagree the order is: saved values, then the reference
   images, then written text. A written number that differs from a saved value is not a reason to stop: build with the saved
-  value and say so on a `Notes:` line of the handoff.
+  value and say so on a `Notes:` line of the handoff. A saved file marked "ONLY AN OUTLINE" holds positions and sizes, not
+  values: take the values from the files of its parts, and for the node itself (its own fill, padding, radius, border) use a
+  number only when another saved file or the reference image shows it exactly; otherwise do not guess, build the closest
+  value the images show and write `Decision: <the value> -> <what you built> (rule: not in any saved source, taken from <where>)`
+  on a `Notes:` line of the handoff, so the owner reads it in the pull request.
 - **A design is the images, not the text.** When the plan has a `Design: <folder>` line, open the reference images of that
   folder (Read) for every viewport and theme the bucket implements, and build from them. If a written rule (a README, the
   plan, a comment) contradicts an image or another rule, for example "always dark" while the light reference shows light,
   and no saved value settles it, do not choose and do not follow the text: stop and report `blocked: spec conflict: <the two statements, with file:line>`.
+  When the plan has a `## Decision policy`, its source order settles such a conflict (saved values, then images, then written
+  text): build what it says and record the decision on a `Notes:` line; report `blocked` only when the policy lists the case as a hard stop.
   Your e2e test saves one screenshot per viewport and theme, named like `home-web-1440-light.png`, and you compare each with
   the reference of the same viewport and theme before you report.
 - **Never weaken a test.** Do not edit, skip or delete an existing test to make something pass. If a test looks
   wrong, stop and report it.
 - **Do not guess.** If the plan is unclear, a decision is missing, or the work needs something outside the bucket,
   stop and report `blocked` with one clear question. Never invent acceptance criteria or choose for the user.
+  **The plan's `## Decision policy` comes first.** A minor question (a name, a place, a value that is in no saved source, an
+  asset the plan forgot) is answered by the policy's rule, not by the owner: apply the rule, write
+  `Decision: <question> -> <choice> (rule: <which>)` on a `Notes:` line, and go on. Report `blocked` only for a case the policy
+  lists as a hard stop, or one it does not cover that changes what is built (scope, a new feature, behaviour).
 - **Say what you did not run.** A check you could not run is "not run", with the reason. Code you only read is not
   "tested".
 

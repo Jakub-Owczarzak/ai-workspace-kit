@@ -51,6 +51,18 @@ Top risks/unknowns: <bullets>
 
 This is the reference every later checkpoint is checked against.
 
+**Write the Decision policy with the Intent Anchor** (the `## Decision policy` section of `PLAN.md`, see the plan template).
+It is what lets the factory run to the end without asking: during the run the questions a worker meets are answered from it,
+and only its hard stops reach the user. Ask one round, with the defaults of the template proposed so the user only corrects:
+1. **Source order** for any value (default: saved design values, then reference images, then the written spec, then the existing code).
+2. **Minor questions the run may settle by itself** (default: a number that differs from a saved value, a value in no saved source,
+   a name or place the plan does not fix, an icon the plan forgot, a stray untracked file) and any rule of the user's own.
+3. **Hard stops**, the only reasons to stop and ask (default: the budget, the default branch or a merge or a delete outside the
+   run, a missing credential, a product decision the plan and sources do not settle, a conflict between saved values, a check
+   that still fails after the fix rounds) and anything else the user wants to decide personally.
+The user approves the policy once, with the plan. Every decision a worker makes under it is listed in the pull request under
+Known gaps, so the user reads them at the merge.
+
 ## Phase 3 — Bucket Map
 
 Break the work into small, agile buckets. Rules:

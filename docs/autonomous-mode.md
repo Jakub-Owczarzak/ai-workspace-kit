@@ -1,0 +1,78 @@
+# Autonomous mode: a run that finishes without a person
+
+The person is needed twice: to agree the plan at the start, and to merge at the end. In between, the factory should not stop to
+ask. Three things make that possible, and none of them is on by default.
+
+## 1. The plan answers the questions (`## Decision policy`)
+
+The plan template has a `## Decision policy` section, written with the owner while planning (the `goal-first-planner` skill asks
+one round) and approved once with the plan:
+
+- **Source order** for any value: saved design values, then the reference images, then the written spec, then the existing code.
+- **Minor questions the run settles itself** (a number that differs from a saved value, a value in no saved source, a name or a
+  place the plan does not fix, an icon the plan forgot, a stray untracked file) and the owner's own rules.
+- **Hard stops**, the only reasons to stop and ask: the budget, the default branch or a merge or a delete outside the run, a
+  missing credential, a product decision the plan and the sources do not settle, a conflict between two saved values, a check that
+  still fails after the fix rounds.
+
+A worker that meets a minor question applies the rule and writes `Decision: <question> -> <choice> (rule: <which>)` on a
+`Notes:` line of its handoff. The pull request lists every such line under **Known gaps** as "decided by the run, not by the
+owner", so the owner reads them at the merge. In the script driver, a builder that still reports `blocked` gets **one** answer from
+the policy (and a pointer to it); a second block is a stop.
+
+## 2. No permission prompts, and a deny list that nothing switches off (`scripts/autonomy.mjs`)
+
+A list of allowed commands cannot cover the shell a model writes (here-documents, pipes, `cd x && ...`): every miss is a stop.
+Autonomous mode allows everything and denies the few things that must not happen unattended:
+
+| List | Who | Denied |
+|---|---|---|
+| ALWAYS | every agent | force push, push to the default branch, `gh pr merge`, switching to the default branch, `git reset --hard`, `git clean`, deleting a branch, `rm -r`, reading `.env*`, `printenv`, anything naming `FIGMA_TOKEN` |
+| WORKER | builder, fixer, escalation | ALWAYS, plus commit, push, checkout, switch, reset, stash, merge, rebase, branch, tag, `gh`, `curl`, `wget` (the script does the git work; an install is **not** denied, a plan may name a dependency) |
+| MANAGER | the AI manager | ALWAYS only (it commits through `factory-guard.mjs commit` and pushes its own branches) |
+
+The reviewer and the pull request text writer keep their own read-only tool lists.
+
+**Checked with Claude Code 2.1.332:** a deny rule is still enforced under `--permission-mode bypassPermissions`, also for a denied
+command inside a compound one (`echo a && git push --force origin main` was refused by `Bash(git push *)`), and an ordinary
+compound command ran. **Not checked:** OpenCode. A local worker through OpenCode already runs with `--auto`; the kit only sets
+`"permission":{"question":"deny"}` for it, and no deny list is claimed for it.
+
+- **Script driver:** add `"autonomy": "full"` at the top level of `.claude/orchestrator.json`. A Claude builder, fixer or
+  escalation worker then runs without prompts and with the WORKER deny list; its own `--permission-mode` and `--allowedTools` are
+  replaced. A command that already has `--disallowedTools` or a `plan`/`manual` mode is left as the owner wrote it. The driver also
+  checks git state after every worker call, so a worker that commits anyway stops the run.
+- **AI manager:** `node scripts/factory-manager.mjs [--budget 15] [--model sonnet] [--prefix <run>]`.
+
+## 3. Start the AI manager clean (`scripts/factory-manager.mjs`)
+
+One headless Claude Code session for `/wk-run-factory`:
+
+- **Clean start** (see `docs/clean-start.md`): no personal `CLAUDE.md`, memory, hooks or settings, no claude.ai connectors, no MCP
+  servers, only the tools the manager needs. The project's own skills still load.
+- **No prompts, MANAGER deny list.**
+- **Continue to the end by default.** The start text says: resume from the first bucket that is not committed, never start over,
+  never ask what to do, decide minor questions from the plan. `--prefix <run>` names the bucket branches `factory/<run>-<id>-<name>`.
+- **Carries `AGENTS.md` over** from another worktree of the repository when the fresh worktree lacks it (the file is git-ignored;
+  `factory-guard.mjs borrow-local-files` does the same; the script driver does it before its preflight too).
+- **Records** the stream under `.claude/factory/manager/`, the cost in `.claude/factory/usage.jsonl`, and moves an old stop report
+  to `report.previous.md`.
+- **Exit code:** 0 finished, 2 the usage limit of the account was reached (start the script again after the reset; the state is on
+  disk), 1 anything else.
+
+The manager verifies a bucket with one command, `node scripts/factory-guard.mjs verify --bucket <id> [--e2e]`. It runs the
+handoff check and the project's commands and keeps what really ran in `.claude/factory/evidence/<id>.md`: a claim that a bucket was
+verified can be checked against that file.
+
+## Design values that arrive as an outline
+
+A design node the server calls too large comes back as an outline with no fills or text styles. The script asks for its parts
+one by one and keeps the outline marked in `design/sources/<name>/index.json` (see `docs/design-sources.md`). The own fill, padding,
+radius and border of such a node are **not** saved (`ownValuesSaved: false`); a builder records the closest value the images show as
+a `Decision:`. After the sources are saved, the driver also lists the icons the design uses that the plan does not name.
+
+## What this does not do
+
+- It does not make a model's judgement right: a decision under the policy is the run's, listed for the owner, not the owner's.
+- It does not remove the account's usage limit. The run stops cleanly and resumes; it cannot spend what the account does not have.
+- OpenCode with a local model has no deny list (see above).

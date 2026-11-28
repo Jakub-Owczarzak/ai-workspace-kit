@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { CAPTURE_DIR, SAVED_DIR, SOURCES_FILE, captureClaude, captureOpenCode, captureResult, loadSources, publishCaptures, retrievalPrompt, validateCapture, writeCapture } from './mcp-capture.mjs';
+import { CAPTURE_DIR, SAVED_DIR, SOURCES_FILE, captureClaude, captureOpenCode, captureResult, childCalls, iconsInSources, iconsMissingFromPlan, isSparse, loadSources, publishCaptures, retrievalPrompt, validateCapture, writeCapture } from './mcp-capture.mjs';
 
 const roots = [];
 afterEach(() => {
@@ -192,5 +192,96 @@ describe('writeCapture and publishCaptures', () => {
     assert.equal(index.capturedBy, 'opencode');
     assert.equal(index.capturedAt, '2026-11-27T12:00:00.000Z');
     assert.deepEqual(index.calls[0], { tool: 'get_metadata', args: { fileKey: FILE_KEY, nodeId: '72:19984' }, file: 'mobile-light.txt', chars: TREE.length, sha256: record.sha256 });
+  });
+  it('marks an outline in the index and lists the files of its parts', () => {
+    const root = tempRoot();
+    const parent = { tool: 'get_design_context', args: { fileKey: FILE_KEY, nodeId: '72:18550' }, file: 'hero-visual.txt' };
+    const [child] = childCalls(OUTLINE, parent);
+    const source = { name: 'figma', url: GOOD.url, calls: [parent, child] };
+    const records = {
+      'figma:hero-visual.txt': { ...writeCapture(root, 'figma', parent, OUTLINE), sparse: true, children: [child.file] },
+      [`figma:${child.file}`]: writeCapture(root, 'figma', child, 'export default function Phone() {}'),
+    };
+    publishCaptures(root, [source], records, { at: '2026-11-28T12:00:00.000Z' });
+    const index = JSON.parse(readFileSync(join(root, SAVED_DIR, 'figma', 'index.json'), 'utf8'));
+    assert.equal(index.calls[0].sparse, true);
+    assert.deepEqual(index.calls[0].children, [child.file]);
+    assert.equal(index.calls[0].ownValuesSaved, false);
+    assert.equal(index.calls[1].parent, 'hero-visual.txt');
+    assert.equal(index.calls[1].sparse, undefined);
+  });
+});
+
+// What the Figma server returns for a node it calls too large: the outline (two spaces per level) and a closing sentence.
+const SPARSE_SENTENCE = 'IMPORTANT: The design was too large to fit into context with get_design_context. Instead you have received a sparse metadata response, you MUST call get_design_context on the IDs of the sublayers to get the full code. Split up the calls to ensure the sublayers do not also exceed the context limit.';
+const OUTLINE = [
+  '<frame id="72:18550" name="Visual" x="760" y="96" width="560" height="760">',
+  '  <frame id="72:18551" name="Phone · Company detail" x="210" y="0" width="380" height="864">',
+  '    <frame id="72:18552" name="Screen" x="10" y="10" width="360" height="844" />',
+  '  </frame>',
+  '  <frame id="72:18606" name="Phone · Final verdict" x="0" y="60" width="380" height="864">',
+  '    <frame id="72:18607" name="Screen" x="10" y="10" width="360" height="844" />',
+  '  </frame>',
+  '</frame>',
+].join('\n') + SPARSE_SENTENCE;
+
+describe('iconsInSources and iconsMissingFromPlan', () => {
+  const save = (root, files) => {
+    mkdirSync(join(root, SAVED_DIR, 'figma'), { recursive: true });
+    for (const [name, text] of Object.entries(files)) writeFileSync(join(root, SAVED_DIR, 'figma', name), text);
+  };
+  it('reads the icon names of an outline and of code, sorted and once each, from the saved .txt files only', () => {
+    const root = tempRoot();
+    save(root, {
+      'outline.txt': '<frame id="1:1" name="Row" x="0" y="0" width="1" height="1">\n  <instance id="1:2" name="icon/check-thin" x="0" y="0" width="1" height="1" />\n  <instance id="1:3" name="icon/Back" x="0" y="0" width="1" height="1" />\n</frame>',
+      'code.txt': '<div data-node-id="2:1" data-name="icon/check-thin" />\n<div data-name="icon/sparkle" />\n<div data-name="Not an icon" />',
+      'index.json': '{"note": "name=\\"icon/ignored\\""}',
+    });
+    assert.deepEqual(iconsInSources(root), ['back', 'check-thin', 'sparkle']);
+  });
+  it('finds nothing without saved sources, and does not throw on a stray file in the folder', () => {
+    const root = tempRoot();
+    assert.deepEqual(iconsInSources(root), []);
+    mkdirSync(join(root, SAVED_DIR), { recursive: true });
+    writeFileSync(join(root, SAVED_DIR, 'readme.md'), 'not a source folder');
+    assert.deepEqual(iconsInSources(root), []);
+  });
+  it('lists the names the plan does not mention as a word: check does not cover check-thin', () => {
+    const plan = 'Icons: search, sun, moon, plus, sparkle, check, x, dash, back, chevron.';
+    assert.deepEqual(iconsMissingFromPlan(['back', 'check', 'check-thin', 'pulse', 'sparkle'], plan), ['check-thin', 'pulse']);
+    assert.deepEqual(iconsMissingFromPlan(['check-thin'], 'also the check-thin icon'), []);
+    assert.deepEqual(iconsMissingFromPlan(['x'], ''), ['x']);
+    assert.deepEqual(iconsMissingFromPlan([], 'anything'), []);
+  });
+});
+
+describe('isSparse and childCalls', () => {
+  const call = { tool: 'get_design_context', args: { fileKey: FILE_KEY, nodeId: '72:18550' }, file: 'context-web-1440-light-hero-visual.txt' };
+  it('recognises the answer of a node the server calls too large', () => {
+    assert.equal(isSparse(OUTLINE, 'get_design_context'), true);
+  });
+  it('does not take whole code, metadata or other tools for an outline', () => {
+    assert.equal(isSparse('export default function Phone() { return <div /> }', 'get_design_context'), false);
+    assert.equal(isSparse(TREE, 'get_metadata'), false);
+    assert.equal(isSparse(OUTLINE, 'get_metadata'), false, 'a metadata tool answers with an outline by design');
+    assert.equal(isSparse('', 'get_design_context'), false);
+  });
+  it('asks for each direct child of the outline, and only those', () => {
+    const calls = childCalls(OUTLINE, call);
+    assert.deepEqual(calls.map((child) => child.args.nodeId), ['72:18551', '72:18606']);
+    assert.deepEqual(calls.map((child) => child.file), ['context-web-1440-light-hero-visual--72-18551.txt', 'context-web-1440-light-hero-visual--72-18606.txt']);
+    assert.deepEqual(calls[0].args, { fileKey: FILE_KEY, nodeId: '72:18551' });
+    assert.equal(calls[0].tool, 'get_design_context');
+    assert.equal(calls[0].parent, call.file);
+    assert.equal(calls[0].depth, 1);
+  });
+  it('counts one level deeper for the parts of a part', () => {
+    const [phone] = childCalls(OUTLINE, call);
+    assert.equal(childCalls(OUTLINE, phone)[0].depth, 2);
+  });
+  it('skips a file name that is already used and an outline without parts', () => {
+    assert.deepEqual(childCalls(OUTLINE, call, new Set(['context-web-1440-light-hero-visual--72-18551.txt'])).map((child) => child.args.nodeId), ['72:18606']);
+    assert.deepEqual(childCalls('nothing like an outline', call), []);
+    assert.deepEqual(childCalls('<frame id="1:1" name="Leaf" x="0" y="0" width="1" height="1" />' + SPARSE_SENTENCE, call), []);
   });
 });
