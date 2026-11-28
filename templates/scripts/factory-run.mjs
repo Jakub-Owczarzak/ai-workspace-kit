@@ -60,7 +60,7 @@ import { loadWorkflowConfig } from './workflow-config.mjs';
 import { designPairs, designWarnings, filesRead, listImages, onlyFilter, parseDesignLine, verifyReview } from './design-guard.mjs';
 import { SPEC_FILE, connectSources, saveSpec, specSummary } from './figma-spec.mjs';
 import { makeAutonomous } from './autonomy.mjs';
-import { CAPTURE_DIR, MAX_DEPTH, MAX_FOLLOW_UPS, MAX_TRIES, SAVED_DIR, captureResult, childCalls, iconsInSources, iconsMissingFromPlan, isSparse, loadSources, publishCaptures, retrievalPrompt, validateCapture, writeCapture } from './mcp-capture.mjs';
+import { CAPTURE_DIR, MAX_DEPTH, MAX_FOLLOW_UPS, MAX_TRIES, SAVED_DIR, captureResult, childPlan, iconsInSources, iconsMissingFromPlan, isSparse, loadSources, publishCaptures, retrievalPrompt, validateCapture, writeCapture } from './mcp-capture.mjs';
 
 const FACTORY_DIR = join('.claude', 'factory');
 const MAX_FIX_ROUNDS = 3;
@@ -318,7 +318,9 @@ export function loadOrchestratorConfig(root) {
   // nothing switches off (scripts/autonomy.mjs). Off by default.
   const autonomy = data?.autonomy;
   if (autonomy !== undefined && !['full', 'off'].includes(autonomy)) problems.push('.claude/orchestrator.json, "autonomy" must be "full" or "off" (the default).');
-  return { workers, limits, autonomy: autonomy === 'full' ? 'full' : 'off', problems };
+  // `"carryLocalFiles": true`: before its preflight the driver copies a git-ignored AGENTS.md that a fresh worktree lacks from
+  // another worktree of the repository. Off by default: the driver does not touch files that are not its own unless asked.
+  return { workers, limits, autonomy: autonomy === 'full' ? 'full' : 'off', carryLocalFiles: data?.carryLocalFiles === true, problems };
 }
 
 // ---- Clean start -----------------------------------------------------------------------------------------------
@@ -482,7 +484,7 @@ export function savedSourcesText(root) {
       if (!existsSync(indexPath)) continue;
       try {
         const index = JSON.parse(readFileSync(indexPath, 'utf8'));
-        lines.push(`- ${SAVED_DIR.replaceAll('\\', '/')}/${name}/ holds the raw results of the ${name} server, exactly as it returned them (search them with Grep, do not read a whole file unless you need it):`, ...index.calls.map((call) => `  - ${call.file} (${call.chars} characters): ${call.tool} ${JSON.stringify(call.args)}${call.sparse ? ` — ONLY AN OUTLINE (positions and sizes, no fills or text styles): the values of its parts are in ${(call.children ?? []).join(', ') || 'no file'}; this node's own fill, padding, radius and border are NOT saved, so never guess them: put the missing value on a \`Notes:\` line of your handoff` : ''}`));
+        lines.push(`- ${SAVED_DIR.replaceAll('\\', '/')}/${name}/ holds the raw results of the ${name} server, exactly as it returned them (search them with Grep, do not read a whole file unless you need it):`, ...index.calls.map((call) => `  - ${call.file} (${call.chars} characters): ${call.tool} ${JSON.stringify(call.args)}${call.sparse ? ` — ONLY AN OUTLINE (positions and sizes, no fills or text styles): the values of its parts are in ${(call.children ?? []).join(', ') || 'no file'}; this node's own fill, padding, radius and border are NOT saved, so never guess them: put the missing value on a \`Notes:\` line of your handoff` : ''}${call.skippedParts?.length ? ` Of its repeated parts only the first of each name was asked for (${[...new Set(call.skippedParts.map((part) => part.name))].join(', ')}); the others have the same structure and values, and their text is in the reference images.` : ''}`));
       } catch {
         lines.push(`- ${SAVED_DIR.replaceAll('\\', '/')}/${name}/index.json could not be read: say so on a \`Notes:\` line of your handoff.`);
       }
@@ -862,7 +864,7 @@ async function run({ root, env, out, pushApproved, sourcesOnly = false, ghComman
   // The host CLI (gh) is a command list so tests can put a stand-in in its place; everything else runs as it is.
   const host = (args, timeout) => spawnSync(ghCommand[0], [...ghCommand.slice(1), ...args], { cwd: root, encoding: 'utf8', env: { ...process.env, ...env }, ...(timeout ? { timeout } : {}) });
   const hostRunner = (command, args) => (command === 'gh' ? host(args) : spawnSync(command, args, { cwd: root, encoding: 'utf8' }));
-  for (const item of borrowLocalFiles(root)) out(`Carried ${item.file} over from ${item.from} (a git-ignored local file this worktree did not have; the preflight reads it).`);
+  if (orchestrator.carryLocalFiles) for (const item of borrowLocalFiles(root)) out(`Carried ${item.file} over from ${item.from} (a git-ignored local file this worktree did not have; the preflight reads it).`);
   const pre = preflight(root, { env, run: hostRunner });
   const inProgress = Object.entries(state.buckets).filter(([, bucket]) => bucket.step && bucket.step !== 'done');
   // Finished buckets whose PR text is missing (a stop after the commit, or a run from before PR texts existed).
@@ -1031,7 +1033,8 @@ async function run({ root, env, out, pushApproved, sourcesOnly = false, ghComman
         // when that is not possible. The outline itself is kept as returned and marked in the index.
         if (isSparse(outcome.text, call.tool)) {
           const used = (state.followUps[source.name] ?? []).length;
-          const children = (call.depth ?? 0) >= MAX_DEPTH ? [] : childCalls(outcome.text, call, new Set(source.calls.map((other) => other.file)));
+          const plan = (call.depth ?? 0) >= MAX_DEPTH ? { calls: [], skipped: [] } : childPlan(outcome.text, call, new Set(source.calls.map((other) => other.file)));
+          const children = plan.calls;
           const why = (call.depth ?? 0) >= MAX_DEPTH ? `it is already ${MAX_DEPTH} levels below the node of the plan`
             : !children.length ? 'its outline lists no part to ask for'
               : used + children.length > MAX_FOLLOW_UPS ? `its parts would need more than ${MAX_FOLLOW_UPS} extra calls` : '';
@@ -1040,6 +1043,7 @@ async function run({ root, env, out, pushApproved, sourcesOnly = false, ghComman
           }
           record.sparse = true;
           record.children = children.map((child) => child.file);
+          if (plan.skipped.length) record.skipped = plan.skipped;
           source.calls.push(...children);
           (state.followUps[source.name] ??= []).push(...children);
           out(`Sources: ${call.file} is only an outline (the design is too large); asking for its ${children.length} parts one by one.`);

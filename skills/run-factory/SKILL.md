@@ -130,7 +130,7 @@ The preflight lists the buckets still to build. For each one:
      the `FIGMA_TOKEN` environment variable, and the MCP calls of `.claude/sources.json` through a short worker of
      `.claude/orchestrator.json`), builds nothing, and saves `design/figma-spec.json` and `design/sources/`
      (docs/design-sources.md). Commit those files with the first bucket. If it exits 1, stop (section 4) and give the user the
-     fix in its report (`.claude/factory/report.md`); never read the numbers off the design yourself and never retype them.
+     fix in its report (`.claude/factory/report.md`); never read the numbers off the design yourself and never retype them. This is a hard stop whatever the Decision policy says: a bucket is never built without the saved design values (and `verify` refuses a bucket while a declared source is not saved).
      Give every builder and reviewer the paths of those files: they take each number from them, never from the plan or a
      README; the order when sources disagree is saved values, then the reference images, then written text.
 4. **Update `PLAN.md`** now, before the review: set the bucket's status to `done: <one line>` and add any decision made. The
@@ -195,10 +195,10 @@ files. Screenshots stay in `.claude/factory/shots/<id>/`: tell the user where. Y
 4. Write each PR body to a file and set it: **[host: description]**. The body follows `pr-description`:
    what changed, real verification output, known gaps. Under verification say what was run and what was not. Known gaps
    are the things that could not be done or checked (a phone, an unreviewed translation, a pre-existing failing check),
-   the `[nit]` findings that were left, the untracked strays you left alone, and every `Decision:` line of the handoffs
+   the `[nit]` findings that were left, the untracked strays you left alone, and every `Decision:` line of the handoffs (run `node scripts/factory-guard.mjs decisions --bucket <id>` and paste its lines: a pointer to a local file is not enough, the owner reads the pull request)
    (a question the plan's Decision policy settled instead of the owner: say "decided by the run, not by the owner" and give
    the rule), and nothing else: a known bug is fixed before this step, not listed here.
-   - For a bucket that ran e2e, publish its screenshots first:
+   - For a bucket that ran e2e, publish its screenshots first (the push of the images-only `factory-screenshots` branch is part of the run and not "another branch": do not skip it because a plan says to push only the stack branches; a bucket's pull request without its screenshots counts as failed):
      `node scripts/e2e-shots.mjs publish --dir .claude/factory/shots/<id> --subdir <branch>`. Put the Markdown it
      prints under Verification, with the e2e command and its real result. Say plainly that the images were
      published, not seen in a browser. Native e2e is never called verified.

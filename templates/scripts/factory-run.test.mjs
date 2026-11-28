@@ -2106,8 +2106,8 @@ describe('MCP sources: raw results captured by the script before the first bucke
     withSources(project, [CONTEXT]);
     const result = await project.run();
     assert.equal(result.status, 'stopped');
-    assert.match(result.reason, /its parts would need more than 60 extra calls/);
-    assert.equal(sourceCalls(project).length, 31, 'thirty outlines asked for two parts each fill the limit; the thirty-first would pass it');
+    assert.match(result.reason, /its parts would need more than 100 extra calls/);
+    assert.equal(sourceCalls(project).length, 51, 'fifty outlines asked for two parts each fill the limit; the fifty-first would pass it');
     assert.equal(project.calls().filter((call) => call.role !== 'sources').length, 0, 'no builder was started');
     assert.equal(existsSync(join(project.root, 'design', 'sources')), false);
   });
@@ -2255,6 +2255,18 @@ describe('MCP sources: raw results captured by the script before the first bucke
     const state = JSON.parse(readFileSync(join(project.root, '.claude', 'factory', 'driver-state.json'), 'utf8'));
     assert.deepEqual(state.mcpSources.iconsNotInPlan, ['check-thin']);
   });
+  it('asks once for the rows of a table that are one component, records the others as skipped and tells the builders', async () => {
+    const rows = ['<frame id="72:18661" name="Table" x="0" y="0" width="336" height="427">', '  <instance id="72:18662" name="Table header / Final" x="1" y="1" width="600" height="44" />', ...[63, 64, 65, 66].map((n) => `  <instance id="72:186${n}" name="Table row / Final" x="1" y="45" width="600" height="48" />`), '</frame>'].join('\n') + OUTLINE.slice(OUTLINE.indexOf('IMPORTANT'));
+    const scenario = { 'sources:sources:1': { stdout: [event(rows)] }, 'sources:sources:2': { stdout: [event('export default function Header() {}')] }, 'sources:sources:3': { stdout: [event('export default function Row() {}')] } };
+    const project = makeProject({ names: ['Alpha'], scenario });
+    withSources(project, [{ ...CONTEXT, calls: [{ ...CONTEXT.calls[0], args: { fileKey: 'n5iABADfx4c0Ju4OW6KcmE', nodeId: '72:18661' } }] }]);
+    const result = await project.run();
+    assert.equal(result.status, 'done', project.output.join('\n'));
+    assert.equal(sourceCalls(project).length, 3, 'the outline, the header and one row, not the other three');
+    const index = JSON.parse(readFileSync(join(project.root, 'design', 'sources', 'figma', 'index.json'), 'utf8'));
+    assert.deepEqual(index.calls[0].skippedParts.map((part) => part.nodeId), ['72:18664', '72:18665', '72:18666']);
+    assert.match(savedSourcesText(project.root), /Of its repeated parts only the first of each name was asked for \(Table row \/ Final\)/);
+  });
   it('says nothing about icons when the plan names them all or the design has none', async () => {
     const project = makeProject({ names: ['Alpha'], scenario: { 'sources:sources': { stdout: [event(TREE)] } } });
     withSources(project);
@@ -2345,6 +2357,15 @@ describe('autonomous mode: "autonomy": "full" in .claude/orchestrator.json', () 
     assert.match(deny, /Bash\(git commit \*\)/);
     for (const call of project.allCalls().filter((other) => other.role === 'reviewer')) assert.equal(call.argv.includes('bypassPermissions'), false, 'the reviewer stays read-only');
     assert.match(project.output.join('\n'), /Autonomous mode \(builder\): no permission prompts/);
+  });
+  it('carries a git-ignored local file over from another worktree only when "carryLocalFiles": true is set', async () => {
+    const { loadOrchestratorConfig } = await import('./factory-run.mjs');
+    const project = makeProject({ names: ['Alpha'] });
+    assert.equal(loadOrchestratorConfig(project.root).carryLocalFiles, false, 'off by default: the driver does not touch files that are not its own');
+    configure(project, (config) => { config.carryLocalFiles = true; });
+    assert.equal(loadOrchestratorConfig(project.root).carryLocalFiles, true);
+    configure(project, (config) => { config.carryLocalFiles = 'yes'; });
+    assert.equal(loadOrchestratorConfig(project.root).carryLocalFiles, false, 'only the value true counts');
   });
   it('does nothing without the setting', async () => {
     const project = makeProject({ names: ['Alpha'], worker: { tool: 'claude' } });

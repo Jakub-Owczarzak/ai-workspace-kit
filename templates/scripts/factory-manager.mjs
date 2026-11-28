@@ -14,7 +14,7 @@
 //   - says plainly how the session ended: finished, usage limit (start it again after the reset: the state is on disk), or error.
 // Exit code: 0 the session finished, 2 the usage limit of the account was reached, 1 anything else.
 import { spawn } from 'node:child_process';
-import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { claudeAutonomyArgs } from './autonomy.mjs';
@@ -29,7 +29,9 @@ export const CLEAN_ENV = { CLAUDE_CODE_DISABLE_CLAUDE_MDS: '1', CLAUDE_CODE_DISA
 
 export const DEFAULT_PROMPT = '/wk-run-factory Run PLAN.md to the END without pausing for confirmation. If .claude/factory has state (driver-state.json, handoff files, committed bucket branches) this is a resume: continue from the first bucket that is not committed, never start over, never ask what to do. '
   + 'Take every design number from design/sources and design/figma-spec.json first, then the reference images, then written text; decide minor questions yourself from the plan and list each decision under Known gaps. '
-  + 'Stop only for a hard stop: the budget, anything that touches the default branch, deleting files outside the run, a missing credential, or a check that still fails after the allowed fix rounds. Never merge a pull request.';
+  + 'Stop only for a hard stop: the budget, anything that touches the default branch, deleting files outside the run, a missing credential, a design source that could not be saved (run `node scripts/factory-run.mjs --sources-only` before the first bucket when the plan or .claude/sources.json names one; if it stops, STOP: never build without the saved design values, and never treat that as a minor question), or a check that still fails after the allowed fix rounds. '
+  + 'Never merge a pull request. Publish each E2E bucket\'s screenshots with `node scripts/e2e-shots.mjs publish` (it pushes only the images-only branch factory-screenshots, which is part of the run, not another branch) and show them in the pull request: a bucket PR without its screenshots counts as failed. '
+  + 'Put every Decision: line of a bucket under Known gaps of its pull request (`node scripts/factory-guard.mjs decisions --bucket <id>`).';
 
 /** `--budget`, `--model`, `--prompt`, `--root`, `--claude` (the program) and `--help`. Returns { options, problems }. */
 export function parseArgs(argv) {
@@ -89,6 +91,21 @@ export function summarize(stream) {
   return { status, cost: Number(last.total_cost_usd ?? 0), turns: Number(last.num_turns ?? 0), seconds: Math.round(Number(last.duration_ms ?? 0) / 1000), reason: last.terminal_reason ?? null, text: text.slice(0, 600), denials: Array.isArray(last.permission_denials) ? last.permission_denials.length : 0 };
 }
 
+/**
+ * A stop report written during the session is stale when work went on after it: the sources step of the driver writes one
+ * when it stops, and a manager that carried on (or was told to) leaves it behind a finished run. It is moved to
+ * report.stale.md when any evidence file of a bucket is newer than it. Returns whether it moved one.
+ */
+export function moveStaleReport(root) {
+  const report = join(root, '.claude', 'factory', 'report.md');
+  const evidence = join(root, '.claude', 'factory', 'evidence');
+  if (!existsSync(report) || !existsSync(evidence)) return false;
+  const stopped = statSync(report).mtimeMs;
+  if (!readdirSync(evidence).some((file) => statSync(join(evidence, file)).mtimeMs > stopped)) return false;
+  renameSync(report, join(root, '.claude', 'factory', 'report.stale.md'));
+  return true;
+}
+
 const nextNumber = (dir) => (existsSync(dir) ? readdirSync(dir).filter((name) => /^manager-\d+\.jsonl$/.test(name)).length : 0) + 1;
 
 /**
@@ -113,16 +130,21 @@ export async function runManager(options, { spawnFn = spawn, out = (text) => con
   const args = [...command.slice(1), ...managerArgs({ ...options, prompt }, files)];
   out(`Manager session ${number}: ${options.model}, budget $${options.budget}, no permission prompts (deny list of scripts/autonomy.mjs), clean start. Stream: ${join(MANAGER_DIR, `manager-${number}.jsonl`)}`);
   const started = Date.now();
+  // The stream goes to its file as it arrives, so a session can be watched while it runs.
+  writeFileSync(streamFile, '');
   const outcome = await new Promise((done) => {
     const child = spawnFn(command[0], args, { cwd: root, env: { ...process.env, ...CLEAN_ENV }, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
     const chunks = [];
-    child.stdout.on('data', (chunk) => chunks.push(chunk));
+    child.stdout.on('data', (chunk) => {
+      chunks.push(chunk);
+      appendFileSync(streamFile, chunk);
+    });
     child.stderr.on('data', () => {});
     child.on('error', (error) => done({ exit: 1, text: '', error: error.message }));
     child.on('close', (code) => done({ exit: code ?? 1, text: Buffer.concat(chunks).toString('utf8') }));
   });
-  writeFileSync(streamFile, outcome.text);
   const summary = summarize(outcome.text);
+  const movedReport = summary.status === 'finished' ? moveStaleReport(root) : false;
   appendFileSync(join(root, '.claude', 'factory', 'usage.jsonl'), `${JSON.stringify({ at: new Date().toISOString(), bucket: 'manager', role: 'manager', round: number, tool: 'claude', side: 'paid', exit: outcome.exit, timedOut: false, seconds: Math.round((Date.now() - started) / 1000), usage: { cost: summary.cost, turns: summary.turns }, status: summary.status })}\n`);
   const lines = {
     finished: `Manager session ${number} finished: $${summary.cost.toFixed(2)}, ${summary.turns} turns, ${summary.denials ?? 0} permission denials.`,
@@ -131,6 +153,7 @@ export async function runManager(options, { spawnFn = spawn, out = (text) => con
     'no-result': `Manager session ${number} left no result${outcome.error ? ` (${outcome.error})` : ''}: look at ${join(MANAGER_DIR, `manager-${number}.jsonl`)}.`,
   };
   out(lines[summary.status]);
+  if (movedReport) out('The stop report of an earlier step was moved aside (.claude/factory/report.stale.md): work went on after it.');
   return { ...summary, exit: summary.status === 'finished' ? 0 : summary.status === 'usage-limit' ? 2 : 1, stream: streamFile };
 }
 

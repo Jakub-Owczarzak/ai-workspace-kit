@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { CAPTURE_DIR, SAVED_DIR, SOURCES_FILE, captureClaude, captureOpenCode, captureResult, childCalls, iconsInSources, iconsMissingFromPlan, isSparse, loadSources, publishCaptures, retrievalPrompt, validateCapture, writeCapture } from './mcp-capture.mjs';
+import { CAPTURE_DIR, SAVED_DIR, SOURCES_FILE, captureClaude, captureOpenCode, captureResult, childCalls, childPlan, iconsInSources, iconsMissingFromPlan, isSparse, loadSources, publishCaptures, retrievalPrompt, validateCapture, writeCapture } from './mcp-capture.mjs';
 
 const roots = [];
 afterEach(() => {
@@ -278,6 +278,28 @@ describe('isSparse and childCalls', () => {
   it('counts one level deeper for the parts of a part', () => {
     const [phone] = childCalls(OUTLINE, call);
     assert.equal(childCalls(OUTLINE, phone)[0].depth, 2);
+  });
+  it('asks for the first of several self-closing instances with one name, and lists the others as skipped', () => {
+    const table = [
+      '<frame id="72:18661" name="Table" x="0" y="0" width="336" height="427">',
+      '  <instance id="72:18662" name="Table header / Final" x="1" y="1" width="600" height="44" />',
+      '  <instance id="72:18663" name="Table row / Final" x="1" y="45" width="600" height="48" />',
+      '  <instance id="72:18664" name="Table row / Final" x="1" y="93" width="600" height="48" />',
+      '  <instance id="72:18665" name="Table row / Final" x="1" y="141" width="600" height="48" />',
+      '  <frame id="72:18700" name="Footer" x="0" y="0" width="1" height="1" />',
+      '  <frame id="72:18701" name="Footer" x="0" y="0" width="1" height="1" />',
+      '  <instance id="72:18702" name="Card" x="0" y="0" width="1" height="1">',
+      '    <text id="72:18703" name="Title" x="0" y="0" width="1" height="1" />',
+      '  </instance>',
+      '  <instance id="72:18704" name="Card" x="0" y="0" width="1" height="1">',
+      '    <text id="72:18705" name="Title" x="0" y="0" width="1" height="1" />',
+      '  </instance>',
+      '</frame>',
+    ].join('\n') + SPARSE_SENTENCE;
+    const { calls, skipped } = childPlan(table, call);
+    assert.deepEqual(calls.map((child) => child.args.nodeId), ['72:18662', '72:18663', '72:18700', '72:18701', '72:18702', '72:18704'], 'frames and instances with parts of their own are never merged');
+    assert.deepEqual(skipped, [{ nodeId: '72:18664', name: 'Table row / Final' }, { nodeId: '72:18665', name: 'Table row / Final' }]);
+    assert.deepEqual(childCalls(table, call).map((child) => child.args.nodeId), calls.map((child) => child.args.nodeId), 'childCalls is the calls of the plan');
   });
   it('skips a file name that is already used and an outline without parts', () => {
     assert.deepEqual(childCalls(OUTLINE, call, new Set(['context-web-1440-light-hero-visual--72-18551.txt'])).map((child) => child.args.nodeId), ['72:18606']);

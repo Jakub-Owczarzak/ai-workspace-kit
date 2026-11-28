@@ -23,7 +23,7 @@ export const MAX_TRIES = 2;
 // A design node the server calls too large comes back as an outline only. The script then asks for its children one by one:
 // at most this many levels down, and at most this many extra calls for one source.
 export const MAX_DEPTH = 6;
-export const MAX_FOLLOW_UPS = 60;
+export const MAX_FOLLOW_UPS = 100;
 
 const NAME = /^[a-z0-9][a-z0-9-]*$/;
 const TOOL = /^[A-Za-z][A-Za-z0-9_]*$/;
@@ -197,19 +197,41 @@ const NODE_TAG = /^(\s*)<([a-z][a-z-]*)\s+id="([^"]+)"/;
  * `taken` holds the file names already in use. Returns [] when the outline has no child to ask for.
  */
 export function childCalls(text, call, taken = new Set()) {
-  const lines = String(text ?? '').split(/\r?\n/).map((line) => NODE_TAG.exec(line));
+  return childPlan(text, call, taken).calls;
+}
+
+/**
+ * The same as childCalls, with what was left out: a component instance that has no parts of its own (a self-closing
+ * `<instance ... />`) and is named like one already asked for stands for its twins. The rows of a table, the pills of a tab bar
+ * and the dots of a score are the same component repeated: the first one gives the structure and the values of the component,
+ * and the pictures give the text. Asking for each costs a call each (a table of 12 rows once used up the limit of the whole
+ * design). Returns { calls, skipped: [{ nodeId, name }] }, and the skipped are recorded in the index.
+ */
+export function childPlan(text, call, taken = new Set()) {
+  const raw = String(text ?? '').split(/\r?\n/);
+  const lines = raw.map((line) => NODE_TAG.exec(line));
   const root = lines.find(Boolean);
-  if (!root) return [];
+  if (!root) return { calls: [], skipped: [] };
   const base = call.file.replace(/\.txt$/, '');
   const calls = [];
-  for (const match of lines) {
-    if (!match || match[1].length !== root[1].length + 2) continue;
+  const skipped = [];
+  const seen = new Set();
+  lines.forEach((match, at) => {
+    if (!match || match[1].length !== root[1].length + 2) return;
     const nodeId = match[3];
     const file = `${base}--${nodeId.replace(/[^\w]+/g, '-')}.txt`;
-    if (taken.has(file) || calls.some((other) => other.file === file)) continue;
+    if (taken.has(file) || calls.some((other) => other.file === file)) return;
+    const name = /\bname="([^"]*)"/.exec(raw[at])?.[1];
+    if (match[2] === 'instance' && /\/>\s*$/.test(raw[at]) && name !== undefined) {
+      if (seen.has(name)) {
+        skipped.push({ nodeId, name });
+        return;
+      }
+      seen.add(name);
+    }
     calls.push({ tool: call.tool, args: { ...call.args, nodeId }, file, parent: call.file, depth: (call.depth ?? 0) + 1 });
-  }
-  return calls;
+  });
+  return { calls, skipped };
 }
 
 /**
@@ -265,6 +287,7 @@ export function publishCaptures(root, sources, records, { workerTool = 'unknown'
         tool: call.tool, args: call.args, file: call.file, chars: record.chars, sha256: record.sha256,
         ...(call.parent ? { parent: call.parent } : {}),
         ...(record.sparse ? { sparse: true, children: record.children ?? [], ownValuesSaved: false } : {}),
+        ...(record.skipped?.length ? { skippedParts: record.skipped } : {}),
       };
     });
     writeFileSync(join(dir, 'index.json'), `${JSON.stringify({ source: source.name, url: source.url, capturedAt: at, capturedBy: workerTool, note: 'Raw results exactly as the MCP server returned them. Do not edit.', calls: entries }, null, 2)}\n`);

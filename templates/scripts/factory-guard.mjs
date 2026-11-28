@@ -26,7 +26,9 @@
 //                                                         write compound shell: prints each exit code, keeps the evidence in
 //                                                         .claude/factory/evidence/<id>.md and, after a passing e2e run, copies
 //                                                         the screenshots to .claude/factory/shots/<id>/. 0 all pass, 1 not
-//   node scripts/factory-guard.mjs borrow-local-files     Copy a git-ignored local file (AGENTS.md) that a fresh worktree does
+//   node scripts/factory-guard.mjs decisions [--bucket <id>]   The Decision: lines of a handoff (or of all) as lines for Known gaps
+//                                                         of a pull request: the questions the run settled in the owner's place
+//   node scripts/factory-guard.mjs borrow-local-files    Copy a git-ignored local file (AGENTS.md) that a fresh worktree does
 //                                                         not have from another worktree of the same repository
 //   node scripts/factory-guard.mjs report --reason <text> [--details-file <file>]   Write .claude/factory/report.md
 //   node scripts/factory-guard.mjs reset                  Forget the attempt counts
@@ -789,6 +791,32 @@ export function borrowLocalFiles(root, { files = LOCAL_FILES } = {}) {
   return copied;
 }
 
+/**
+ * The design sources `.claude/sources.json` declares that are not saved under design/sources/<name>/ (no index.json there):
+ * one problem line for each. A run whose sources step stopped has none saved, and a bucket built then has no exact values.
+ */
+export function unsavedSources(root) {
+  let names = [];
+  try {
+    const data = JSON.parse(readFileSync(join(root, '.claude', 'sources.json'), 'utf8'));
+    names = Array.isArray(data?.sources) ? data.sources.map((source) => source?.name).filter((name) => typeof name === 'string') : [];
+  } catch {
+    return [];
+  }
+  return names
+    .filter((name) => !existsSync(join(root, 'design', 'sources', name, 'index.json')))
+    .map((name) => `design source "${name}" is declared in .claude/sources.json but not saved under design/sources/${name}/: run node scripts/factory-run.mjs --sources-only, and if it stops, stop too. A bucket is never built or verified without the saved design values.`);
+}
+
+/** The `Decision:` lines of a handoff, as lines for Known gaps of a pull request (the owner did not decide them). */
+export function decisionLines(handoffText) {
+  return String(handoffText ?? '')
+    .split(/\r?\n/)
+    .map((line) => line.trim().replace(/^Notes:\s*/i, '').replace(/^[-*]\s*/, ''))
+    .filter((line) => /^Decision:/i.test(line))
+    .map((line) => `- Decided by the run, not by the owner: ${line.replace(/^Decision:\s*/i, '')}`);
+}
+
 const safeId = (id) => String(id).replace(/[^\w.-]+/g, '-');
 
 /**
@@ -848,7 +876,8 @@ export function verifyBucket(root, bucket, { e2e = false, run = defaultRun, time
     }
   }
   const failing = results.filter((result) => result.exit !== 0 && !result.preExisting);
-  const ok = handoff.length === 0 && failing.length === 0;
+  const sourceProblems = unsavedSources(root);
+  const ok = handoff.length === 0 && failing.length === 0 && sourceProblems.length === 0;
   const evidence = join(root, FACTORY_DIR, 'evidence', `${safeId(bucket)}.md`);
   const text = [
     `# Verification of bucket ${bucket}`,
@@ -856,6 +885,7 @@ export function verifyBucket(root, bucket, { e2e = false, run = defaultRun, time
     `Recorded ${new Date().toISOString()} by factory-guard.mjs verify. Result: ${ok ? 'all passed' : 'NOT passed'}.`,
     '',
     `Handoff: ${handoff.length ? handoff.join(' ') : 'complete and done'}`,
+    ...(sourceProblems.length ? ['', `Design sources: ${sourceProblems.join(' ')}`] : []),
     '',
     ...results.flatMap((result) => [`## ${result.name}: ${result.exit === 0 ? 'passes' : result.preExisting ? `fails (exit ${result.exit}), as it did before the run` : `FAILS (exit ${result.exit})`}`, '', `Command: \`${result.command}\``, '', '```', result.tail, '```', '']),
     ...(e2e ? [`Screenshots copied to .claude/factory/shots/${safeId(bucket)}/: ${shots}`, ''] : []),
@@ -866,7 +896,7 @@ export function verifyBucket(root, bucket, { e2e = false, run = defaultRun, time
   } catch {
     // Not writable: the result is still printed.
   }
-  return { ok, results, handoffProblems: handoff, evidence, shots: e2e ? shots : null };
+  return { ok, results, handoffProblems: handoff, sourceProblems, evidence, shots: e2e ? shots : null };
 }
 
 function explainPreflight(result) {
@@ -895,6 +925,7 @@ function main(argv) {
       const result = verifyBucket(options.root, options.bucket, { e2e: options.e2e === true });
       for (const check of result.results) console.log(`${check.name}: ${check.exit === 0 ? 'passes' : check.preExisting ? `FAILS (exit ${check.exit}), as before the run` : `FAILS (exit ${check.exit})`}  [${check.command}]`);
       console.log(result.handoffProblems.length ? result.handoffProblems.map((problem) => `handoff: ${problem}`).join('\n') : 'handoff: complete and done');
+      for (const problem of result.sourceProblems) console.log(`sources: ${problem}`);
       if (result.shots !== null) console.log(`screenshots: ${result.shots} copied to .claude/factory/shots/${String(options.bucket).replace(/[^\w.-]+/g, '-')}/`);
       for (const check of result.results.filter((item) => item.exit !== 0 && !item.preExisting)) console.log(`--- ${check.name}, last lines ---\n${check.tail}`);
       console.log(`evidence: ${result.evidence}`);
@@ -903,6 +934,25 @@ function main(argv) {
     case 'borrow-local-files': {
       const copied = borrowLocalFiles(options.root);
       console.log(copied.length ? copied.map((item) => `copied ${item.file} from ${item.from} (a git-ignored local file this worktree did not have)`).join('\n') : 'nothing to copy');
+      return 0;
+    }
+    case 'decisions': {
+      const dir = join(options.root, FACTORY_DIR, 'handoff');
+      const ids = options.bucket ? [options.bucket] : (existsSync(dir) ? readdirSync(dir).filter((file) => file.endsWith('.md')).map((file) => file.slice(0, -3)).sort((a, b) => a.localeCompare(b, undefined, { numeric: true })) : []);
+      let count = 0;
+      for (const id of ids) {
+        let text = '';
+        try {
+          text = readFileSync(handoffPath(options.root, id), 'utf8');
+        } catch {
+          continue; // No handoff for this bucket.
+        }
+        for (const line of decisionLines(text)) {
+          console.log(options.bucket ? line : line.replace('- ', `- Bucket ${id}: `));
+          count += 1;
+        }
+      }
+      if (!count) console.log('no Decision: lines');
       return 0;
     }
     case 'attempt': {
@@ -1049,7 +1099,7 @@ function main(argv) {
       return 0;
     }
     default:
-      console.error('usage: factory-guard.mjs preflight | baseline | fast-check | plan-excerpt [--bucket <id>] | handoff-check --bucket <id> | verify --bucket <id> [--e2e] | borrow-local-files | handoff-write --bucket <id> < text | pr-write --branch <id> < text | attempt --key <name> | push-check --branch <name> | commit --message-file <file|-> --entry <text> [--bump <kind>] | report --reason <text> | reset | clean-log [--lines <n>] < log  [--root <dir>]');
+      console.error('usage: factory-guard.mjs preflight | baseline | fast-check | plan-excerpt [--bucket <id>] | handoff-check --bucket <id> | verify --bucket <id> [--e2e] | decisions [--bucket <id>] | borrow-local-files | handoff-write --bucket <id> < text | pr-write --branch <id> < text | attempt --key <name> | push-check --branch <name> | commit --message-file <file|-> --entry <text> [--bump <kind>] | report --reason <text> | reset | clean-log [--lines <n>] < log  [--root <dir>]');
       return 2;
   }
 }

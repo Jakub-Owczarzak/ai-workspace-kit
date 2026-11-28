@@ -45,12 +45,14 @@ the reference images, the written spec (a README, this plan), then the code that
 - A name, file location or small structure the plan does not fix: follow the pattern the repo already has.
 - An icon or asset the design uses and the plan does not list: create it from the design pack, in the same pattern as the others.
 - A stray untracked file left by an earlier run: leave it alone and list it.
+- The screenshots of a bucket that ran e2e are published with `node scripts/e2e-shots.mjs publish` to the images-only branch `factory-screenshots`: that push is part of the run and not "another branch", and a pull request shows its bucket's screenshots.
 - <the owner's own rules for this project>
 
 **Hard stops** (the only reasons to stop and ask the owner; never answered by the run itself)
 - Spending past the budget.
 - Anything that touches the default branch, force-pushes, merges a pull request, or deletes files outside the run's own output.
 - A missing credential or login.
+- The design sources could not be saved (a `Sources:` stop of the sources step, or no `design/sources/` although `.claude/sources.json` names a source): never build without the saved design values, and never treat this as a minor question.
 - A product decision the plan and the saved sources do not settle and that changes what is built (scope, a new feature, behaviour).
 - A conflict between two saved values, or between a saved value and a constraint above.
 - A check that still fails after the allowed fix rounds.

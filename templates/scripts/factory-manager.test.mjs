@@ -1,9 +1,9 @@
 import { afterEach, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { DEFAULT_BUDGET, DEFAULT_PROMPT, MANAGER_TOOLS, managerArgs, parseArgs, runManager, summarize } from './factory-manager.mjs';
+import { DEFAULT_BUDGET, DEFAULT_PROMPT, MANAGER_TOOLS, managerArgs, moveStaleReport, parseArgs, runManager, summarize } from './factory-manager.mjs';
 import { MANAGER_DENY } from './autonomy.mjs';
 
 const roots = [];
@@ -53,6 +53,14 @@ describe('parseArgs', () => {
     assert.match(DEFAULT_PROMPT, /^\/wk-run-factory /);
     assert.match(DEFAULT_PROMPT, /never start over, never ask what to do/);
   });
+  it('makes unsaved design sources a stop, publishing screenshots part of the run, and the decisions part of the pull request', () => {
+    assert.match(DEFAULT_PROMPT, /a design source that could not be saved/);
+    assert.match(DEFAULT_PROMPT, /never build without the saved design values, and never treat that as a minor question/);
+    assert.match(DEFAULT_PROMPT, /node scripts\/factory-run\.mjs --sources-only/);
+    assert.match(DEFAULT_PROMPT, /node scripts\/e2e-shots\.mjs publish.*factory-screenshots.*part of the run, not another branch/s);
+    assert.match(DEFAULT_PROMPT, /a bucket PR without its screenshots counts as failed/);
+    assert.match(DEFAULT_PROMPT, /node scripts\/factory-guard\.mjs decisions --bucket <id>/);
+  });
   it('reads the options and names a wrong one', () => {
     const { options } = parseArgs(['--budget', '7.5', '--model', 'opus', '--prompt', '/wk-run-factory go', '--root', tmpdir()]);
     assert.equal(options.budget, 7.5);
@@ -95,6 +103,40 @@ describe('summarize', () => {
     assert.equal(summarize(line({ ...RESULT, is_error: true, result: 'boom' })).status, 'error');
     assert.equal(summarize('not json\n').status, 'no-result');
     assert.equal(summarize('').status, 'no-result');
+  });
+});
+
+describe('moveStaleReport', () => {
+  const at = (path, seconds) => utimesSync(path, seconds, seconds);
+  const setup = ({ reportAt, evidenceAt }) => {
+    const root = tempRoot();
+    const report = join(root, '.claude', 'factory', 'report.md');
+    writeFileSync(report, '# Factory stopped\nReason: Sources: figma ...');
+    at(report, reportAt);
+    if (evidenceAt !== undefined) {
+      mkdirSync(join(root, '.claude', 'factory', 'evidence'), { recursive: true });
+      const file = join(root, '.claude', 'factory', 'evidence', '1.md');
+      writeFileSync(file, 'Result: all passed.');
+      at(file, evidenceAt);
+    }
+    return root;
+  };
+  it('moves a stop report aside when a bucket was verified after it', () => {
+    const root = setup({ reportAt: 1000, evidenceAt: 2000 });
+    assert.equal(moveStaleReport(root), true);
+    assert.equal(existsSync(join(root, '.claude', 'factory', 'report.md')), false);
+    assert.match(readFileSync(join(root, '.claude', 'factory', 'report.stale.md'), 'utf8'), /Factory stopped/);
+  });
+  it('keeps a stop report that is newer than the last evidence, or that has no evidence at all', () => {
+    const newer = setup({ reportAt: 3000, evidenceAt: 2000 });
+    assert.equal(moveStaleReport(newer), false);
+    assert.equal(existsSync(join(newer, '.claude', 'factory', 'report.md')), true);
+    const none = setup({ reportAt: 1000 });
+    assert.equal(moveStaleReport(none), false);
+    assert.equal(existsSync(join(none, '.claude', 'factory', 'report.md')), true);
+  });
+  it('does nothing without a report', () => {
+    assert.equal(moveStaleReport(tempRoot()), false);
   });
 });
 

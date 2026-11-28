@@ -667,6 +667,64 @@ describe('verify: the checks of a bucket in one command, with evidence', () => {
     }
   });
 
+  it('fails while a source of .claude/sources.json is not saved under design/sources, and passes once it is', async () => {
+    const { verifyBucket, unsavedSources } = await import('./factory-guard.mjs');
+    const root = setup();
+    try {
+      writeFileSync(join(root, '.claude', 'sources.json'), JSON.stringify({ sources: [{ name: 'figma', url: 'https://mcp.figma.com/mcp', calls: [{ tool: 'get_metadata' }] }] }));
+      const pass = () => ({ status: 0, stdout: '', stderr: '' });
+      const blocked = verifyBucket(root, '1', { run: pass });
+      assert.equal(blocked.ok, false, 'a bucket is never verified without the saved design values');
+      assert.match(blocked.sourceProblems.join('\n'), /design source "figma" is declared in \.claude\/sources\.json but not saved under design\/sources\/figma\//);
+      assert.match(evidenceOf(root), /Result: NOT passed\.[\s\S]*Design sources: design source "figma"/);
+      mkdirSync(join(root, 'design', 'sources', 'figma'), { recursive: true });
+      writeFileSync(join(root, 'design', 'sources', 'figma', 'index.json'), '{}');
+      assert.deepEqual(unsavedSources(root), []);
+      assert.equal(verifyBucket(root, '1', { run: pass }).ok, true);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('has no source problem without a sources file, or with one that is not valid JSON', async () => {
+    const { unsavedSources } = await import('./factory-guard.mjs');
+    const root = setup();
+    try {
+      assert.deepEqual(unsavedSources(root), []);
+      writeFileSync(join(root, '.claude', 'sources.json'), '{ not json');
+      assert.deepEqual(unsavedSources(root), []);
+      writeFileSync(join(root, '.claude', 'sources.json'), JSON.stringify({ sources: 'none' }));
+      assert.deepEqual(unsavedSources(root), []);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('decisions: prints the Decision: lines of one handoff, or of all of them in bucket order, for Known gaps', async () => {
+    const { decisionLines } = await import('./factory-guard.mjs');
+    const { spawnSync } = await import('node:child_process');
+    const guard = fileURLToPath(new URL('./factory-guard.mjs', import.meta.url));
+    const root = setup({ handoff: 'Changed: a\nRan: x\nDone when:\n- a: done\nNotes: Decision: font names -> Manrope_800ExtraBold (rule: repo pattern)\n- Decision: breakpoint -> 768 (rule: not in any source)\n- something else\n\nStatus: done\n' });
+    try {
+      writeFileSync(join(root, '.claude', 'factory', 'handoff', '10.md'), 'Notes: Decision: ten -> yes (rule: r)\nStatus: done\n');
+      writeFileSync(join(root, '.claude', 'factory', 'handoff', '2.md'), 'Notes: none\nStatus: done\n');
+      assert.deepEqual(decisionLines('Notes: Decision: a -> b (rule: c)\nNotes: none\n  - decision: lower case too\n'), ['- Decided by the run, not by the owner: a -> b (rule: c)', '- Decided by the run, not by the owner: lower case too']);
+      const one = spawnSync('node', [guard, 'decisions', '--bucket', '1', '--root', root], { encoding: 'utf8' });
+      assert.equal(one.status, 0);
+      assert.equal(one.stdout.trim().split('\n').length, 2);
+      assert.match(one.stdout, /- Decided by the run, not by the owner: font names -> Manrope_800ExtraBold \(rule: repo pattern\)/);
+      assert.match(one.stdout, /- Decided by the run, not by the owner: breakpoint -> 768/);
+      assert.doesNotMatch(one.stdout, /something else/);
+      const all = spawnSync('node', [guard, 'decisions', '--root', root], { encoding: 'utf8' }).stdout.trim().split('\n');
+      assert.equal(all.length, 3);
+      assert.match(all[0], /^- Bucket 1: Decided by the run/);
+      assert.match(all[2], /^- Bucket 10: Decided by the run, not by the owner: ten -> yes/, 'numeric order: 10 after 2');
+      assert.match(spawnSync('node', [guard, 'decisions', '--bucket', '2', '--root', root], { encoding: 'utf8' }).stdout, /no Decision: lines/);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it('is a command of the guard: exit 0 when all passes, 1 when not, 2 without a bucket', async () => {
     const { spawnSync } = await import('node:child_process');
     const guard = fileURLToPath(new URL('./factory-guard.mjs', import.meta.url));

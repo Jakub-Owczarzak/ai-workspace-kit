@@ -54,7 +54,8 @@ One headless Claude Code session for `/wk-run-factory`:
 - **Continue to the end by default.** The start text says: resume from the first bucket that is not committed, never start over,
   never ask what to do, decide minor questions from the plan. `--prefix <run>` names the bucket branches `factory/<run>-<id>-<name>`.
 - **Carries `AGENTS.md` over** from another worktree of the repository when the fresh worktree lacks it (the file is git-ignored;
-  `factory-guard.mjs borrow-local-files` does the same; the script driver does it before its preflight too).
+  `factory-guard.mjs borrow-local-files` does the same; the script driver does it before its preflight only with
+  `"carryLocalFiles": true` in `.claude/orchestrator.json`: it does not touch files that are not its own unless asked).
 - **Records** the stream under `.claude/factory/manager/`, the cost in `.claude/factory/usage.jsonl`, and moves an old stop report
   to `report.previous.md`.
 - **Exit code:** 0 finished, 2 the usage limit of the account was reached (start the script again after the reset; the state is on
@@ -67,7 +68,11 @@ verified can be checked against that file.
 ## Design values that arrive as an outline
 
 A design node the server calls too large comes back as an outline with no fills or text styles. The script asks for its parts
-one by one and keeps the outline marked in `design/sources/<name>/index.json` (see `docs/design-sources.md`). The own fill, padding,
+one by one (the first of several same-named leaf instances stands for the others, which the index lists as skipped) and keeps the
+outline marked in `design/sources/<name>/index.json` (see `docs/design-sources.md`). **If the sources cannot be saved, nothing is
+built:** the policy lists it as a hard stop, the manager's start text says so, and `verify` fails a bucket while a source declared in
+`.claude/sources.json` is not saved. The pull request of a bucket lists its `Decision:` lines (`factory-guard.mjs decisions`) and
+shows its screenshots (published to the images-only branch `factory-screenshots`, which is part of the run). The own fill, padding,
 radius and border of such a node are **not** saved (`ownValuesSaved: false`); a builder records the closest value the images show as
 a `Decision:`. After the sources are saved, the driver also lists the icons the design uses that the plan does not name.
 

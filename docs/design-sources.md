@@ -50,8 +50,10 @@ with an `index.json` that says what was asked and what came back (size and SHA-2
 fills, no text styles) and ends with a sentence that the design was too large. The script does not save that as the values of the
 node. It keeps the outline exactly as returned, marks it `sparse` in `index.json`, and asks for each direct part of the node with
 its own call (saved as `<file>--<node id>.txt`, with its `parent` in the index). A part that is an outline too is split the same
-way, down to 6 levels and at most 60 extra calls per source (the first real run needed more than 3 levels: a phone mockup inside the
-hero whose screen holds a large table). Two things stay missing and the run says so: the own fill, padding,
+way, down to 6 levels and at most 100 extra calls per source (the first real run needed more than 3 levels: a phone mockup inside the
+hero whose screen holds a large table; and more than 60 calls). A component instance with no parts of its own that is named like one
+already asked for (the rows of a table, the pills of a tab bar) is asked for once: the first stands for its twins, and the others are
+listed as `skippedParts` in the index, because their structure and values are the same and their text is in the reference images. Two things stay missing and the run says so: the own fill, padding,
 radius and border of an outline node (the server returns them only with the whole node; the index says `ownValuesSaved: false`).
 Builders are told not to guess those. To get them, add the node as its own, smaller call in `.claude/sources.json`.
 
