@@ -22,7 +22,7 @@ export const SAVED_DIR = join('design', 'sources');
 export const MAX_TRIES = 2;
 // A design node the server calls too large comes back as an outline only. The script then asks for its children one by one:
 // at most this many levels down, and at most this many extra calls for one source.
-export const MAX_DEPTH = 3;
+export const MAX_DEPTH = 6;
 export const MAX_FOLLOW_UPS = 60;
 
 const NAME = /^[a-z0-9][a-z0-9-]*$/;

@@ -2087,17 +2087,29 @@ describe('MCP sources: raw results captured by the script before the first bucke
     assert.doesNotMatch(given, /hero-visual--72-18551\.txt \(\d+ characters\)[^\n]*ONLY AN OUTLINE/, 'a part that came back whole is not marked');
   });
 
-  it('stops once, before any bucket, when the parts are outlines again and again', async () => {
-    const project = makeProject({ names: ['Alpha'], scenario: { 'sources:sources': { stdout: [event(OUTLINE)] } } });
+  it('stops once, before any bucket, when a chain of outlines goes deeper than the limit', async () => {
+    const chain = `<frame id="72:18550" name="Visual" x="0" y="0" width="560" height="760">\n  <frame id="72:18551" name="Phone A" x="0" y="0" width="380" height="864" />\n</frame>${OUTLINE.slice(OUTLINE.indexOf('IMPORTANT'))}`;
+    const project = makeProject({ names: ['Alpha'], scenario: { 'sources:sources': { stdout: [event(chain)] } } });
     withSources(project, [CONTEXT]);
     const result = await project.run();
     assert.equal(result.status, 'stopped');
-    assert.match(result.reason, /came back as an outline only \(the server says the design is too large\), and its parts cannot be asked for: it is already 3 levels below the node of the plan/);
-    assert.equal(sourceCalls(project).length, 8, 'one node, two parts, four parts and the first outline of the third level');
+    assert.match(result.reason, /came back as an outline only \(the server says the design is too large\), and its parts cannot be asked for: it is already 6 levels below the node of the plan/);
+    assert.equal(sourceCalls(project).length, 7, 'the node and one part on each of the six levels');
     assert.equal(project.calls().filter((call) => call.role !== 'sources').length, 0, 'no builder was started');
     assert.equal(existsSync(join(project.root, 'design', 'sources')), false, 'nothing is published from a half-done retrieval');
     const report = readFileSync(join(project.root, '.claude', 'factory', 'report.md'), 'utf8');
     assert.match(report, /list smaller nodes/);
+  });
+
+  it('stops once, before any bucket, when asking for all the parts would take more calls than the limit', async () => {
+    const project = makeProject({ names: ['Alpha'], scenario: { 'sources:sources': { stdout: [event(OUTLINE)] } } });
+    withSources(project, [CONTEXT]);
+    const result = await project.run();
+    assert.equal(result.status, 'stopped');
+    assert.match(result.reason, /its parts would need more than 60 extra calls/);
+    assert.equal(sourceCalls(project).length, 31, 'thirty outlines asked for two parts each fill the limit; the thirty-first would pass it');
+    assert.equal(project.calls().filter((call) => call.role !== 'sources').length, 0, 'no builder was started');
+    assert.equal(existsSync(join(project.root, 'design', 'sources')), false);
   });
 
   it('stops when an outline has no part to ask for', async () => {
