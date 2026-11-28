@@ -119,6 +119,21 @@ export function bucketPlanProblems(planText, buckets = parseBucketMap(planText).
 }
 
 /** The line range `{ start, end }` of one bucket's plan block (end is exclusive), or null when it has none. */
+/** The `## Decision policy` section of the plan (up to the next `## ` heading), or '' when the plan has none. */
+export function decisionPolicyText(planText) {
+  const lines = String(planText ?? '').split(/\r?\n/);
+  const start = lines.findIndex((line) => /^##\s+Decision policy\s*$/i.test(line.trim()));
+  if (start === -1) return '';
+  let end = lines.length;
+  for (let index = start + 1; index < lines.length; index += 1) {
+    if (/^##\s/.test(lines[index].trim())) {
+      end = index;
+      break;
+    }
+  }
+  return lines.slice(start, end).join('\n').trimEnd();
+}
+
 function findBucketBlock(lines, id) {
   const isBlockStart = (line) => /^(?:#{2,4}\s+|\*\*)Bucket\s+\S/i.test(line);
   const header = new RegExp(`^(?:#{2,4}\\s+|\\*\\*)Bucket\\s+${escapeRegExp(id)}(?![\\w])`, 'i');
@@ -247,6 +262,10 @@ export function planExcerpt(planText, only = null) {
     }
     parts.push(lines.slice(anchor, end).join('\n').trimEnd());
   }
+  // The plan's Decision policy comes with every excerpt: a worker that cannot read it cannot apply it (it is a section of its own,
+  // after the Intent Anchor, so the anchor's end rule cuts it off).
+  const policy = decisionPolicyText(planText);
+  if (policy) parts.push(policy);
   const wanted = only === null ? parseBucketMap(planText).filter((bucket) => bucket.pending) : [{ id: only }];
   const missing = [];
   for (const bucket of wanted) {

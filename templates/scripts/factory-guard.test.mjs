@@ -355,6 +355,34 @@ describe('projectCommands and recordBaseline', () => {
 });
 
 describe('planExcerpt, handoffPath and handoffProblems', () => {
+  const WITH_POLICY = '# Plan: a thing\n\n## Intent Anchor\n\n**Goal:** Ship the thing.\n\n## Decision policy\n\n**Source order:** saved values first.\n\n**Hard stops**\n- the budget\n\n## Bucket map\n\n| # | Bucket | Output | Status |\n|---|---|---|---|\n| 1 | Alpha | a | todo |\n| 2 | Beta | b | todo |\n\n## Current bucket\n\n**Bucket 1: Alpha**\nDone when: a works\n\n**Bucket 2: Beta**\nDone when: b works\n';
+
+  it('planExcerpt carries the Decision policy: after the anchor and before the buckets, and not into the anchor', async () => {
+    const { decisionPolicyText } = await import('./factory-guard.mjs');
+    const all = planExcerpt(WITH_POLICY);
+    assert.ok(all.indexOf('Ship the thing.') < all.indexOf('saved values first.'));
+    assert.ok(all.indexOf('- the budget') < all.indexOf('Bucket 1: Alpha'));
+    assert.match(decisionPolicyText(WITH_POLICY), /^## Decision policy\n[\s\S]*- the budget$/);
+    assert.doesNotMatch(decisionPolicyText(WITH_POLICY), /Bucket map|Ship the thing/);
+  });
+
+  it('planExcerpt of one bucket has the policy and that bucket, and not the anchor or another bucket', () => {
+    const one = planExcerpt(WITH_POLICY, '2');
+    assert.match(one, /\*\*Source order:\*\* saved values first\./);
+    assert.match(one, /Bucket 2: Beta/);
+    assert.doesNotMatch(one, /Ship the thing|Bucket 1: Alpha/);
+  });
+
+  it('planExcerpt is unchanged for a plan without a policy, and the policy text is empty', async () => {
+    const { decisionPolicyText } = await import('./factory-guard.mjs');
+    const plain = WITH_POLICY.replace(/## Decision policy[\s\S]*?(?=## Bucket map)/, '');
+    assert.equal(decisionPolicyText(plain), '');
+    assert.doesNotMatch(planExcerpt(plain), /Decision policy/);
+    assert.match(planExcerpt(plain), /Ship the thing\.[\s\S]*Bucket 1: Alpha/);
+    assert.equal(decisionPolicyText(''), '');
+    assert.equal(decisionPolicyText(undefined), '');
+  });
+
   it('planExcerpt names a pending bucket that has no written plan', () => {
     const plan = FILLED_PLAN.replace('**Bucket 3b: Skill**\n- Done when: the skill runs once for real.\n', '');
     assert.match(planExcerpt(plan), /no written plan for bucket 3b/);

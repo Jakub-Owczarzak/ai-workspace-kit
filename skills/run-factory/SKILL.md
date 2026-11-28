@@ -37,8 +37,8 @@ do. Use one simple command per call (no here-documents, pipes or `cd`) wherever 
   files that belong to no bucket, left by an earlier run) is **not** a problem: never stage them, leave them where they are,
   and list them under Known gaps.
 - Show the `note:` lines once. They say what will not happen (for example, that e2e will not run).
-- Get the plan with `node scripts/factory-guard.mjs plan-excerpt`: it prints the Intent Anchor and the plan of every
-  pending bucket, and nothing else. Do not read the whole `PLAN.md` (old buckets, the decision log and notes only cost
+- Get the plan with `node scripts/factory-guard.mjs plan-excerpt`: it prints the Intent Anchor, the Decision policy (when
+  the plan has one) and the plan of every pending bucket, and nothing else. Do not read the whole `PLAN.md` (old buckets, the decision log and notes only cost
   tokens on every later turn). Read `AGENTS.md`'s Commands block for the project's lint, type check and test commands.
   Read the `pr-description` skill: its rules write the PR bodies.
   When `tests.e2e` is not `off` and a bucket is marked `E2E: yes`, read the `e2e-tests` skill too. The preflight
