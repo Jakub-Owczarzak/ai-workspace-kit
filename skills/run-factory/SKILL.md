@@ -106,6 +106,15 @@ The preflight lists the buckets still to build. For each one:
    - **A bucket with a `Design: <folder>` line** implements a design. Every screenshot must be checked against the
      reference of its own viewport and theme (`web-1440-light.png` with `home-web-1440-light.png`): see the design check
      in step 5. If the folder has no reference images, or the bucket made no screenshots, stop (section 4).
+   - **A plan with `- Sources: figma <fileKey> nodes <ids>`, or a project with `.claude/sources.json`,** names a design the
+     numbers of which must not pass through anyone's words, yours included. Before the first bucket run
+     `node scripts/factory-run.mjs --sources-only`. It reads the sources with no model in the loop (the Figma REST API with
+     the `FIGMA_TOKEN` environment variable, and the MCP calls of `.claude/sources.json` through a short worker of
+     `.claude/orchestrator.json`), builds nothing, and saves `design/figma-spec.json` and `design/sources/`
+     (docs/design-sources.md). Commit those files with the first bucket. If it exits 1, stop (section 4) and give the user the
+     fix in its report (`.claude/factory/report.md`); never read the numbers off the design yourself and never retype them.
+     Give every builder and reviewer the paths of those files: they take each number from them, never from the plan or a
+     README; the order when sources disagree is saved values, then the reference images, then written text.
 4. **Update `PLAN.md`** now, before the review: set the bucket's status to `done: <one line>` and add any decision made. The
    plan goes in the same commit as the work, and doing it first means the tree that is reviewed is the tree that is
    committed (the commit hook may still add a changelog line after it).
@@ -136,9 +145,13 @@ The preflight lists the buckets still to build. For each one:
      re-run is not done. A short re-review of the changed files is enough.
    - At most 3 fix rounds, then stop (section 4) and name the bug that remains. Record the final result as the commit
      gate describes.
-6. **Commit** once per bucket, following the commit gate (a clear message; the changelog bump and entry through
-   `CHANGELOG_BUMP` and `CHANGELOG_ENTRY` when the hook asks, see `changelog-bump`). Recording the review and committing
-   can be one call. If a hook fails, fix the cause. Never use `--no-verify`.
+6. **Commit** once per bucket, following the commit gate (a clear message), with
+   `node scripts/factory-guard.mjs commit --message-file - --entry "<one line about this bucket>"` and the message on
+   standard input (add `--bump minor` or `--bump major` when it is not a patch). It sets the changelog bump and entry for
+   that one commit, runs the hook as always, and refuses a protected branch, an empty stage or an entry that is not one
+   line. The hook turns down an entry that is already in Unreleased, so write each bucket's own line: never one fixed value
+   for the run, and do not export `CHANGELOG_BUMP` or `CHANGELOG_ENTRY` or set them inline (see `changelog-bump`). Recording
+   the review and committing can be one call. If a hook fails, fix the cause. Never use `--no-verify`.
 
 Never change an existing test to make it pass (see the test-discipline rule). If a test looks wrong, stop.
 

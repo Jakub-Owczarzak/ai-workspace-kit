@@ -92,6 +92,10 @@ After a finished run, `.claude/factory/summary.md` holds the script's own summar
   `[spec-conflict]` was found, or that the folder has no references or the bucket no screenshots: show the lines word for
   word and do not decide. The user corrects the design images, the written rule or the plan, then starts the script again.
   A `design warning:` line (a written rule that may contradict a reference) goes into the report word for word.
+- A stop that starts with `Sources:` (the plan names a design source and the script could not read it: no `FIGMA_TOKEN`, a
+  token Figma rejected, or an MCP server that is not logged in or returned nothing): show the lines word for word and the
+  report's "What to do next". It is the one stop a run makes before its first bucket. Do not read the design yourself or
+  copy numbers from it: the script saves them unchanged under `design/` and the workers take every number from there.
 
 ## Never
 

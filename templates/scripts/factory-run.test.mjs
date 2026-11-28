@@ -4,11 +4,12 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { afterEach, describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { contextStats, renderContext, intentAnchorText, prFacts, changelogBump, cleanStartFor, findProgram, firstTurnTokens, handoffSection, loadOrchestratorConfig, markBucketDone, missingPlatform, parseArgs, parseReview, parseWorkerOutput, renderUsage, runFactory, verifyBy } from './factory-run.mjs';
+import { contextStats, renderContext, intentAnchorText, prFacts, changelogBump, cleanStartFor, findProgram, firstTurnTokens, handoffSection, loadOrchestratorConfig, markBucketDone, missingPlatform, parseArgs, parseReview, parseWorkerOutput, renderUsage, runFactory, savedSourcesText, verifyBy } from './factory-run.mjs';
 
 describe('command line', () => {
   it('--local runs in local mode this once, without changing the caller environment', () => {
@@ -83,7 +84,7 @@ const counter = path.join(dir, 'count-' + bucket + '-' + role + '.txt');
 const n = (fs.existsSync(counter) ? Number(fs.readFileSync(counter, 'utf8')) : 0) + 1;
 fs.writeFileSync(counter, String(n));
 const prompt = fs.readFileSync(promptFile, 'utf8');
-fs.appendFileSync(path.join(dir, 'calls.jsonl'), JSON.stringify({ bucket, role, n, promptChars: prompt.length, prompt, cwd: process.cwd(), argv: process.argv.slice(2), testVar: process.env.FACTORY_TEST_VAR ?? null, cleanEnv: process.env.CLAUDE_CODE_DISABLE_CLAUDE_MDS ?? null }) + '\\n');
+fs.appendFileSync(path.join(dir, 'calls.jsonl'), JSON.stringify({ bucket, role, n, promptChars: prompt.length, prompt, cwd: process.cwd(), argv: process.argv.slice(2), testVar: process.env.FACTORY_TEST_VAR ?? null, cleanEnv: process.env.CLAUDE_CODE_DISABLE_CLAUDE_MDS ?? null, openCodeConfig: process.env.OPENCODE_CONFIG_CONTENT ?? null }) + '\\n');
 const step = scenario[bucket + ':' + role + ':' + n] ?? scenario[bucket + ':' + role] ?? scenario.default ?? {};
 if (step.firstTurnTokens) console.log(JSON.stringify({ type: 'assistant', message: { usage: { input_tokens: 2, cache_creation_input_tokens: step.firstTurnTokens - 2, cache_read_input_tokens: 0, output_tokens: 5 } } }));
 if (step.sleepMs) await new Promise((resolve) => setTimeout(resolve, step.sleepMs));
@@ -93,9 +94,10 @@ for (const file of step.removes ?? []) fs.rmSync(file, { force: true });
 for (const file of step.gitRemoves ?? []) execFileSync('git', ['rm', '-q', '--', file]);
 if (step.crashAfterWrite) process.exit(1);
 if (step.exit) process.exit(step.exit);
+for (const text of step.stdout ?? []) console.log(text);
 const status = execFileSync('git', ['status', '--porcelain', '--untracked-files=all'], { encoding: 'utf8' });
 const changed = status.split(/\\r?\\n/).filter(Boolean).map((line) => line.slice(3).trim()).filter((file) => !file.startsWith('.claude/factory/') && file !== 'PLAN.md' && !(step.hideFromHandoff ?? []).includes(file));
-const kind = step.handoff ?? (role === 'reviewer' ? 'none' : 'done');
+const kind = step.handoff ?? (role === 'reviewer' || role === 'sources' ? 'none' : 'done');
 if (kind !== 'none') {
   const lines = ['Changed: ' + (changed.join(', ') || 'nothing'), 'Ran: node check.mjs: exit 0'];
   if (kind !== 'incomplete') lines.push('Done when:', '- done: done (checked)');
@@ -1907,5 +1909,312 @@ describe('the command line and the source', () => {
 
   it('is started correctly through a directory link', () => {
     assert.doesNotMatch(readFileSync(DRIVER, 'utf8'), /import\.meta\.url\s*===\s*pathToFileURL/);
+  });
+});
+
+// The design values the plan names are read from Figma once, before any bucket (scripts/figma-spec.mjs).
+describe('design sources: the exact values from Figma before the first bucket', () => {
+  const FILE_KEY = 'n5iABADfx4c0Ju4OW6KcmE';
+  const box = (x, y, width, height) => ({ x, y, width, height });
+  const ANSWER = {
+    name: 'Valuation APP',
+    nodes: {
+      '72:19984': {
+        document: {
+          id: '72:19984', name: 'Mobile 360', type: 'FRAME', absoluteBoundingBox: box(540, 5608, 360, 5253.28),
+          children: [{ id: '72:20003', name: 'Device', type: 'FRAME', absoluteBoundingBox: box(582.4, 6131, 275.2, 623.68) }],
+        },
+      },
+    },
+  };
+  const servers = [];
+  afterEach(() => {
+    while (servers.length) servers.pop().close();
+  });
+  // A stand-in for api.figma.com on a free local port. `requests` collects the token header of each call.
+  const figma = async (status = 200) => {
+    const requests = [];
+    const server = createServer((request, response) => {
+      requests.push({ url: request.url, token: request.headers['x-figma-token'] });
+      response.writeHead(status, { 'content-type': 'application/json' });
+      response.end(status === 200 ? JSON.stringify(ANSWER) : 'no');
+    });
+    await new Promise((done) => server.listen(0, '127.0.0.1', done));
+    servers.push(server);
+    return { requests, base: `http://127.0.0.1:${server.address().port}/v1` };
+  };
+  const withSources = (project) => {
+    const plan = join(project.root, 'PLAN.md');
+    const [first, ...rest] = readFileSync(plan, 'utf8').split('\n');
+    writeFileSync(plan, [first, `- Sources: figma ${FILE_KEY} nodes 72:19984`, ...rest].join('\n'));
+  };
+  const withoutToken = (fn) => async () => {
+    const saved = process.env.FIGMA_TOKEN;
+    delete process.env.FIGMA_TOKEN;
+    try {
+      await fn();
+    } finally {
+      if (saved !== undefined) process.env.FIGMA_TOKEN = saved;
+    }
+  };
+
+  it('stops once, before any worker, with the fix, when the token is missing', withoutToken(async () => {
+    const project = makeProject({ names: ['Alpha'] });
+    withSources(project);
+    const result = await project.run();
+    assert.equal(result.status, 'stopped');
+    assert.match(result.reason, /FIGMA_TOKEN environment variable is not set/);
+    assert.equal(project.calls().length, 0);
+    const report = readFileSync(join(project.root, '.claude', 'factory', 'report.md'), 'utf8');
+    assert.match(report, /file_content:read/);
+    assert.match(report, /start the script again/);
+    assert.equal(existsSync(join(project.root, 'design', 'figma-spec.json')), false);
+  }));
+
+  it('reads the values, saves them, and the first bucket commit carries the spec', withoutToken(async () => {
+    const stand = await figma();
+    const project = makeProject({ names: ['Alpha'] });
+    withSources(project);
+    const result = await project.run({ env: { ...ENV, FIGMA_TOKEN: 'test-token', FIGMA_API_BASE: stand.base } });
+    assert.equal(result.status, 'done', project.output.join('\n'));
+    assert.equal(stand.requests.length, 1);
+    assert.equal(stand.requests[0].token, 'test-token');
+    const spec = JSON.parse(readFileSync(join(project.root, 'design', 'figma-spec.json'), 'utf8'));
+    assert.equal(spec.source.fileKey, FILE_KEY);
+    assert.equal(spec.frames[0].children[0].width, 275.2);
+    assert.equal(spec.frames[0].children[0].x, 42.4);
+    const state = JSON.parse(readFileSync(join(project.root, '.claude', 'factory', 'driver-state.json'), 'utf8'));
+    assert.equal(state.sources.spec, join('design', 'figma-spec.json'));
+    const committed = execFileSync('git', ['show', '--name-only', '--format=', 'factory/1-alpha'], { cwd: project.root, encoding: 'utf8' });
+    assert.match(committed, /design\/figma-spec\.json/);
+    assert.ok(!project.output.join('\n').includes('test-token'), 'the token is never printed');
+  }));
+
+  it('turns a rejected token into a stop before any worker', withoutToken(async () => {
+    const stand = await figma(403);
+    const project = makeProject({ names: ['Alpha'] });
+    withSources(project);
+    const result = await project.run({ env: { ...ENV, FIGMA_TOKEN: 'wrong', FIGMA_API_BASE: stand.base } });
+    assert.equal(result.status, 'stopped');
+    assert.match(result.reason, /rejected the token/);
+    assert.equal(project.calls().length, 0);
+  }));
+
+  it('does not read Figma again on a resume once the values are saved', withoutToken(async () => {
+    const stand = await figma();
+    const project = makeProject({ names: ['Alpha', 'Beta'], scenario: { '1:builder': { handoff: 'blocked' } } });
+    withSources(project);
+    const env = { ...ENV, FIGMA_TOKEN: 'test-token', FIGMA_API_BASE: stand.base };
+    const first = await project.run({ env });
+    assert.equal(first.status, 'stopped', project.output.join('\n'));
+    assert.equal(stand.requests.length, 1);
+    project.setScenario({});
+    const second = await project.run({ env });
+    assert.equal(second.status, 'done', project.output.join('\n'));
+    assert.equal(stand.requests.length, 1, 'the second run reuses the saved values');
+  }));
+
+  it('leaves a plan without a Sources line alone', withoutToken(async () => {
+    const project = makeProject({ names: ['Alpha'] });
+    const result = await project.run();
+    assert.equal(result.status, 'done');
+    assert.equal(existsSync(join(project.root, 'design', 'figma-spec.json')), false);
+  }));
+});
+
+// The MCP sources of .claude/sources.json: a short worker makes each call, the script saves the raw result (scripts/mcp-capture.mjs).
+describe('MCP sources: raw results captured by the script before the first bucket', () => {
+  const TREE = '<frame id="72:19984" name="Mobile" x="540" y="5608" width="360" height="5253.28">\n  <frame id="72:20003" name="Device" x="26.4" y="0" width="275.20001220703125" height="623.68" />\n</frame>';
+  const CUT = '<frame id="72:19984" name="Mobile" x="540" y="5608" width="360" height="5253.28">\n  <frame id="72:20004" name="Inner" x="8" y="8" width="259.2" height="607.68">';
+  // What an OpenCode worker prints: the execute call's output starts with the return value as JSON.
+  const event = (result) => JSON.stringify({ type: 'tool_use', part: { type: 'tool', tool: 'execute', state: { status: 'completed', output: `${JSON.stringify({ result })}\n\nLogs:\n` } } });
+  const SOURCE = { name: 'figma', url: 'https://mcp.figma.com/mcp', instructions: 'Call create_session first.', calls: [{ tool: 'get_metadata', args: { fileKey: 'n5iABADfx4c0Ju4OW6KcmE', nodeId: '72:19984' }, file: 'mobile-light.txt' }] };
+  const withSources = (project, sources = [SOURCE]) => {
+    writeFileSync(join(project.root, '.claude', 'sources.json'), JSON.stringify({ sources }));
+    git(project.root, 'add', '-A');
+    git(project.root, 'commit', '-q', '-m', 'sources');
+  };
+  const sourceCalls = (project) => project.allCalls().filter((call) => call.role === 'sources');
+
+  it('saves the raw result, publishes it with an index, and the first bucket commit carries it', async () => {
+    const project = makeProject({ names: ['Alpha'], scenario: { 'sources:sources': { stdout: [event(TREE)] } } });
+    withSources(project);
+    const result = await project.run();
+    assert.equal(result.status, 'done', project.output.join('\n'));
+    assert.equal(readFileSync(join(project.root, 'design', 'sources', 'figma', 'mobile-light.txt'), 'utf8'), TREE);
+    const index = JSON.parse(readFileSync(join(project.root, 'design', 'sources', 'figma', 'index.json'), 'utf8'));
+    assert.equal(index.calls[0].tool, 'get_metadata');
+    assert.equal(index.calls[0].chars, TREE.length);
+    assert.equal(index.capturedBy, 'fake');
+    const committed = git(project.root, 'show', '--name-only', '--format=', 'factory/1-alpha');
+    assert.match(committed, /design\/sources\/figma\/mobile-light\.txt/);
+    assert.match(committed, /design\/sources\/figma\/index\.json/);
+    assert.equal(sourceCalls(project).length, 1);
+    assert.match(sourceCalls(project)[0].prompt, /get_metadata/);
+    const usage = readFileSync(join(project.root, '.claude', 'factory', 'usage.jsonl'), 'utf8').split('\n').filter(Boolean).map((text) => JSON.parse(text));
+    assert.ok(usage.some((record) => record.role === 'sources' && record.bucket === 'sources'));
+  });
+
+  it('tries a call again when the worker did not make it', async () => {
+    const project = makeProject({ names: ['Alpha'], scenario: { 'sources:sources:1': { stdout: [] }, 'sources:sources:2': { stdout: [event(TREE)] } } });
+    withSources(project);
+    const result = await project.run();
+    assert.equal(result.status, 'done', project.output.join('\n'));
+    assert.equal(sourceCalls(project).length, 2);
+    assert.match(project.output.join('\n'), /try 1 of 2 failed: the worker did not make the call/);
+  });
+
+  it('stops once, before any bucket, with the fix, when a result stays cut off', async () => {
+    const project = makeProject({ names: ['Alpha'], scenario: { 'sources:sources': { stdout: [event(CUT)] } } });
+    withSources(project);
+    const result = await project.run();
+    assert.equal(result.status, 'stopped');
+    assert.match(result.reason, /figma get_metadata \(mobile-light\.txt\) failed 2 times: the metadata looks cut off/);
+    assert.equal(sourceCalls(project).length, 2, 'the call was tried twice');
+    assert.equal(project.calls().filter((call) => call.role !== 'sources').length, 0, 'no builder was started');
+    assert.equal(existsSync(join(project.root, 'design', 'sources')), false, 'nothing is published from a half-done retrieval');
+    const report = readFileSync(join(project.root, '.claude', 'factory', 'report.md'), 'utf8');
+    assert.match(report, /opencode mcp auth figma/);
+    assert.match(report, /start the script again/);
+  });
+
+  it('keeps the calls already captured and does not repeat them on the next run', async () => {
+    const second = { tool: 'get_metadata', args: { fileKey: 'n5iABADfx4c0Ju4OW6KcmE', nodeId: '72:20003' }, file: 'device.txt' };
+    const scenario = { 'sources:sources:1': { stdout: [event(TREE)] }, 'sources:sources:2': { stdout: [event(CUT)] }, 'sources:sources:3': { stdout: [event(CUT)] } };
+    const project = makeProject({ names: ['Alpha'], scenario });
+    withSources(project, [{ ...SOURCE, calls: [SOURCE.calls[0], second] }]);
+    const first = await project.run();
+    assert.equal(first.status, 'stopped');
+    assert.equal(sourceCalls(project).length, 3);
+    assert.equal(existsSync(join(project.root, 'design', 'sources')), false);
+    project.setScenario({ default: { stdout: [event(TREE)] } });
+    const again = await project.run();
+    assert.equal(again.status, 'done', project.output.join('\n'));
+    assert.equal(sourceCalls(project).length, 4, 'only the missing call was made again');
+    assert.equal(readFileSync(join(project.root, 'design', 'sources', 'figma', 'device.txt'), 'utf8'), TREE);
+    assert.equal(readFileSync(join(project.root, 'design', 'sources', 'figma', 'mobile-light.txt'), 'utf8'), TREE);
+  });
+
+  it('does not call a worker again on a resume once the sources are saved', async () => {
+    const project = makeProject({ names: ['Alpha', 'Beta'], scenario: { 'sources:sources': { stdout: [event(TREE)] }, '1:builder': { handoff: 'blocked' } } });
+    withSources(project);
+    assert.equal((await project.run()).status, 'stopped');
+    assert.equal(sourceCalls(project).length, 1);
+    project.setScenario({ default: {} });
+    assert.equal((await project.run()).status, 'done');
+    assert.equal(sourceCalls(project).length, 1);
+  });
+
+  it('stops before any worker when the sources file is wrong', async () => {
+    const project = makeProject({ names: ['Alpha'] });
+    withSources(project, [{ name: 'Bad Name', url: 'x', calls: [] }]);
+    const result = await project.run();
+    assert.equal(result.status, 'stopped');
+    assert.match(result.reason, /Sources: .*needs a "name"/);
+    assert.equal(project.allCalls().length, 0);
+  });
+
+  it('gives an OpenCode worker the server through OPENCODE_CONFIG_CONTENT and keeps its other settings', async () => {
+    const worker = { tool: 'opencode', env: { OPENCODE_CONFIG_CONTENT: '{"model":"local/qwen","permission":{"question":"deny"}}' } };
+    const project = makeProject({ names: ['Alpha'], worker, scenario: { 'sources:sources': { stdout: [event(TREE)] } } });
+    withSources(project);
+    assert.equal((await project.run()).status, 'done', project.output.join('\n'));
+    const content = JSON.parse(sourceCalls(project)[0].openCodeConfig);
+    assert.deepEqual(content.mcp.servers.figma, { type: 'remote', url: 'https://mcp.figma.com/mcp' });
+    assert.equal(content.model, 'local/qwen');
+    assert.deepEqual(content.permission, { question: 'deny' });
+    assert.match(sourceCalls(project)[0].prompt, /ONE execute call/);
+    assert.match(sourceCalls(project)[0].prompt, /tools\.figma\.get_metadata\(/);
+  });
+
+  it('gives a Claude worker the server through its clean-start MCP file and allows its tools', async () => {
+    const project = makeProject({ names: ['Alpha'], worker: { tool: 'claude' }, scenario: { 'sources:sources': { stdout: [event(TREE)] } } });
+    withSources(project);
+    assert.equal((await project.run()).status, 'done', project.output.join('\n'));
+    const argv = sourceCalls(project)[0].argv;
+    assert.ok(argv.includes('--mcp-config'));
+    assert.equal(argv[argv.indexOf('--allowedTools') + 1], 'mcp__figma');
+    const file = JSON.parse(readFileSync(join(project.root, '.claude', 'factory', 'clean', 'mcp-sources.json'), 'utf8'));
+    assert.deepEqual(file, { mcpServers: { figma: { type: 'http', url: 'https://mcp.figma.com/mcp' } } });
+    assert.match(sourceCalls(project)[0].prompt, /tool get_metadata exactly once/);
+  });
+
+  it('--sources-only saves the sources and builds nothing: no bucket, no branch, exit status done', async () => {
+    const project = makeProject({ names: ['Alpha'], scenario: { 'sources:sources': { stdout: [event(TREE)] } } });
+    withSources(project);
+    const result = await project.run({ sourcesOnly: true });
+    assert.deepEqual(result, { status: 'done', sourcesOnly: true }, project.output.join('\n'));
+    assert.equal(readFileSync(join(project.root, 'design', 'sources', 'figma', 'mobile-light.txt'), 'utf8'), TREE);
+    assert.equal(project.allCalls().filter((call) => call.role !== 'sources').length, 0, 'no builder, reviewer or writer was started');
+    assert.equal(git(project.root, 'branch', '--list', 'factory/*'), '', 'no bucket branch was made');
+    assert.equal(git(project.root, 'branch', '--show-current'), 'main');
+    assert.match(project.output.join('\n'), /Design sources are saved; no bucket was built \(--sources-only\)/);
+  });
+
+  it('--sources-only still stops once, with the fix, when a source cannot be read', async () => {
+    const project = makeProject({ names: ['Alpha'], scenario: { 'sources:sources': { stdout: [event(CUT)] } } });
+    withSources(project);
+    const result = await project.run({ sourcesOnly: true });
+    assert.equal(result.status, 'stopped');
+    assert.match(result.reason, /failed 2 times/);
+  });
+
+  it('--sources-only with nothing declared says so and is done', async () => {
+    const project = makeProject({ names: ['Alpha'] });
+    const result = await project.run({ sourcesOnly: true });
+    assert.equal(result.status, 'done');
+    assert.match(project.output.join('\n'), /Nothing to read: the plan has no Sources line and the project has no \.claude\/sources\.json/);
+    assert.equal(project.allCalls().length, 0);
+  });
+
+  it('parseArgs reads --sources-only and leaves it off by default', () => {
+    assert.equal(parseArgs(['--root', 'x', '--sources-only'], {}).sourcesOnly, true);
+    assert.equal(parseArgs(['--root', 'x'], {}).sourcesOnly, false);
+  });
+
+  it('does nothing for a project without a sources file', async () => {
+    const project = makeProject({ names: ['Alpha'] });
+    assert.equal((await project.run()).status, 'done');
+    assert.equal(sourceCalls(project).length, 0);
+    assert.equal(existsSync(join(project.root, 'design', 'sources')), false);
+  });
+
+  it('tells every worker where the saved values are, and nobody else gets the section', async () => {
+    const project = makeProject({ names: ['Alpha'], scenario: { 'sources:sources': { stdout: [event(TREE)] } } });
+    withSources(project);
+    assert.equal((await project.run()).status, 'done', project.output.join('\n'));
+    const builder = project.allCalls().find((call) => call.role === 'builder').prompt;
+    assert.match(builder, /## Exact design values \(saved from the design tool before the run\)/);
+    assert.match(builder, /never from the plan or a README, and never from memory/);
+    assert.match(builder, /order is: saved values, then the reference images, then written text/);
+    assert.match(builder, /design\/sources\/figma\/ holds the raw results of the figma server/);
+    assert.match(builder, new RegExp(`mobile-light\\.txt \\(${TREE.length} characters\\): get_metadata \\{"fileKey":"n5iABADfx4c0Ju4OW6KcmE","nodeId":"72:19984"\\}`));
+    const writer = project.allCalls().find((call) => call.role === 'writer').prompt;
+    assert.doesNotMatch(writer, /Exact design values/);
+    assert.doesNotMatch(sourceCalls(project)[0].prompt, /Exact design values/, 'the retrieval worker has its own short prompt');
+  });
+});
+
+describe('savedSourcesText: the saved design values as the text of a prompt', () => {
+  it('is empty for a project that saved nothing', () => {
+    assert.equal(savedSourcesText(makeProject().root), '');
+  });
+  it('lists the text styles of design/figma-spec.json with their exact numbers', () => {
+    const project = makeProject();
+    mkdirSync(join(project.root, 'design'), { recursive: true });
+    const style = { fontFamily: 'Manrope', fontWeight: 700, fontSize: 13, lineHeightPx: 16.9, letterSpacingPx: 1.04, textCase: 'UPPER', uses: 2, nodes: ['72:20251'] };
+    writeFileSync(join(project.root, 'design', 'figma-spec.json'), JSON.stringify({ source: { fileKey: 'K', fetchedAt: 'T' }, textStyles: [style], frames: [] }));
+    const text = savedSourcesText(project.root);
+    assert.match(text, /design\/figma-spec\.json holds the exact values of the design/);
+    assert.match(text, /Manrope 700, size 13, line height 16\.9 px, letter spacing 1\.04 px, UPPER \(2 uses, e\.g\. node 72:20251\)/);
+  });
+  it('says so when a saved file cannot be read, instead of leaving it out', () => {
+    const project = makeProject();
+    mkdirSync(join(project.root, 'design', 'sources', 'figma'), { recursive: true });
+    writeFileSync(join(project.root, 'design', 'figma-spec.json'), '{ broken');
+    writeFileSync(join(project.root, 'design', 'sources', 'figma', 'index.json'), '{ broken');
+    const text = savedSourcesText(project.root);
+    assert.match(text, /design\/figma-spec\.json could not be read/);
+    assert.match(text, /design\/sources\/figma\/index\.json could not be read/);
   });
 });

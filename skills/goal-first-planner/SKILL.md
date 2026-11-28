@@ -94,6 +94,19 @@ README ("the phones are always dark"), open the image of every theme and viewpor
 rule that holds in one image and not in another is a spec conflict to settle with the user now, not a sentence to write.
 The factory stops on a rule that contradicts a reference.
 
+**When the design lives in a tool the factory can read (Figma, through its API or an MCP server), do not copy its numbers
+into the plan.** Record where they are, not what they are. A number that passed through someone's words is how a percent was
+read as pixels and a column width as the width of the phone inside it. In the plan's Intent Anchor add
+`- Sources: figma <fileKey> nodes <ids>` (the script reads them with the `FIGMA_TOKEN` environment variable and saves
+`design/figma-spec.json`), or list an MCP server and the exact calls to make in `.claude/sources.json` (`get_metadata` for
+sizes and positions, `get_design_context` for the computed font size and letter spacing of each section, `get_variable_defs`
+for the tokens; the unit of a variable can differ from the unit it renders in). The script makes the calls before the first
+bucket and saves what the server returned, unchanged, under `design/sources/`. From then on the builders and reviewers take every
+number from those files; the order is saved values, then the reference images, then written text. Never write a width, a size
+or a spacing from memory or from a README into the plan. While you plan, check that the connection is possible (the token is
+set, or the server is logged in for the worker tool) and say in the plan if it is not: a missing login is the one thing that
+stops a run before it starts.
+
 Check the plan twice before presenting it: could an engineer who has never seen this conversation implement the change from the plan alone? And, for a plan of code work, is it shorter than the code it describes? (A plan longer than the code has written the code.)
 
 Ask the user to approve or adjust any key decision explicitly. When approved, copy this block into the "Current bucket" section of `PLAN.md` (the `reviewer` subagent compares the change with its "Done when"), then execute the bucket. If the user wants the factory to build several buckets without further prompts (the `run-factory` skill), plan each pending bucket this way, get each approved, and keep one block per bucket in `PLAN.md` (`**Bucket <id>: <name>**` with a "Done when" line); the factory refuses a bucket that has none.

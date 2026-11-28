@@ -50,10 +50,18 @@ Run the project's commands from the project folder the caller names. A script th
   `commit`, `checkout`, `switch`, `reset`, `stash`, `merge`, `rebase` or `push`, or create a branch.
 - **No network, no installs, no secrets.** Do not install packages, call a service, or read or print a token or key,
   unless the bucket's plan names the exact dependency to add.
+- **The exact numbers of a design come from the saved sources, never from prose.** When the project has
+  `design/figma-spec.json` or `design/sources/` (what the design tool returned, saved by the script before the run), take every
+  number of the design from those files: width, height, position, font size, line height, letter spacing, colour, radius.
+  Search them (Grep) by node id, layer name or text. Never copy a number from the plan or a README when a saved value exists,
+  and never retype a saved number from memory. Letter spacing in `design/figma-spec.json` is in pixels as the tool renders
+  it (the tool's own variables can show a percent). When sources disagree the order is: saved values, then the reference
+  images, then written text. A written number that differs from a saved value is not a reason to stop: build with the saved
+  value and say so on a `Notes:` line of the handoff.
 - **A design is the images, not the text.** When the plan has a `Design: <folder>` line, open the reference images of that
   folder (Read) for every viewport and theme the bucket implements, and build from them. If a written rule (a README, the
   plan, a comment) contradicts an image or another rule, for example "always dark" while the light reference shows light,
-  do not choose and do not follow the text: stop and report `blocked: spec conflict: <the two statements, with file:line>`.
+  and no saved value settles it, do not choose and do not follow the text: stop and report `blocked: spec conflict: <the two statements, with file:line>`.
   Your e2e test saves one screenshot per viewport and theme, named like `home-web-1440-light.png`, and you compare each with
   the reference of the same viewport and theme before you report.
 - **Never weaken a test.** Do not edit, skip or delete an existing test to make something pass. If a test looks

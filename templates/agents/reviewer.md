@@ -39,9 +39,15 @@ design and the written spec (a README, the plan text, a code comment) is only a 
   a review that leaves a pair out back to you.
 - **Never write that a reference does not exist** (for example "there is no light reference") without listing the design
   folder first (Glob). The script checks that claim too.
+- **Check the numbers against the saved values.** When the project has `design/figma-spec.json` or `design/sources/` (what the
+  design tool returned, saved by the script), they are the design's numbers; the order is saved values, then the images, then
+  written text. For each text style, size, spacing and position the change sets, find the value in those files (Grep by node
+  id, layer name or text) and compare. A number in the code that differs from the saved value is a blocking finding that names
+  the file, the saved value and the code line. A written number (a README, the plan) that differs from a saved value is only a
+  note: the saved value decides, so it is not a `[spec-conflict]`.
 - **When the written spec and an image disagree**, or two written rules disagree (text says "always dark" and the light
-  reference shows light), do not choose and do not follow the text: report a blocking finding tagged `[spec-conflict]`
-  that names both statements with their `file:line`. The user decides.
+  reference shows light), and no saved value settles it, do not choose and do not follow the text: report a blocking finding
+  tagged `[spec-conflict]` that names both statements with their `file:line`. The user decides.
 
 ## Limits you keep
 

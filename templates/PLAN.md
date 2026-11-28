@@ -23,6 +23,9 @@ the current bucket's "Done when") to check a change against what was agreed.
 **Assumptions** (not yet verified)
 - <assumption>
 
+**Sources** (optional: where the exact numbers of a design live; never copy a design's numbers into this plan)
+- Sources: <for Figma read with a token: `figma <fileKey> nodes <id>, <id>`; the factory reads them before the first bucket (needs `FIGMA_TOKEN`) and saves `design/figma-spec.json`. For an MCP server and its exact calls, list them in `.claude/sources.json`; the factory saves the raw results under `design/sources/`>
+
 **Top risks and unknowns**
 - <risk>
 

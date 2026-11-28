@@ -2,11 +2,13 @@
 // Script-driven factory (experimental): a script, not a model, carries an approved PLAN.md through build, verify and
 // commit. Models are only short-lived workers that the script starts, each in a fresh process with a small prompt file.
 //
-//   node scripts/factory-run.mjs [--root <dir>] [--local] [--push-approved]
+//   node scripts/factory-run.mjs [--root <dir>] [--local] [--push-approved] [--sources-only]
 //
 // --local runs in local mode this once even when factory.mode is pr. --push-approved is the user's yes to push when
-// factory.pushConfirm is ask (the run stops with the list of branches without it). Started by hand or by the
-// wk-run-factory-driver skill. Exit 0: every bucket done; 1: stopped (report in .claude/factory/report.md) or not ready.
+// factory.pushConfirm is ask (the run stops with the list of branches without it). --sources-only reads and saves the design
+// sources (the plan's Sources line, .claude/sources.json: docs/design-sources.md) and builds nothing: for a manager that is
+// not this script. Started by hand or by the wk-run-factory-driver skill. Exit 0: every bucket done (or, with
+// --sources-only, the sources saved); 1: stopped (report in .claude/factory/report.md) or not ready.
 //
 // What the script does itself: the preflight and the baseline (through factory-guard.mjs), the branches, the prompts,
 // the checks, the handoff check, staging, the commit and the plan row. What a worker does: builds the bucket, or fixes
@@ -56,6 +58,8 @@ import { fileURLToPath } from 'node:url';
 import { buildReport, bucketE2e, cleanCiLog, e2eCommand, handoffPath, handoffProblems, isProtectedBranch, planExcerpt, preflight, projectCommands, recordBaseline, writeFactoryText, writeReport } from './factory-guard.mjs';
 import { loadWorkflowConfig } from './workflow-config.mjs';
 import { designPairs, designWarnings, filesRead, listImages, onlyFilter, parseDesignLine, verifyReview } from './design-guard.mjs';
+import { SPEC_FILE, connectSources, saveSpec, specSummary } from './figma-spec.mjs';
+import { MAX_TRIES, SAVED_DIR, captureResult, loadSources, publishCaptures, retrievalPrompt, validateCapture, writeCapture } from './mcp-capture.mjs';
 
 const FACTORY_DIR = join('.claude', 'factory');
 const MAX_FIX_ROUNDS = 3;
@@ -71,7 +75,7 @@ const DEFAULT_LIMITS = { maxPromptTokens: null, maxAttempts: 2, maxOutputChars: 
 const CHECKS = ['lint', 'typecheck', 'test'];
 const E2E_OUT = 'e2e-out';
 // Roles that only read: they get the read-only tools and must leave the tree as it was.
-const READ_ONLY_ROLES = new Set(['reviewer', 'writer']);
+const READ_ONLY_ROLES = new Set(['reviewer', 'writer', 'sources']);
 // The pull request text rules for the writer worker (the same as the pr-description skill's content rules).
 const WRITER_RULES = `You write the first part of a pull request description from the real change. Rules:
 - Lead with user-visible behaviour, then code structure. Group by feature, not by file.
@@ -433,8 +437,41 @@ function programProblems(workers, root) {
   return problems;
 }
 
-// The fixer falls back to the builder; the writer of the PR text to the reviewer, then the builder.
-const workerFor = (workers, role) => workers[role] ?? (role === 'fixer' ? workers.builder : role === 'writer' ? (workers.reviewer ?? workers.builder) : undefined);
+// The fixer falls back to the builder; the writer of the PR text to the reviewer, then the builder; the worker that reads the
+// MCP sources (scripts/mcp-capture.mjs) to the builder.
+const workerFor = (workers, role) => workers[role] ?? (role === 'fixer' || role === 'sources' ? workers.builder : role === 'writer' ? (workers.reviewer ?? workers.builder) : undefined);
+
+/**
+ * What the script saved from the design tool before the run (scripts/figma-spec.mjs: design/figma-spec.json, and
+ * scripts/mcp-capture.mjs: design/sources/<server>/), as the text of a worker's prompt, or '' when nothing was saved.
+ * The prompt names the files and lists every text style with its exact numbers; the raw results stay in their files.
+ */
+export function savedSourcesText(root) {
+  const lines = [];
+  const specPath = join(root, SPEC_FILE);
+  if (existsSync(specPath)) {
+    try {
+      lines.push(`- ${SPEC_FILE.replaceAll('\\', '/')} holds the exact values of the design: every node's size and position (relative to its parent) and every text style.`, specSummary(JSON.parse(readFileSync(specPath, 'utf8'))));
+    } catch {
+      lines.push(`- ${SPEC_FILE.replaceAll('\\', '/')} could not be read: say so on a \`Notes:\` line of your handoff.`);
+    }
+  }
+  const dir = join(root, SAVED_DIR);
+  if (existsSync(dir)) {
+    for (const name of readdirSync(dir)) {
+      const indexPath = join(dir, name, 'index.json');
+      if (!existsSync(indexPath)) continue;
+      try {
+        const index = JSON.parse(readFileSync(indexPath, 'utf8'));
+        lines.push(`- ${SAVED_DIR.replaceAll('\\', '/')}/${name}/ holds the raw results of the ${name} server, exactly as it returned them (search them with Grep, do not read a whole file unless you need it):`, ...index.calls.map((call) => `  - ${call.file} (${call.chars} characters): ${call.tool} ${JSON.stringify(call.args)}`));
+      } catch {
+        lines.push(`- ${SAVED_DIR.replaceAll('\\', '/')}/${name}/index.json could not be read: say so on a \`Notes:\` line of your handoff.`);
+      }
+    }
+  }
+  if (!lines.length) return '';
+  return ['Take every number of the design (width, height, position, font size, line height, letter spacing, colour, radius) from the saved files below, never from the plan or a README, and never from memory. Letter spacing is in pixels as the design tool renders it. When sources disagree the order is: saved values, then the reference images, then written text. A written number that differs from a saved value is a note for your handoff, not a reason to stop.', ...lines].join('\n');
+}
 
 // ---- Small helpers ---------------------------------------------------------------------------------------------
 
@@ -781,13 +818,13 @@ function runWorker({ root, args, timeoutSeconds, env = {}, maxOutputChars = DEFA
  * Builds every pending bucket of PLAN.md in local mode. Returns `{ status, problems?, reason?, built? }` where status is
  * `done`, `stopped` (a report was written) or `not-ready` (nothing was changed). `out(line)` prints progress.
  */
-export async function runFactory({ root, env = process.env, out = console.log, pushApproved = false, ghCommand = ['gh'], ciWaitMs = 60000, ciTimeoutMs = 3600000 }) {
+export async function runFactory({ root, env = process.env, out = console.log, pushApproved = false, sourcesOnly = false, ghCommand = ['gh'], ciWaitMs = 60000, ciTimeoutMs = 3600000 }) {
   try {
     // A red CI run sends the bucket back through fix, checks, review and commit (status `ci-fix`), then the run goes on.
     // The user's yes to push covers one push: a fix needs its own when factory.pushConfirm is ask.
     let approved = pushApproved;
     for (;;) {
-      const result = await run({ root, env, out, pushApproved: approved, ghCommand, ciWaitMs, ciTimeoutMs });
+      const result = await run({ root, env, out, pushApproved: approved, sourcesOnly, ghCommand, ciWaitMs, ciTimeoutMs });
       if (result.status !== 'ci-fix') return result;
       approved = false;
     }
@@ -798,7 +835,7 @@ export async function runFactory({ root, env = process.env, out = console.log, p
   }
 }
 
-async function run({ root, env, out, pushApproved, ghCommand, ciWaitMs, ciTimeoutMs }) {
+async function run({ root, env, out, pushApproved, sourcesOnly = false, ghCommand, ciWaitMs, ciTimeoutMs }) {
   const settings = loadWorkflowConfig(root, env);
   const control = (name) => settings.controls[name].value;
   const orchestrator = loadOrchestratorConfig(root);
@@ -882,6 +919,108 @@ async function run({ root, env, out, pushApproved, ghCommand, ciWaitMs, ciTimeou
     return { status: 'stopped', reason };
   };
 
+  // The design sources the plan names (a `- Sources: figma <key> nodes ...` header line): the exact values are read from Figma
+  // once, before any bucket, and saved as design/figma-spec.json for the workers. No model is involved, so no number is retyped.
+  // A plan without the line skips this. A missing or rejected token is the one stop the run makes before it starts.
+  if (!state.sources) {
+    const sourceEnv = { ...process.env, ...env };
+    const connected = await connectSources({ planText, env: sourceEnv, apiBase: sourceEnv.FIGMA_API_BASE });
+    if (connected.ok === false) return stop(connected.reason, '', `What to do next: ${connected.next}`);
+    if (connected.ok) {
+      const saved = saveSpec(root, connected);
+      state.sources = { spec: saved.spec, fileKey: connected.spec.source.fileKey, readAt: connected.spec.source.fetchedAt };
+      writeState(root, state);
+      out(`Design values read from Figma: ${saved.spec} (${connected.spec.textStyles.length} text styles).`);
+    }
+  }
+
+  // The MCP sources the project declares (.claude/sources.json): a short worker per call makes the call, and the script saves
+  // what the server returned (scripts/mcp-capture.mjs), checks that it is whole and publishes every capture together under
+  // design/sources/ before the first bucket. The worker only makes the calls; no number passes through its own words. A call
+  // that fails twice stops the run once, before any bucket. A project without the file skips this.
+  const declared = loadSources(root);
+  if (declared.problems.length) return stop(`Sources: ${declared.problems[0]}`, declared.problems.join('\n'), 'What to do next: fix .claude/sources.json, then start the script again.');
+  if (declared.sources.length && !state.mcpSources) {
+    const worker = workerFor(orchestrator.workers, 'sources');
+    const flavor = isClaudeWorker(worker) ? 'claude' : /opencode/i.test(`${worker.tool} ${worker.command[0]}`) ? 'opencode' : 'other';
+    // The server of the call is given to the worker the way its tool takes it: a Claude worker through its clean-start MCP file,
+    // an OpenCode worker through OPENCODE_CONFIG_CONTENT (which Unsloth's own settings leave alone).
+    const withServer = (source) => {
+      if (flavor === 'claude' && worker.cleanStart !== false) {
+        const options = worker.cleanStart && typeof worker.cleanStart === 'object' ? worker.cleanStart : {};
+        return { ...worker, cleanStart: { ...options, mcp: { ...(options.mcp ?? {}), [source.name]: { type: 'http', url: source.url } } } };
+      }
+      if (flavor === 'opencode') {
+        let content = {};
+        try {
+          content = JSON.parse(worker.env.OPENCODE_CONFIG_CONTENT ?? '{}');
+        } catch {
+          // An unreadable setting is replaced: the call needs the server.
+        }
+        content.mcp = { ...(content.mcp ?? {}), servers: { ...(content.mcp?.servers ?? {}), [source.name]: { type: 'remote', url: source.url } } };
+        return { ...worker, env: { ...worker.env, OPENCODE_CONFIG_CONTENT: JSON.stringify(content) } };
+      }
+      return worker;
+    };
+    const retrieve = async (source, call, attempt) => {
+      const label = `${source.name}-${call.file.replace(/[^\w.-]+/g, '-')}-${attempt}`;
+      const prompt = retrievalPrompt({ source, call, flavor });
+      const promptFile = writeFactoryText(join(root, FACTORY_DIR, 'prompts', `sources-${label}.md`), prompt);
+      const given = withServer(source);
+      const cleanPaths = { mcp: join(root, FACTORY_DIR, 'clean', `mcp-sources.json`), settings: join(root, FACTORY_DIR, 'clean', 'settings.json') };
+      const clean = cleanStartFor(given, 'sources', cleanPaths);
+      for (const [key, text] of Object.entries(clean.files)) writeFactoryText(cleanPaths[key], text);
+      const values = { '{prompt_file}': promptFile, '{handoff}': '', '{bucket}': 'sources', '{role}': 'sources', '{cwd}': root };
+      const args = clean.command.map((part) => Object.entries(values).reduce((text, [key, value]) => text.replaceAll(key, value), part));
+      // The whole stream is kept (not only its tail): the raw result is in it.
+      const result = await runWorker({ root, args, timeoutSeconds: given.timeoutSeconds, env: { ...clean.env, ...given.env }, maxOutputChars: Math.max(orchestrator.limits.maxOutputChars, 5000000) });
+      const logFile = join(root, FACTORY_DIR, 'logs', `sources-${label}.log`);
+      mkdirSync(dirname(logFile), { recursive: true });
+      writeFileSync(logFile, result.output);
+      const parsed = parseWorkerOutput(result.output);
+      appendFileSync(join(root, FACTORY_DIR, 'usage.jsonl'), `${JSON.stringify({ at: new Date().toISOString(), bucket: 'sources', role: 'sources', round: attempt, tool: given.tool, side: given.side, exit: result.exit, timedOut: result.timedOut, seconds: result.seconds, promptChars: prompt.length, promptTokens: Math.ceil(prompt.length / 4), cleanStart: clean.applied, mcp: clean.mcpServers ?? [], startTokens: result.startTokens, context: contextStats(result.output), usage: parsed.usage })}\n`);
+      if (result.timedOut) return { problem: `the worker ran past its time limit of ${given.timeoutSeconds} s and was stopped.` };
+      if (result.exit !== 0) return { problem: `the worker failed (exit code ${result.exit}).` };
+      const captured = captureResult(result.output, call.tool);
+      if (!captured) return { problem: `the worker did not make the call (no ${call.tool} result in its output).` };
+      if (captured.isError) return { problem: `the call failed: ${captured.error ?? captured.text.slice(0, 200)}` };
+      const problems = validateCapture(captured.text, call.tool);
+      if (problems.length) return { problem: problems.join(' ') };
+      return { text: captured.text };
+    };
+    state.captures ??= {};
+    for (const source of declared.sources) {
+      for (const call of source.calls) {
+        const key = `${source.name}:${call.file}`;
+        if (state.captures[key]) continue;
+        let outcome = { problem: 'no try was made.' };
+        for (let attempt = 1; attempt <= MAX_TRIES; attempt += 1) {
+          outcome = await retrieve(source, call, attempt);
+          if (outcome.text !== undefined) break;
+          out(`Sources: ${source.name} ${call.tool} try ${attempt} of ${MAX_TRIES} failed: ${outcome.problem}`);
+        }
+        if (outcome.text === undefined) {
+          return stop(`Sources: ${source.name} ${call.tool} (${call.file}) failed ${MAX_TRIES} times: ${outcome.problem}`, `Worker logs: ${join(FACTORY_DIR, 'logs')} (sources-${source.name}-*).`, `What to do next: check that the ${source.name} server is reachable and logged in for the ${worker.tool} worker (Claude Code: run claude, /mcp, Authenticate; OpenCode: opencode mcp auth ${source.name}), then start the script again. The calls already captured are kept.`);
+        }
+        state.captures[key] = writeCapture(root, source.name, call, outcome.text);
+        writeState(root, state);
+        out(`Sources: ${source.name} ${call.tool} captured (${outcome.text.length} characters) as ${call.file}.`);
+      }
+    }
+    const published = publishCaptures(root, declared.sources, state.captures, { workerTool: worker.tool });
+    state.mcpSources = { dirs: published, at: new Date().toISOString() };
+    writeState(root, state);
+    out(`Sources saved under ${published.join(', ')}.`);
+  }
+
+  // `--sources-only`: the design sources are read and saved, and nothing is built. A manager that is not this script (the
+  // interactive /wk-run-factory, or another AI orchestrator) runs this once after planning, so every way of running the
+  // factory gets the same exact values; it commits design/figma-spec.json and design/sources/ with its first bucket.
+  if (sourcesOnly) {
+    out(declared.sources.length || state.sources ? 'Design sources are saved; no bucket was built (--sources-only).' : 'Nothing to read: the plan has no Sources line and the project has no .claude/sources.json (--sources-only).');
+    return { status: 'done', sourcesOnly: true };
+  }
+
   const built = [];
   const announced = new Set(); // the roles whose clean start has been announced: once per run each
   const warnedStart = new Set(); // the roles already warned about a large starting context
@@ -930,7 +1069,8 @@ async function run({ root, env, out, pushApproved, ghCommand, ciWaitMs, ciTimeou
         pairs.uncovered.length ? `No reference exists for ${pairs.uncovered.map((item) => `${item.viewport} ${item.theme}`).join(', ')}: report that as a blocking finding.` : '',
         pairs.unchecked.length ? `The build has no screenshot for ${pairs.unchecked.map((item) => `${item.viewport} ${item.theme}`).join(', ')}: report that as a blocking finding.` : '',
         warnings.length ? `The script found written rules that may contradict the references:\n${warnings.map((warning) => `- ${warning}`).join('\n')}\n` : '',
-        'If a written rule and a reference image disagree, or two written rules disagree, do not choose between them: report a blocking finding tagged `[spec-conflict]`, naming both. The image is the design; the text is only a description of it.',
+        'If saved design values exist (the "Exact design values" section, design/figma-spec.json, design/sources/), they decide every number: a number in the code that differs from its saved value is a blocking finding (name the file, the saved value and the code line), and a written number that differs from a saved value is only a note, not a `[spec-conflict]`.',
+        'If a written rule and a reference image disagree, or two written rules disagree, and no saved value settles it, do not choose between them: report a blocking finding tagged `[spec-conflict]`, naming both. The image is the design; the text is only a description of it.',
       ].filter(Boolean).join('\n');
     };
     const reviewReads = () => {
@@ -969,6 +1109,7 @@ async function run({ root, env, out, pushApproved, ghCommand, ciWaitMs, ciTimeou
       // What the user answered to an earlier "blocked" question of this bucket (a plain text file the user writes).
       const answerFile = join(root, FACTORY_DIR, 'answers', `${String(id).replace(/[^\w.-]+/g, '-')}.md`);
       const answers = !READ_ONLY_ROLES.has(role) && existsSync(answerFile) ? readFileSync(answerFile, 'utf8').trim() : '';
+      const savedSources = savedSourcesText(root);
       const prompt = [
         `# Factory worker task: ${task.split('\n')[0]}`,
         '',
@@ -990,6 +1131,8 @@ async function run({ root, env, out, pushApproved, ghCommand, ciWaitMs, ciTimeou
         '',
         partly + (role === 'builder' || role === 'escalation' ? 'Build the bucket whose plan follows.' : task),
         '',
+        // The numbers the script saved from the design tool: the one place a worker takes a design's numbers from.
+        ...(role !== 'writer' && savedSources ? ['## Exact design values (saved from the design tool before the run)', '', savedSources, ''] : []),
         // The Intent Anchor first: the goal, constraints and anything that holds for every bucket (a design source, a file key).
         // Without it a worker knows only its own bucket and has to ask for what the plan already says.
         '## The plan for this bucket',
@@ -1617,12 +1760,13 @@ function assess({ root, handoff, agentsText, baseline, planText, id, e2eOn, skip
 
 /**
  * `--root <dir>` (default: the current folder) and `--local`: run in local mode this once, whatever factory.mode says
- * (the same as FACTORY_MODE=local, without setting a variable, which some permission setups refuse).
+ * (the same as FACTORY_MODE=local, without setting a variable, which some permission setups refuse). `--sources-only` reads and
+ * saves the design sources (the Sources line, .claude/sources.json) and builds nothing.
  */
 export function parseArgs(argv, env = process.env) {
   const at = argv.indexOf('--root');
   const root = at !== -1 && argv[at + 1] ? argv[at + 1] : process.cwd();
-  return { root, env: argv.includes('--local') ? { ...env, FACTORY_MODE: 'local' } : env, pushApproved: argv.includes('--push-approved') };
+  return { root, env: argv.includes('--local') ? { ...env, FACTORY_MODE: 'local' } : env, pushApproved: argv.includes('--push-approved'), sourcesOnly: argv.includes('--sources-only') };
 }
 
 async function main(argv) {
