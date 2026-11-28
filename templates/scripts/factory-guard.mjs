@@ -16,6 +16,11 @@
 //   node scripts/factory-guard.mjs pr-write --branch <id>        The same for the pull request text: .claude/factory/pr-<id>.md
 //   node scripts/factory-guard.mjs attempt --key <layer>  Count one CI fix attempt; exit 0 = fix it, 1 = stop
 //   node scripts/factory-guard.mjs push-check --branch <b> [--default-branch <d>]   Exit 1 for a protected branch
+//   node scripts/factory-guard.mjs commit --message-file <file|-> --entry "<one line>" [--bump patch|minor|major]
+//                                                         Commit what is staged through the hooks, with the changelog bump
+//                                                         and entry set for this one commit only (- reads the message on
+//                                                         standard input). For a manager that cannot export variables
+//                                                         and must not repeat one entry: the hook turns a repeat down
 //   node scripts/factory-guard.mjs report --reason <text> [--details-file <file>]   Write .claude/factory/report.md
 //   node scripts/factory-guard.mjs reset                  Forget the attempt counts
 //   node scripts/factory-guard.mjs clean-log [--lines 40] Read a CI log on stdin; print it without color codes, markers
@@ -652,6 +657,46 @@ export function preflight(root, { env = process.env, run } = {}) {
   return finish();
 }
 
+// ---- The commit -----------------------------------------------------------------------------------------------
+
+/**
+ * Commits what is staged with the changelog entry of this one commit. The commit hook asks for CHANGELOG_BUMP and
+ * CHANGELOG_ENTRY when there is no terminal, an assistant session may refuse to set variables inline, and the hook turns
+ * down an entry that is already in Unreleased, so one value exported for a whole run fails on the second commit. Here the
+ * two values go to this one `git commit` only. The hooks run as always: nothing here can skip them.
+ * `messageFile` is a path, or `-` for the text in `message` (the command reads it from standard input).
+ * Returns `{ ok: true, hash, subject }` or `{ ok: false, problems: [...] }` (a refusal, nothing was committed) or
+ * `{ ok: false, status, output }` (git or a hook failed).
+ */
+export function commitStaged(root, { messageFile, message, entry, bump = 'patch', defaultBranch } = {}, run = spawnSync) {
+  const problems = [];
+  if (!messageFile) problems.push('--message-file <file> is missing (use - to give the message on standard input).');
+  else if (messageFile !== '-' && !existsSync(messageFile)) problems.push(`the commit message file ${messageFile} does not exist.`);
+  else if (messageFile === '-' && !String(message ?? '').trim()) problems.push('the commit message on standard input is empty.');
+  if (!String(entry ?? '').trim()) problems.push('--entry "<one line>" is missing: the changelog entry of this commit.');
+  else if (/[\r\n]/.test(String(entry).trim())) problems.push('the changelog entry must be a single line.');
+  if (!['patch', 'minor', 'major'].includes(bump)) problems.push(`--bump must be patch, minor or major, not "${bump}".`);
+  if (problems.length) return { ok: false, problems };
+  const git = (args, options = {}) => run('git', args, { cwd: root, encoding: 'utf8', ...options });
+  const branch = String(git(['branch', '--show-current']).stdout ?? '').trim();
+  if (isProtectedBranch(branch, defaultBranch)) return { ok: false, problems: [`"${branch || '(detached HEAD)'}" is protected: commit on a factory branch.`] };
+  // `git diff --cached --quiet` exits 0 when nothing is staged.
+  if (git(['diff', '--cached', '--quiet']).status === 0) return { ok: false, problems: ['nothing is staged: stage the files of the bucket first.'] };
+  const result = git(['commit', '-F', messageFile], {
+    env: { ...process.env, CHANGELOG_BUMP: bump, CHANGELOG_ENTRY: String(entry).trim() },
+    ...(messageFile === '-' ? { input: message } : {}),
+  });
+  if (result.error || result.status !== 0) {
+    const text = `${result.stdout ?? ''}${result.stderr ?? ''}${result.error ? `\n${result.error.message}` : ''}`;
+    return { ok: false, status: result.error ? 1 : (result.status ?? 1), output: text.split(/\r?\n/).filter(Boolean).slice(-40).join('\n') };
+  }
+  return {
+    ok: true,
+    hash: String(git(['rev-parse', '--short', 'HEAD']).stdout ?? '').trim(),
+    subject: String(git(['log', '-1', '--format=%s']).stdout ?? '').trim(),
+  };
+}
+
 // ---- Command line ---------------------------------------------------------------------------------------------
 
 function parseArguments(argv) {
@@ -667,6 +712,9 @@ function parseArguments(argv) {
     else if (argv[index] === '--default-branch' && next) options.defaultBranch = argv[(index += 1)];
     else if (argv[index] === '--lines' && next) options.lines = Number(argv[(index += 1)]);
     else if (argv[index] === '--bucket' && next) options.bucket = argv[(index += 1)];
+    else if (argv[index] === '--message-file' && next) options.messageFile = argv[(index += 1)];
+    else if (argv[index] === '--entry' && next) options.entry = argv[(index += 1)];
+    else if (argv[index] === '--bump' && next) options.bump = argv[(index += 1)];
   }
   return options;
 }
@@ -796,6 +844,27 @@ function main(argv) {
       if (isHandoff) for (const problem of handoffProblems(text)) console.log(`problem: ${problem}`);
       return 0;
     }
+    case 'commit': {
+      let message = '';
+      if (options.messageFile === '-') {
+        try {
+          message = readFileSync(0, 'utf8');
+        } catch {
+          // No standard input: an empty message, refused below.
+        }
+      }
+      const result = commitStaged(options.root, { messageFile: options.messageFile, message, entry: options.entry, bump: options.bump, defaultBranch: options.defaultBranch });
+      if (result.problems) {
+        for (const problem of result.problems) console.log(`refused: ${problem}`);
+        return 1;
+      }
+      if (!result.ok) {
+        console.log(`refused: git commit failed (exit ${result.status}); nothing was committed. What git and the hook said, last lines:\n${result.output}`);
+        return 1;
+      }
+      console.log(`committed: ${result.hash} ${result.subject}`);
+      return 0;
+    }
     case 'reset':
       resetState(options.root);
       console.log('attempt counts cleared');
@@ -812,7 +881,7 @@ function main(argv) {
       return 0;
     }
     default:
-      console.error('usage: factory-guard.mjs preflight | baseline | fast-check | plan-excerpt [--bucket <id>] | handoff-check --bucket <id> | handoff-write --bucket <id> < text | pr-write --branch <id> < text | attempt --key <name> | push-check --branch <name> | report --reason <text> | reset | clean-log [--lines <n>] < log  [--root <dir>]');
+      console.error('usage: factory-guard.mjs preflight | baseline | fast-check | plan-excerpt [--bucket <id>] | handoff-check --bucket <id> | handoff-write --bucket <id> < text | pr-write --branch <id> < text | attempt --key <name> | push-check --branch <name> | commit --message-file <file|-> --entry <text> [--bump <kind>] | report --reason <text> | reset | clean-log [--lines <n>] < log  [--root <dir>]');
       return 2;
   }
 }

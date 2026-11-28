@@ -1,7 +1,7 @@
 // Run: node --test factory-guard.test.mjs
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -956,6 +956,143 @@ describe('command line', () => {
   it('prints an error and exits 2 for an unknown command', () => {
     withProject((root) => {
       assert.equal(run(['nope'], root).status, 2);
+    });
+  });
+});
+
+// The commit of the old manager: the staged change, through the hooks, with the changelog entry of this one commit.
+describe('commit: the staged change through the hooks, with this commit\'s own changelog entry', () => {
+  // A real git project whose pre-commit hook records the changelog variables it sees and can be made to fail.
+  const withRepo = (fn) => {
+    const root = mkdtempSync(join(tmpdir(), 'guard-commit-'));
+    try {
+      const git = (...args) => execFileSync('git', args, { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+      git('init', '-q', '-b', 'main');
+      git('config', 'user.email', 't@e.c');
+      git('config', 'user.name', 't');
+      writeFileSync(join(root, 'README.md'), 'start\n');
+      git('add', '-A');
+      git('commit', '-q', '-m', 'start');
+      const hook = join(root, '.git', 'hooks', 'pre-commit');
+      writeFileSync(hook, '#!/bin/sh\nprintf \'%s|%s\\n\' "$CHANGELOG_BUMP" "$CHANGELOG_ENTRY" >> .git/hook-log.txt\nif [ -f FAILHOOK ]; then echo "hook says no"; exit 1; fi\nexit 0\n');
+      chmodSync(hook, 0o755);
+      git('switch', '-q', '-c', 'factory/1-alpha');
+      return fn(root, git);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  };
+  const guard = (root, args, input) => {
+    const env = { ...process.env };
+    delete env.CHANGELOG_BUMP;
+    delete env.CHANGELOG_ENTRY;
+    try {
+      const stdout = execFileSync(process.execPath, [GUARD, ...args, '--root', root], { encoding: 'utf8', env, input, stdio: ['pipe', 'pipe', 'pipe'] });
+      return { status: 0, stdout, stderr: '' };
+    } catch (error) {
+      return { status: error.status, stdout: String(error.stdout ?? ''), stderr: String(error.stderr ?? '') };
+    }
+  };
+  const hookLog = (root) => readFileSync(join(root, '.git', 'hook-log.txt'), 'utf8').trim().split('\n');
+  const stage = (root, git, name, text = 'x\n') => {
+    writeFileSync(join(root, name), text);
+    git('add', name);
+  };
+  const messageFile = (root, text) => {
+    const file = join(root, '..', `msg-${Math.abs(text.length)}-${Date.now()}.txt`);
+    writeFileSync(file, text);
+    return file;
+  };
+
+  it('commits the staged change, and the hook sees the bump and entry of this commit only', () => {
+    withRepo((root, git) => {
+      stage(root, git, 'a.txt');
+      const file = messageFile(root, 'Build bucket 1\n\nAdds a.\n');
+      const result = guard(root, ['commit', '--message-file', file, '--entry', 'Add a to the project']);
+      assert.equal(result.status, 0, result.stdout + result.stderr);
+      assert.match(result.stdout, /^committed: [0-9a-f]{7,} Build bucket 1/);
+      assert.equal(git('log', '-1', '--format=%s'), 'Build bucket 1');
+      assert.deepEqual(hookLog(root), ['patch|Add a to the project']);
+      assert.equal(process.env.CHANGELOG_ENTRY, undefined, 'nothing leaks into the caller');
+      rmSync(file, { force: true });
+    });
+  });
+
+  it('gives every commit its own entry and bump, so a repeat of one fixed value never happens', () => {
+    withRepo((root, git) => {
+      stage(root, git, 'a.txt');
+      const first = messageFile(root, 'Bucket 1\n');
+      assert.equal(guard(root, ['commit', '--message-file', first, '--entry', 'Add a']).status, 0);
+      stage(root, git, 'b.txt');
+      const second = messageFile(root, 'Bucket 2 message\n');
+      assert.equal(guard(root, ['commit', '--message-file', second, '--entry', 'Add b', '--bump', 'minor']).status, 0);
+      assert.deepEqual(hookLog(root), ['patch|Add a', 'minor|Add b']);
+      assert.equal(git('rev-list', '--count', 'HEAD'), '3');
+      rmSync(first, { force: true });
+      rmSync(second, { force: true });
+    });
+  });
+
+  it('reads the message from standard input with --message-file -', () => {
+    withRepo((root, git) => {
+      stage(root, git, 'a.txt');
+      const result = guard(root, ['commit', '--message-file', '-', '--entry', 'Add a'], 'From stdin\n\nBody line.\n');
+      assert.equal(result.status, 0, result.stdout + result.stderr);
+      assert.equal(git('log', '-1', '--format=%s'), 'From stdin');
+      assert.match(git('log', '-1', '--format=%b'), /Body line/);
+    });
+  });
+
+  it('refuses, and commits nothing, for an empty stage, a bad entry, a bad bump or a missing message', () => {
+    withRepo((root, git) => {
+      const file = messageFile(root, 'message\n');
+      const count = () => git('rev-list', '--count', 'HEAD');
+      assert.match(guard(root, ['commit', '--message-file', file, '--entry', 'Add a']).stdout, /refused: nothing is staged/);
+      stage(root, git, 'a.txt');
+      assert.match(guard(root, ['commit', '--message-file', file]).stdout, /--entry "<one line>" is missing/);
+      assert.match(guard(root, ['commit', '--message-file', file, '--entry', 'two\nlines']).stdout, /must be a single line/);
+      assert.match(guard(root, ['commit', '--message-file', file, '--entry', 'Add a', '--bump', 'huge']).stdout, /--bump must be patch, minor or major/);
+      assert.match(guard(root, ['commit', '--entry', 'Add a']).stdout, /--message-file <file> is missing/);
+      assert.match(guard(root, ['commit', '--message-file', join(root, 'nope.txt'), '--entry', 'Add a']).stdout, /does not exist/);
+      assert.match(guard(root, ['commit', '--message-file', '-', '--entry', 'Add a'], '  \n').stdout, /message on standard input is empty/);
+      assert.equal(guard(root, ['commit', '--message-file', file]).status, 1);
+      assert.equal(count(), '1', 'still only the start commit');
+      rmSync(file, { force: true });
+    });
+  });
+
+  it('refuses a protected branch and a detached HEAD', () => {
+    withRepo((root, git) => {
+      const file = messageFile(root, 'message\n');
+      stage(root, git, 'a.txt');
+      git('switch', '-q', 'main');
+      assert.match(guard(root, ['commit', '--message-file', file, '--entry', 'Add a']).stdout, /"main" is protected/);
+      git('switch', '-q', '--detach');
+      assert.match(guard(root, ['commit', '--message-file', file, '--entry', 'Add a']).stdout, /\(detached HEAD\)" is protected/);
+      assert.equal(git('rev-list', '--count', 'HEAD'), '1');
+      rmSync(file, { force: true });
+    });
+  });
+
+  it('never skips the hook: a hook that fails stops the commit and its words are reported', () => {
+    withRepo((root, git) => {
+      stage(root, git, 'a.txt');
+      writeFileSync(join(root, 'FAILHOOK'), 'x');
+      const file = messageFile(root, 'message\n');
+      const result = guard(root, ['commit', '--message-file', file, '--entry', 'Add a']);
+      assert.equal(result.status, 1);
+      assert.match(result.stdout, /refused: git commit failed/);
+      assert.match(result.stdout, /hook says no/);
+      assert.equal(git('rev-list', '--count', 'HEAD'), '1', 'nothing was committed');
+      rmSync(file, { force: true });
+    });
+  });
+
+  it('is listed in the usage text of the guard', () => {
+    withRepo((root) => {
+      const result = guard(root, ['nope']);
+      assert.equal(result.status, 2);
+      assert.match(result.stderr, /commit --message-file <file\|-> --entry <text>/);
     });
   });
 });
