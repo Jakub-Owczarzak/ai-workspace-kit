@@ -1983,7 +1983,7 @@ describe('design sources: the exact values from Figma before the first bucket', 
     assert.equal(existsSync(join(project.root, 'design', 'figma-spec.json')), false);
   }));
 
-  it('reads the values, saves them, and the first bucket commit carries the spec', withoutToken(async () => {
+  it('reads the values, saves them, and keeps the spec out of the first bucket commit', withoutToken(async () => {
     const stand = await figma();
     const project = makeProject({ names: ['Alpha'] });
     withSources(project);
@@ -1998,7 +1998,8 @@ describe('design sources: the exact values from Figma before the first bucket', 
     const state = JSON.parse(readFileSync(join(project.root, '.claude', 'factory', 'driver-state.json'), 'utf8'));
     assert.equal(state.sources.spec, join('design', 'figma-spec.json'));
     const committed = execFileSync('git', ['show', '--name-only', '--format=', 'factory/1-alpha'], { cwd: project.root, encoding: 'utf8' });
-    assert.match(committed, /design\/figma-spec\.json/);
+    assert.doesNotMatch(committed, /design\/figma-spec\.json/);
+    assert.match(readFileSync(join(project.root, '.git', 'info', 'exclude'), 'utf8'), /^design\/figma-spec\.json$/m);
     assert.ok(!project.output.join('\n').includes('test-token'), 'the token is never printed');
   }));
 
@@ -2141,7 +2142,26 @@ describe('MCP sources: raw results captured by the script before the first bucke
     assert.equal(JSON.parse(readFileSync(join(dir, 'index.json'), 'utf8')).calls.length, 3);
   });
 
-  it('saves the raw result, publishes it with an index, and the first bucket commit carries it', async () => {
+  it('commits the saved sources only when "commitDesignSources": true is set', async () => {
+    const project = makeProject({ names: ['Alpha'], scenario: { 'sources:sources': { stdout: [event(TREE)] } } });
+    withSources(project);
+    const file = join(project.root, '.claude', 'orchestrator.json');
+    const config = JSON.parse(readFileSync(file, 'utf8'));
+    config.commitDesignSources = true;
+    writeFileSync(file, JSON.stringify(config));
+    git(project.root, 'add', '-A');
+    git(project.root, 'commit', '-q', '-m', 'commit the design sources');
+    const result = await project.run();
+    assert.equal(result.status, 'done', project.output.join('\n'));
+    const committed = git(project.root, 'show', '--name-only', '--format=', 'factory/1-alpha');
+    assert.match(committed, /design\/sources\/figma\/mobile-light\.txt/);
+    assert.match(committed, /design\/sources\/figma\/index\.json/);
+    assert.doesNotMatch(project.output.join('\n'), /kept out of git/);
+    const exclude = join(project.root, '.git', 'info', 'exclude');
+    assert.doesNotMatch(existsSync(exclude) ? readFileSync(exclude, 'utf8') : '', /design\/sources/);
+  });
+
+  it('saves the raw result and publishes it with an index, kept out of git, and the first bucket commit does not carry it', async () => {
     const project = makeProject({ names: ['Alpha'], scenario: { 'sources:sources': { stdout: [event(TREE)] } } });
     withSources(project);
     const result = await project.run();
@@ -2152,8 +2172,9 @@ describe('MCP sources: raw results captured by the script before the first bucke
     assert.equal(index.calls[0].chars, TREE.length);
     assert.equal(index.capturedBy, 'fake');
     const committed = git(project.root, 'show', '--name-only', '--format=', 'factory/1-alpha');
-    assert.match(committed, /design\/sources\/figma\/mobile-light\.txt/);
-    assert.match(committed, /design\/sources\/figma\/index\.json/);
+    assert.doesNotMatch(committed, /design\/sources/, 'the saved sources are build inputs: kept out of git, not in the first commit');
+    assert.match(readFileSync(join(project.root, '.git', 'info', 'exclude'), 'utf8'), /^design\/sources\/$/m);
+    assert.match(project.output.join('\n'), /Design inputs are kept out of git \(design\/sources\/ added to \.git\/info\/exclude\)/);
     assert.equal(sourceCalls(project).length, 1);
     assert.match(sourceCalls(project)[0].prompt, /get_metadata/);
     const usage = readFileSync(join(project.root, '.claude', 'factory', 'usage.jsonl'), 'utf8').split('\n').filter(Boolean).map((text) => JSON.parse(text));

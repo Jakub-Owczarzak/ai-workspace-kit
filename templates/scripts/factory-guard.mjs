@@ -30,6 +30,8 @@
 //                                                         of a pull request: the questions the run settled in the owner's place
 //   node scripts/factory-guard.mjs status [--json]        Where a run stands, from what is on disk: buckets (handoff, verified),
 //                                                         the cost so far against `budgetUsd`, manager sessions, last activity
+//   node scripts/factory-guard.mjs design-files [--json]  The design inputs of a run that git tracks (saved sources, the plan's
+//                                                         Design: folders), with sizes: build inputs, not part of the product
 //   node scripts/factory-guard.mjs pr-check --bucket <id> --body-file <file|-> [--stack] [--shots <dir>] [--handoff <file>]
 //                                [--evidence <file>] [--no-evidence]   Check a bucket's pull request text before it is opened:
 //                                Verification and Known gaps (and Stack) sections, every Decision: line of the handoff, as many
@@ -1033,6 +1035,47 @@ export function resetRun(root, { prefix, apply = false, archiveDir, now = new Da
   return { ok: problems.length === 0, problems, actions, applied: true };
 }
 
+/**
+ * The design inputs of a run that exist in the project, and whether git tracks them: the saved design values (design/sources,
+ * design/figma-spec.json) and the folders the plan names on `Design:` lines (the reference pictures). They are build inputs of
+ * the factory, needed while it builds and reviews and not after, and in a product repository they are noise (the saved sources of
+ * one run were 75 files; with the reference pictures, 154 files and 5 MB, most of that repository). Reads only; changes nothing.
+ * Returns [{ path, files, bytes, tracked, ignored }] (files and bytes count the tracked files).
+ */
+export function designFiles(root, { run = spawnSync } = {}) {
+  const git = (args) => run('git', args, { cwd: root, encoding: 'utf8' });
+  const named = [...readSafe(join(root, 'PLAN.md')).matchAll(/^[ \t]*(?:[-*][ \t]+)?Design:[ \t]*`?([^\s`,;]+)/gim)].map((match) => match[1].replace(/\/+$/, ''));
+  const candidates = [...new Set(['design/sources', 'design/figma-spec.json', ...named])];
+  const tracked = (git(['ls-files', '--', ...candidates]).stdout ?? '').split(/\r?\n/).filter(Boolean);
+  const found = [];
+  for (const path of candidates) {
+    const mine = tracked.filter((file) => file === path || file.startsWith(`${path}/`));
+    if (!mine.length && !existsSync(join(root, path))) continue;
+    let bytes = 0;
+    for (const file of mine) {
+      try {
+        bytes += statSync(join(root, file)).size;
+      } catch {
+        // A tracked file that is missing from the tree adds nothing.
+      }
+    }
+    found.push({ path, files: mine.length, bytes, tracked: mine.length > 0, ignored: git(['check-ignore', '-q', path]).status === 0 });
+  }
+  return found;
+}
+
+/** The text of designFiles, for a person. */
+export function explainDesignFiles(list) {
+  const tracked = list.filter((item) => item.tracked);
+  if (!tracked.length) return list.length ? 'design inputs: none is tracked in git (they stay out of the repository).' : 'design inputs: none found.';
+  const size = (bytes) => (bytes < 1024 * 1024 ? `${Math.max(1, Math.round(bytes / 1024))} KB` : `${(bytes / (1024 * 1024)).toFixed(1)} MB`);
+  return [
+    'design inputs tracked in git (build inputs of the factory, not part of the product):',
+    ...tracked.map((item) => `  ${item.path}: ${item.files} file(s), ${size(item.bytes)}`),
+    '  They are needed while a run builds and reviews and not after it. To keep them out of the repository: `git rm -r --cached <path>` (the files stay on disk) and add the path to .gitignore, or delete them once the pull requests are merged. Nothing was changed.',
+  ].join('\n');
+}
+
 const safeId = (id) => String(id).replace(/[^\w.-]+/g, '-');
 
 /**
@@ -1132,6 +1175,11 @@ function main(argv) {
       const result = preflight(options.root);
       console.log(options.json ? JSON.stringify(result, null, 2) : explainPreflight(result));
       return result.ok ? 0 : 1;
+    }
+    case 'design-files': {
+      const list = designFiles(options.root);
+      console.log(options.json ? JSON.stringify(list, null, 2) : explainDesignFiles(list));
+      return 0;
     }
     case 'status': {
       const status = runStatus(options.root);
@@ -1347,7 +1395,7 @@ function main(argv) {
       return 0;
     }
     default:
-      console.error('usage: factory-guard.mjs preflight | baseline | fast-check | plan-excerpt [--bucket <id>] | handoff-check --bucket <id> | verify --bucket <id> [--e2e] | decisions [--bucket <id>] | status [--json] | pr-check --bucket <id> --body-file <file|-> [--stack] | reset-run --prefix <run> [--apply] | borrow-local-files | handoff-write --bucket <id> < text | pr-write --branch <id> < text | attempt --key <name> | push-check --branch <name> | commit --message-file <file|-> --entry <text> [--bump <kind>] | report --reason <text> | reset | clean-log [--lines <n>] < log  [--root <dir>]');
+      console.error('usage: factory-guard.mjs preflight | baseline | fast-check | plan-excerpt [--bucket <id>] | handoff-check --bucket <id> | verify --bucket <id> [--e2e] | decisions [--bucket <id>] | status [--json] | design-files [--json] | pr-check --bucket <id> --body-file <file|-> [--stack] | reset-run --prefix <run> [--apply] | borrow-local-files | handoff-write --bucket <id> < text | pr-write --branch <id> < text | attempt --key <name> | push-check --branch <name> | commit --message-file <file|-> --entry <text> [--bump <kind>] | report --reason <text> | reset | clean-log [--lines <n>] < log  [--root <dir>]');
       return 2;
   }
 }

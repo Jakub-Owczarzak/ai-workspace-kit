@@ -65,6 +65,25 @@ How the server reaches the worker, and where the raw result is read:
 | OpenCode (`run --format json`) | `OPENCODE_CONFIG_CONTENT` (`mcp.servers.<name>`), which Unsloth's own settings leave alone | the first output line of the `execute` call: the return value, as JSON |
 | Any other | nothing: put the server in the worker's own command | either shape above |
 
+## Where the saved files live: on disk, not in the repository
+
+Nothing here is how an agent normally works with a design: with the Figma MCP connected, an agent calls the tool and reads the result
+into its conversation, and nothing is written to disk (assets such as icons and images are downloaded into the project, because their
+links expire). The factory saves the raw results because its workers are fresh processes without access to the design tool, and a
+worker that retypes numbers from memory drops digits or reads a percent as pixels: the script saves each result once, unchanged, and
+every worker searches the same files.
+
+They are inputs of the run, not part of the product, so they stay **out of git**: when the files are saved the script adds
+`design/sources/` and `design/figma-spec.json` to the repository's `.git/info/exclude` (local to the clone and shared by its
+worktrees), so nothing tracked changes and no commit carries them. Put `"commitDesignSources": true` in `.claude/orchestrator.json` if
+you want them committed (for example to review the numbers in a pull request). A first complete run committed them: 75 raw files, almost
+a megabyte, in the main branch of a product; with the project's own reference pictures its design folder was 154 files and 5 MB, about
+60% of that repository.
+
+`node scripts/factory-guard.mjs design-files` lists the design inputs git tracks (the saved sources, the folders of the plan's
+`Design:` lines) with their sizes, and says how to take them out of the repository; it changes nothing. The reference pictures in a
+`Design:` folder are put there by the project, not by the kit: the kit does not remove them, but the end of a run tells you about them.
+
 ## What the workers are told
 
 Every worker prompt (except the PR text writer) gets a section "Exact design values": the saved files, every text style with its

@@ -60,7 +60,7 @@ import { loadWorkflowConfig } from './workflow-config.mjs';
 import { designPairs, designWarnings, filesRead, listImages, onlyFilter, parseDesignLine, verifyReview } from './design-guard.mjs';
 import { SPEC_FILE, connectSources, saveSpec, specSummary } from './figma-spec.mjs';
 import { makeAutonomous, usageLimitIn, usageLimitStop } from './autonomy.mjs';
-import { CAPTURE_DIR, MAX_DEPTH, MAX_FOLLOW_UPS, MAX_TRIES, SAVED_DIR, captureResult, childPlan, iconsInSources, iconsMissingFromPlan, isSparse, loadSources, publishCaptures, retrievalPrompt, validateCapture, writeCapture } from './mcp-capture.mjs';
+import { CAPTURE_DIR, MAX_DEPTH, MAX_FOLLOW_UPS, MAX_TRIES, SAVED_DIR, captureResult, childPlan, ensureExcluded, iconsInSources, iconsMissingFromPlan, isSparse, loadSources, publishCaptures, retrievalPrompt, validateCapture, writeCapture } from './mcp-capture.mjs';
 
 const FACTORY_DIR = join('.claude', 'factory');
 const MAX_FIX_ROUNDS = 3;
@@ -324,7 +324,7 @@ export function loadOrchestratorConfig(root) {
   // .claude/factory/usage.jsonl) has cost that much. Each worker also has its own cap; this is the cap of the run.
   const budgetUsd = data?.budgetUsd;
   if (budgetUsd !== undefined && !(Number(budgetUsd) > 0)) problems.push('.claude/orchestrator.json, "budgetUsd" must be a number of dollars above 0.');
-  return { workers, limits, autonomy: autonomy === 'full' ? 'full' : 'off', carryLocalFiles: data?.carryLocalFiles === true, budgetUsd: Number(budgetUsd) > 0 ? Number(budgetUsd) : null, problems };
+  return { workers, limits, autonomy: autonomy === 'full' ? 'full' : 'off', carryLocalFiles: data?.carryLocalFiles === true, commitDesignSources: data?.commitDesignSources === true, budgetUsd: Number(budgetUsd) > 0 ? Number(budgetUsd) : null, problems };
 }
 
 // ---- Clean start -----------------------------------------------------------------------------------------------
@@ -864,6 +864,13 @@ async function run({ root, env, out, pushApproved, sourcesOnly = false, ghComman
   const settings = loadWorkflowConfig(root, env);
   const control = (name) => settings.controls[name].value;
   const orchestrator = loadOrchestratorConfig(root);
+    // The saved design values are build inputs that every worker searches on disk, not part of the product: they are kept out of git
+    // (.git/info/exclude: local, nothing tracked changes, no commit) unless the owner asks to commit them ("commitDesignSources": true).
+    const keepOutOfGit = (patterns) => {
+      if (orchestrator.commitDesignSources) return;
+      const added = ensureExcluded(root, patterns);
+      if (added.length) out(`Design inputs are kept out of git (${added.join(', ')} added to .git/info/exclude): the workers read them from disk and they are not part of the product. Set "commitDesignSources": true in .claude/orchestrator.json to commit them.`);
+    };
   const state = readState(root);
   // The host CLI (gh) is a command list so tests can put a stand-in in its place; everything else runs as it is.
   const host = (args, timeout) => spawnSync(ghCommand[0], [...ghCommand.slice(1), ...args], { cwd: root, encoding: 'utf8', env: { ...process.env, ...env }, ...(timeout ? { timeout } : {}) });
@@ -957,6 +964,7 @@ async function run({ root, env, out, pushApproved, sourcesOnly = false, ghComman
       state.sources = { spec: saved.spec, fileKey: connected.spec.source.fileKey, readAt: connected.spec.source.fetchedAt };
       writeState(root, state);
       out(`Design values read from Figma: ${saved.spec} (${connected.spec.textStyles.length} text styles).`);
+      keepOutOfGit(['design/figma-spec.json']);
     }
   }
 
@@ -1070,6 +1078,7 @@ async function run({ root, env, out, pushApproved, sourcesOnly = false, ghComman
     state.mcpSources = { dirs: published, at: new Date().toISOString(), outlines };
     writeState(root, state);
     out(`Sources saved under ${published.join(', ')}.`);
+    keepOutOfGit(['design/sources/']);
     // Icons the design uses and the plan does not name (the plan's icon list is written by hand and misses some): listed once,
     // so the run and the owner know; a builder creates them from the design pack (the Decision policy) and lists them as a gap.
     const iconNames = iconsMissingFromPlan(iconsInSources(root), existsSync(join(root, 'PLAN.md')) ? readFileSync(join(root, 'PLAN.md'), 'utf8') : '');

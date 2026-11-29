@@ -14,6 +14,8 @@ import {
   ciDecision,
   cleanCiLog,
   changedFiles,
+  designFiles,
+  explainDesignFiles,
   detectHost,
   e2eCommand,
   fastFixVerdict,
@@ -1679,6 +1681,80 @@ describe('commit: the staged change through the hooks, with this commit\'s own c
       const result = guard(root, ['nope']);
       assert.equal(result.status, 2);
       assert.match(result.stderr, /commit --message-file <file\|-> --entry <text>/);
+    });
+  });
+});
+
+describe('design-files: the design inputs git tracks', () => {
+  const inRepo = (fn) => {
+    const root = mkdtempSync(join(tmpdir(), 'guard-design-'));
+    const git = (...args) => execFileSync('git', args, { cwd: root, encoding: 'utf8' });
+    try {
+      git('init', '-q', '-b', 'main');
+      git('config', 'user.email', 'test@example.com');
+      git('config', 'user.name', 'Test');
+      writeFileSync(join(root, 'PLAN.md'), '# Plan\n\n- Design: design/reference\n');
+      fn(root, git);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  };
+  const put = (root, file, text) => {
+    const path = join(root, file);
+    mkdirSync(join(path, '..'), { recursive: true });
+    writeFileSync(path, text);
+  };
+
+  it('lists nothing when nothing is there, and says so', () => {
+    inRepo((root) => {
+      assert.deepEqual(designFiles(root), []);
+      assert.match(explainDesignFiles([]), /none found/);
+    });
+  });
+
+  it('reports tracked saved sources and Design: folders with counts and sizes', () => {
+    inRepo((root, git) => {
+      put(root, 'design/sources/figma/a.txt', 'x'.repeat(2048));
+      put(root, 'design/sources/figma/b.txt', 'y');
+      put(root, 'design/figma-spec.json', '{}');
+      put(root, 'design/reference/ref.png', 'png');
+      git('add', '-A');
+      git('commit', '-q', '-m', 'all in');
+      const list = designFiles(root);
+      const sources = list.find((item) => item.path === 'design/sources');
+      assert.equal(sources.files, 2);
+      assert.equal(sources.bytes, 2049);
+      assert.equal(sources.tracked, true);
+      assert.ok(list.find((item) => item.path === 'design/reference'));
+      assert.ok(list.find((item) => item.path === 'design/figma-spec.json'));
+      const text = explainDesignFiles(list);
+      assert.match(text, /design\/sources: 2 file\(s\)/);
+      assert.match(text, /design\/reference: 1 file\(s\)/);
+    });
+  });
+
+  it('reports files that are on disk but excluded as not tracked', () => {
+    inRepo((root, git) => {
+      git('add', 'PLAN.md');
+      git('commit', '-q', '-m', 'plan');
+      put(root, 'design/sources/figma/a.txt', 'raw');
+      put(root, '.git/info/exclude', 'design/sources/\n');
+      const item = designFiles(root).find((entry) => entry.path === 'design/sources');
+      assert.equal(item.tracked, false);
+      assert.equal(item.ignored, true);
+      assert.match(explainDesignFiles(designFiles(root)), /none is tracked/);
+    });
+  });
+
+  it('the command prints the list, as JSON with --json, and changes nothing', () => {
+    inRepo((root, git) => {
+      put(root, 'design/sources/figma/a.txt', 'raw');
+      git('add', '-A');
+      git('commit', '-q', '-m', 'all in');
+      const run = (...extra) => execFileSync(process.execPath, [GUARD, 'design-files', ...extra, '--root', root], { encoding: 'utf8' });
+      assert.match(run(), /design\/sources/);
+      assert.equal(JSON.parse(run('--json')).find((item) => item.path === 'design/sources').files, 1);
+      assert.equal(git('status', '--porcelain').trim(), '');
     });
   });
 });
