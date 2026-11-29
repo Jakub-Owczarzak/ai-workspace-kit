@@ -68,6 +68,40 @@ const textOf = (node) => {
 
 const drop = (object) => Object.fromEntries(Object.entries(object).filter(([, value]) => value !== undefined));
 
+const visibleOnly = (list) => (list ?? []).filter((item) => item.visible !== false);
+
+/** The first visible fill that is not a plain colour: a gradient with its stops, or an image (only that it is one), else undefined. */
+const otherFill = (node) => {
+  const fill = visibleOnly(node.fills)[0];
+  if (!fill || fill.type === 'SOLID') return undefined;
+  if (String(fill.type).startsWith('GRADIENT')) {
+    return { type: fill.type, stops: (fill.gradientStops ?? []).map((stop) => ({ position: round(stop.position, 4), color: hex(stop.color, (fill.opacity ?? 1) * (stop.color.a ?? 1)) })) };
+  }
+  return { type: fill.type };
+};
+
+/** The visible solid border: colour, weight, where it sits (INSIDE, CENTER, OUTSIDE), and per-side weights when they differ. */
+const strokeOf = (node) => {
+  const stroke = visibleOnly(node.strokes).find((item) => item.type === 'SOLID' && item.color);
+  if (!stroke) return undefined;
+  const sides = ['Top', 'Right', 'Bottom', 'Left'].map((side) => node.individualStrokeWeights?.[side.toLowerCase()]);
+  const uneven = sides.every((value) => typeof value === 'number') && new Set(sides).size > 1;
+  return drop({
+    color: hex(stroke.color, (stroke.opacity ?? 1) * (stroke.color.a ?? 1)),
+    weight: round(node.strokeWeight),
+    align: node.strokeAlign,
+    weights: uneven ? { top: round(sides[0]), right: round(sides[1]), bottom: round(sides[2]), left: round(sides[3]) } : undefined,
+  });
+};
+
+/** Shadows and blurs, visible ones only, in the order Figma paints them. */
+const effectsOf = (node) => visibleOnly(node.effects).map((effect) => {
+  if (effect.type === 'DROP_SHADOW' || effect.type === 'INNER_SHADOW') {
+    return drop({ type: effect.type, color: effect.color ? hex(effect.color, effect.color.a ?? 1) : undefined, x: round(effect.offset?.x ?? 0), y: round(effect.offset?.y ?? 0), blur: round(effect.radius ?? 0), spread: round(effect.spread ?? 0) });
+  }
+  return { type: effect.type, radius: round(effect.radius ?? 0) };
+});
+
 const convert = (node, parentBox, styles) => {
   const box = node.absoluteBoundingBox;
   const out = { id: node.id, name: node.name, type: node.type };
@@ -90,7 +124,15 @@ const convert = (node, parentBox, styles) => {
   const fill = solidFill(node);
   if (fill && node.type !== 'TEXT') out.fill = fill;
   if (node.type === 'TEXT' && fill) out.text.color = fill;
+  const gradientOrImage = otherFill(node);
+  if (gradientOrImage) out.fillOther = gradientOrImage;
+  const stroke = strokeOf(node);
+  if (stroke) out.stroke = stroke;
+  const effects = effectsOf(node);
+  if (effects.length) out.effects = effects;
   if (typeof node.cornerRadius === 'number' && node.cornerRadius > 0) out.cornerRadius = round(node.cornerRadius);
+  const corners = node.rectangleCornerRadii;
+  if (Array.isArray(corners) && corners.length === 4 && new Set(corners).size > 1) out.cornerRadii = corners.map((value) => round(value));
   if (typeof node.opacity === 'number' && node.opacity < 1) out.opacity = round(node.opacity);
   if (node.layoutMode && node.layoutMode !== 'NONE') {
     out.layout = drop({

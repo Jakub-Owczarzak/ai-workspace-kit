@@ -23,6 +23,12 @@ can read the file: Figma, Settings, Security, Personal access tokens, scope `fil
 token. No model is involved. The result is `design/figma-spec.json`: every node's size and position (relative to its parent),
 fill, radius and auto layout, and every text style with its font, size, line height and letter spacing **in pixels as Figma
 renders it** (the variables API and the Figma UI show letter spacing as a percent of the font size).
+Every node also carries its own values where it has them: `fill` (the first visible solid colour, with alpha), `fillOther`
+(a gradient with its stops, or `{ "type": "IMAGE" }`: only that the fill is an image, not the image), `stroke` (colour, weight,
+`align` of INSIDE, CENTER or OUTSIDE, and `weights` per side when they differ), `effects` (visible shadows with colour, x, y,
+blur and spread, and layer or background blurs), `cornerRadius`, and `cornerRadii` (top-left, top-right, bottom-right,
+bottom-left) when the corners differ. Hidden fills, strokes and effects are left out. Not saved: constraints, blend modes,
+variable bindings and the pixels of an image.
 The raw answer is kept in `.claude/factory/figma-raw.json`.
 
 ### 2. Any MCP server, through a short worker (`scripts/mcp-capture.mjs`)
