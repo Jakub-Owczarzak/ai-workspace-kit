@@ -10,8 +10,8 @@
 // A plan without that line is untouched.
 //
 // Usage: node scripts/figma-spec.mjs [project root]     (needs the FIGMA_TOKEN environment variable)
-import { mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
+import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { dirname, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 export const SPEC_FILE = join('design', 'figma-spec.json');
@@ -250,11 +250,110 @@ export function buildSpec({ fileKey, nodes, answer, fetchedAt = new Date().toISO
 }
 
 const explain = (status, body) => {
-  if (status === 403) return 'Figma rejected the token (403): it is wrong, expired, or has no access to this file.';
+  if (status === 403 || status === 401) return `Figma rejected the token (${status}): it is wrong, expired, or has no access to this file.`;
   if (status === 404) return 'Figma says the file or a node was not found (404): check the file key and node ids in the Sources line.';
   if (status === 429) return 'Figma rate limit (429): wait a minute and start the script again.';
   return `Figma answered ${status}${body ? `: ${String(body).slice(0, 200)}` : ''}.`;
 };
+
+// The rule of design-guard.mjs for the name of a reference image (device, width, theme): an image with another name is silently
+// ignored there, so a name that does not fit is refused here.
+const REFERENCE_NAME = /(?:^|[-_.])(web|desktop|phone|mobile|tablet)[-_]?(\d{3,4})[-_](light|dark)$/i;
+const isPng = (bytes) => bytes.length > 8 && bytes.readUInt32BE(0) === 0x89504e47;
+
+/**
+ * The `- Design images: 28:11 = mobile-360-dark, 30:275 = mobile-360-light` line of a bucket block: the Figma node to export and the
+ * name of the reference image it becomes in the bucket's `Design:` folder (`.png` is added). Null when the block has no such line.
+ * Returns { images: [{ node, name }], problems }: a part that is not `<node id> = <name>`, a name the design guard would not
+ * recognise, or a name used twice is a problem.
+ */
+export function parseImagesLine(blockText) {
+  const line = String(blockText ?? '').split(/\r?\n/).find((item) => /^\s*-\s*Design images:/i.test(item));
+  if (!line) return null;
+  const images = [];
+  const problems = [];
+  for (const part of line.replace(/^\s*-\s*Design images:\s*/i, '').split(/[;,]/).map((item) => item.trim()).filter(Boolean)) {
+    const found = part.match(/^(\d+[:-]\d+)\s*(?:=>|->|=)\s*([\w.-]+?)(?:\.png)?$/i);
+    if (!found) problems.push(`"${part}" is not "<node id> = <image name>"`);
+    else if (!REFERENCE_NAME.test(found[2])) problems.push(`"${found[2]}" does not end in <device>-<width>-<theme> (device: web, desktop, phone, mobile or tablet; theme: light or dark), so the design guard would ignore it`);
+    else if (images.some((item) => item.name.toLowerCase() === found[2].toLowerCase())) problems.push(`"${found[2]}" is used for two nodes`);
+    else images.push({ node: found[1].replace('-', ':'), name: found[2] });
+  }
+  if (!images.length && !problems.length) problems.push('the line names no image');
+  return { images, problems };
+}
+
+/**
+ * Exports the nodes as PNGs at scale 1 (the size of the frame) with GET /v1/images/:key, and downloads them. No model is involved.
+ * Returns { files: [{ node, name, bytes }], failed: [{ node, reason }] }. Throws an Error whose message names the cause, like
+ * fetchNodes. The download link is Figma's storage: the token is not sent to it.
+ */
+export async function fetchReferenceImages({ fileKey, images, token, fetchImpl = globalThis.fetch, apiBase = API }) {
+  if (typeof fetchImpl !== 'function') throw new Error('This Node.js has no fetch: use Node 18 or newer.');
+  const url = `${apiBase}/images/${encodeURIComponent(fileKey)}?ids=${images.map((item) => encodeURIComponent(item.node)).join(',')}&format=png&scale=1`;
+  let response;
+  try {
+    response = await fetchImpl(url, { headers: { 'X-Figma-Token': token } });
+  } catch (error) {
+    throw new Error(`Could not reach Figma (${error.message}).`);
+  }
+  if (!response.ok) throw new Error(explain(response.status, await response.text().catch(() => '')));
+  const answer = await response.json();
+  if (answer.err) throw new Error(`Figma could not export the images: ${answer.err}.`);
+  const files = [];
+  const failed = [];
+  for (const item of images) {
+    const link = answer.images?.[item.node];
+    if (!link) {
+      failed.push({ node: item.node, reason: 'Figma could not render this node (is the id right, and is the node visible?)' });
+      continue;
+    }
+    try {
+      const got = await fetchImpl(link);
+      if (!got.ok) {
+        failed.push({ node: item.node, reason: `the download answered ${got.status}` });
+        continue;
+      }
+      const bytes = Buffer.from(await got.arrayBuffer());
+      if (isPng(bytes)) files.push({ ...item, bytes });
+      else failed.push({ node: item.node, reason: 'the download is not a PNG' });
+    } catch (error) {
+      failed.push({ node: item.node, reason: `the download failed (${error.message})` });
+    }
+  }
+  return { files, failed };
+}
+
+/**
+ * Creates the reference images of a bucket that are not in its `Design:` folder yet, from its `Design images:` line, so a plan that
+ * starts from a Figma link needs no hand-made design pack. An image that is there is never overwritten. A bucket without the
+ * line is untouched. Returns { ok: true, created: [names] } or { ok: false, reason, next }; when some nodes fail, the ones that
+ * worked are still saved (the next start asks only for the missing ones).
+ */
+export async function exportDesignReferences({ root, dir, blockText, fileKey, env = process.env, fetchImpl, apiBase }) {
+  const parsed = parseImagesLine(blockText);
+  if (!parsed) return { ok: true, created: [] };
+  if (parsed.problems.length) return { ok: false, reason: `Design images: ${parsed.problems[0]}.`, next: 'Fix the "Design images:" line of the bucket (<node id> = <device>-<width>-<theme>, for example 28:11 = mobile-360-dark), then start the script again.' };
+  if (!dir) return { ok: false, reason: 'Design images: the bucket has a "Design images:" line but no "Design:" line to say which folder they go in.', next: 'Add a "Design: <folder>" line to the bucket, then start the script again.' };
+  const base = resolve(root);
+  const folder = resolve(base, dir);
+  if (folder !== base && !folder.startsWith(base + sep)) return { ok: false, reason: `Design images: the folder ${dir} is outside the project.`, next: 'Use a folder inside the project, then start the script again.' };
+  const missing = parsed.images.filter((item) => !existsSync(join(folder, `${item.name}.png`)));
+  if (!missing.length) return { ok: true, created: [] };
+  if (!fileKey) return { ok: false, reason: 'Design images: no Figma file is named.', next: 'Add a "- Sources: figma <fileKey> nodes <id>, <id>" line to the plan, or put the images in the folder yourself, then start the script again.' };
+  const token = env[TOKEN_ENV];
+  if (!token) return { ok: false, reason: `Design images: the bucket needs ${missing.length} reference image(s) from Figma, but the ${TOKEN_ENV} environment variable is not set.`, next: `Set ${TOKEN_ENV} (a Figma personal access token, scope file_content:read) for this terminal, or put the images in ${dir} yourself, then start the script again. The factory never prints or stores the token.` };
+  let result;
+  try {
+    result = await fetchReferenceImages({ fileKey, images: missing, token, fetchImpl, apiBase });
+  } catch (error) {
+    return { ok: false, reason: `Design images: ${error.message}`, next: 'Check the token and the file key, then start the script again. Images already in the folder are kept.' };
+  }
+  mkdirSync(folder, { recursive: true });
+  for (const file of result.files) writeFileSync(join(folder, `${file.name}.png`), file.bytes);
+  if (result.failed.length) return { ok: false, reason: `Design images: ${result.failed.map((item) => `${item.node}: ${item.reason}`).join('; ')}.`, next: 'Fix the node ids of the "Design images:" line (the ones that worked are saved), then start the script again.' };
+  return { ok: true, created: result.files.map((file) => `${file.name}.png`) };
+}
 
 /** GET /v1/files/:key/nodes for the given ids. Throws an Error whose message names the cause. */
 export async function fetchNodes({ fileKey, nodes, token, fetchImpl = globalThis.fetch, apiBase = API }) {

@@ -559,7 +559,78 @@ describe('the design guard in the review loop (scripts/design-guard.mjs)', () =>
     assert.equal(commits(project), 1);
   });
 
-  it('stops before any review when the Design folder has no reference images, or the bucket made no screenshots', async () => {
+  // `- Design images: <node> = <name>, ...`: the driver exports the reference images from Figma itself (REST, no model) before the
+    // bucket is built, so a plan that starts from a Figma link needs no hand-made design pack.
+    const IMAGE_LINE = '- Design images: 1:1 = web-1440-dark, 2:2 = web-1440-light, 3:3 = phone-360-dark, 4:4 = phone-360-light';
+    const withImageLine = (project, line = IMAGE_LINE) => {
+      const plan = join(project.root, 'PLAN.md');
+      writeFileSync(plan, readFileSync(plan, 'utf8').replace('- Design: design/home', `- Design: design/home\n${line}`));
+      // The Sources step has run in these tests: the state already holds the Figma file.
+      mkdirSync(join(project.root, '.claude', 'factory'), { recursive: true });
+      writeFileSync(join(project.root, '.claude', 'factory', 'driver-state.json'), JSON.stringify({ buckets: {}, sources: { spec: 'design/figma-spec.json', fileKey: 'FILEKEY123456789012345', readAt: 'T' } }));
+      git(project.root, 'add', '-A');
+      git(project.root, 'commit', '-q', '--amend', '--no-edit');
+    };
+    const imageServer = async () => {
+      const asked = [];
+      const png = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.from('ref')]);
+      const server = createServer((request, response) => {
+        const url = new URL(request.url, 'http://127.0.0.1');
+        if (url.pathname.startsWith('/img/')) return response.writeHead(200).end(png);
+        asked.push({ path: url.pathname, ids: url.searchParams.get('ids'), token: request.headers['x-figma-token'] });
+        const images = Object.fromEntries(url.searchParams.get('ids').split(',').map((id) => [id, `http://127.0.0.1:${server.address().port}/img/${id.replace(':', '-')}`]));
+        return response.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ err: null, images }));
+      });
+      await new Promise((done) => server.listen(0, '127.0.0.1', done));
+      return { asked, base: `http://127.0.0.1:${server.address().port}/v1`, close: () => server.close() };
+    };
+
+    it('exports the reference images the bucket asks for, before the build, and says so', async () => {
+      const stand = await imageServer();
+      try {
+        const project = designProject({ refs: false });
+        withImageLine(project);
+        const result = await project.run({ env: { ...ENV_DESIGN, FIGMA_TOKEN: 'test-token', FIGMA_API_BASE: stand.base } });
+        for (const name of REF_NAMES) assert.ok(existsSync(join(project.root, 'design', 'home', `${name}.png`)), `${name}.png was exported`);
+        assert.equal(stand.asked.length, 1, 'one call for all four nodes');
+        assert.deepEqual(stand.asked[0], { path: '/v1/images/FILEKEY123456789012345', ids: '1:1,2:2,3:3,4:4', token: 'test-token' });
+        assert.match(project.output.join('\n'), /Bucket 1: exported 4 reference image\(s\) from Figma into design\/home: web-1440-dark\.png, web-1440-light\.png, phone-360-dark\.png, phone-360-light\.png\./);
+        assert.doesNotMatch(JSON.stringify(result), /no reference images/, 'the folder is not empty when the stop looks');
+      } finally {
+        stand.close();
+      }
+    });
+    it('stops before any worker, with the fix, when the images are asked for and there is no token', async () => {
+      const project = designProject({ refs: false });
+      withImageLine(project);
+      const result = await project.run({ env: { ...ENV_DESIGN, FIGMA_TOKEN: '' } });
+      assert.equal(result.status, 'stopped');
+      assert.match(result.reason, /Bucket 1: Design images: the bucket needs 4 reference image\(s\) from Figma, but the FIGMA_TOKEN environment variable is not set/);
+      assert.equal(project.calls().length, 0);
+      assert.equal(existsSync(join(project.root, 'design', 'home', 'web-1440-dark.png')), false);
+    });
+    it('stops on a bad Design images line without calling Figma', async () => {
+      const project = designProject({ refs: false });
+      withImageLine(project, '- Design images: 1:1 = landscape-740-dark');
+      const result = await project.run({ env: { ...ENV_DESIGN, FIGMA_TOKEN: 'test-token' } });
+      assert.equal(result.status, 'stopped');
+      assert.match(result.reason, /Design images: "landscape-740-dark" does not end in <device>-<width>-<theme>/);
+      assert.equal(project.calls().length, 0);
+    });
+    it('does not ask Figma again when the images are in the folder, and keeps them', async () => {
+      const stand = await imageServer();
+      try {
+        const project = designProject({ refs: true });
+        withImageLine(project);
+        await project.run({ env: { ...ENV_DESIGN, FIGMA_TOKEN: 'test-token', FIGMA_API_BASE: stand.base } });
+        assert.equal(stand.asked.length, 0);
+        assert.equal(readFileSync(join(project.root, 'design', 'home', 'web-1440-dark.png'), 'utf8'), 'png');
+      } finally {
+        stand.close();
+      }
+    });
+
+    it('stops before any review when the Design folder has no reference images, or the bucket made no screenshots', async () => {
     const noRefs = designProject({ refs: false });
     const first = await noRefs.run({ env: ENV_DESIGN });
     assert.equal(first.status, 'stopped');

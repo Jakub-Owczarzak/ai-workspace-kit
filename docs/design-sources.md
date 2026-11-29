@@ -88,6 +88,17 @@ say they are on disk. Nothing is deleted, so `verify`, other buckets and reuse a
 with `all`, gets everything, as before. A listed id the saved design does not hold is reported in the run output once per bucket;
 when none of them is saved, the bucket gets everything. List a node that two buckets share in both. Not measured on a real run.
 
+**Reference images from Figma (`Design images:`).** A bucket that implements a design needs reference images in its `Design:`
+folder, and the plan no longer has to bring them. A bucket line `- Design images: 28:11 = mobile-360-dark, 30:275 = mobile-360-light`
+makes the driver, before the bucket starts, export each node as a PNG (Figma's REST image export at scale 1, so the size of the
+frame; no model is involved) into the `Design:` folder under that name. It needs `FIGMA_TOKEN` and the file key of the plan's `Sources:`
+line. An image that is already in the folder is never overwritten, and only the missing ones are requested. Names follow the
+design guard's rule (`<device>-<width>-<theme>`, device one of web, desktop, phone, mobile or tablet, with an optional prefix such
+as `sort-`); another name is refused, because the guard would silently ignore it. A node Figma cannot render, a missing token, a
+file key or a folder outside the project stops the run with the fix; the images that worked are saved. The exported files are new
+files of the bucket, so they are committed with it, like a hand-made design pack. Checked against the real Figma API for the
+frame sizes (360x844, 740x360, 1440x1000); not yet used in a full run.
+
 How the server reaches the worker, and where the raw result is read:
 
 | Worker | The server is given through | The raw result is read from |

@@ -58,7 +58,7 @@ import { fileURLToPath } from 'node:url';
 import { borrowLocalFiles, budgetProblem, buildReport, bucketE2e, cleanCiLog, e2eCommand, handoffPath, handoffProblems, isProtectedBranch, planExcerpt, preflight, projectCommands, recordBaseline, writeFactoryText, writeReport } from './factory-guard.mjs';
 import { loadWorkflowConfig } from './workflow-config.mjs';
 import { designPairs, designWarnings, filesRead, listImages, onlyFilter, parseDesignLine, verifyReview } from './design-guard.mjs';
-import { SPEC_FILE, connectSources, parseNodesLine, saveSpec, scopeSpec, specSummary, whyNotCovered } from './figma-spec.mjs';
+import { SPEC_FILE, connectSources, exportDesignReferences, parseNodesLine, parseSourcesLine, saveSpec, scopeSpec, specSummary, whyNotCovered } from './figma-spec.mjs';
 import { makeAutonomous, usageLimitIn, usageLimitStop } from './autonomy.mjs';
 import { CAPTURE_DIR, MAX_DEPTH, MAX_FOLLOW_UPS, MAX_TRIES, SAVED_DIR, captureResult, childPlan, ensureExcluded, iconsInSources, iconsMissingFromPlan, isSparse, loadSources, publishCaptures, retrievalPrompt, reuseSources, validateCapture, writeCapture } from './mcp-capture.mjs';
 
@@ -1223,6 +1223,12 @@ async function run({ root, env, out, pushApproved, sourcesOnly = false, ghComman
     // pairs each screenshot with the reference of the same viewport and theme, and the review must compare every pair
     // (scripts/design-guard.mjs); the written spec is checked against the references too.
     const designLine = parseDesignLine(planExcerpt(planText, id));
+    // `- Design images: 28:11 = mobile-360-dark, ...`: reference images the plan asks to be exported from Figma are created here, before
+    // they are looked for, so a plan that starts from a Figma link needs no hand-made design pack. Images that are there are kept.
+    const referenceEnv = { ...process.env, ...env };
+    const exportedRefs = await exportDesignReferences({ root, dir: designLine?.dir, blockText: planExcerpt(planText, id), fileKey: state.sources?.fileKey ?? parseSourcesLine(planText)?.fileKey, env: referenceEnv, apiBase: referenceEnv.FIGMA_API_BASE });
+    if (!exportedRefs.ok) return stop(`Bucket ${id}: ${exportedRefs.reason}`, '', `What to do next: ${exportedRefs.next}`);
+    if (exportedRefs.created.length) out(`Bucket ${id}: exported ${exportedRefs.created.length} reference image(s) from Figma into ${designLine.dir}: ${exportedRefs.created.join(', ')}.`);
     const designRefs = designLine ? listImages(join(root, designLine.dir)) : [];
     const designDocs = designLine
       ? [...['README.md'].map((name) => join(root, designLine.dir, name)).filter((file) => existsSync(file)).map((file) => ({ file: `${designLine.dir}/${basename(file)}`, text: readFileSync(file, 'utf8') })), { file: 'PLAN.md', text: planExcerpt(planText, id) }]
