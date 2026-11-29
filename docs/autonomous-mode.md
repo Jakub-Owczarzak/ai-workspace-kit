@@ -84,6 +84,18 @@ saved state:
 | The builder asks whether it may run a project command (tests, lint, the e2e command) | Answers yes for the commands of `AGENTS.md`; installing packages and git stay forbidden | 2 |
 | A worker finished without its handoff, or the reviewer left out its `Blocking:` line, or the review was not recorded | Runs the worker again | 2 |
 
+**The supervisor, for the stops the table does not know.** A stop that is not in the table and is not the owner's (the budget, the
+default branch, merges, a login, a question about what to build, a conflict between the plan and the design) goes to one short
+worker, `workers.supervisor` in `.claude/orchestrator.json` (the fixer, then the builder, when it is not there). It must reproduce the
+failure, name the cause with the evidence, change the environment or the tooling with the smallest change, and show the failing
+command working. It may not change product code, tests, the plan, the design files or the git history, install or upgrade a package
+(it may restore the dependencies from the lockfile), or raise a budget. It ends with `Status: fixed: …`, `Status: not fixed: …` or
+`Status: needs the owner: …`; on `fixed` the run starts again, otherwise it stays stopped and its diagnosis is in
+`.claude/factory/supervisor/result-<n>.md`. At most 2 calls per run, each capped at 1.5 dollars and counted in the run's cost. It is on
+unless `"supervisor": false` is set. When its fix is something a script could repeat, it writes a "Proposed recovery" to
+`.claude/factory/supervisor/proposals.md`: that is how the table grows. The manager (`/wk-run-factory`) follows the same
+procedure, written in section 4 of its skill. A stop report of an earlier start is moved to `report.stale.md` when the run finishes.
+
 Four repairs at most in one run. When a repair fails, or the same stop comes back after its repair, the run stops with the reason
 it stopped for the first time. A question about what to build ("which colour", "modal or page") is never answered here: it needs a
 person or the plan's Decision policy. The scripts also turn `--root` into the canonical spelling of the folder, because on Windows

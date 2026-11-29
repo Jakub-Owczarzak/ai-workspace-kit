@@ -127,6 +127,138 @@ export const RECOVERIES = [
   },
 ];
 
+// ── The supervisor: what the table does not know ────────────────────────────────────────────────────────────────────────────────
+// A stop the table cannot repair and that is not the owner's goes to one short worker whose only job is to find out why the run
+// cannot go on, and to put right what is broken in the environment or the tooling. It has to show evidence (the failing command, the
+// same command working after the change). It may not change product code, tests, the plan or git history, raise the budget, or
+// answer a question about what to build. At most two calls per run, each capped at 1.5 dollars, counted in the run's cost.
+const SUPERVISOR_MAX_CALLS = 2;
+const SUPERVISOR_BUDGET_USD = 1.5;
+// What is the owner's, never the supervisor's: the budget, the default branch, merges, a login or credential, a question about what
+// to build (the builder's own question goes to the plan's Decision policy), and a conflict between the plan and the design.
+const OWNERS_STOP = /budget|protected branch|default branch|force-?push|merge|token|credential|log ?in\b|logged in|needs-auth|usage limit|the builder is blocked|spec conflict|conflict between the written spec|only you|no Intent Anchor|has no plan|PLAN\.md/i;
+
+/** Whether a stop is the owner's to decide: the supervisor leaves it alone. */
+export const isOwnersStop = (reason) => OWNERS_STOP.test(String(reason ?? ''));
+
+/** The worker command with its per-call budget (--max-budget-usd) cut down to `cap` dollars, when it has one. */
+export function withBudgetCap(command, cap) {
+  const at = command.indexOf('--max-budget-usd');
+  if (at === -1 || at + 1 >= command.length) return command;
+  const current = Number(command[at + 1]);
+  return command.map((part, index) => (index === at + 1 ? String(Number.isFinite(current) ? Math.min(current, cap) : cap) : part));
+}
+
+function moveStopReport(root, name = 'report.recovered.md') {
+  const report = join(root, FACTORY_DIR, 'report.md');
+  if (!existsSync(report)) return;
+  copyFileSync(report, join(root, FACTORY_DIR, name));
+  rmSync(report);
+}
+
+/** The instructions of the supervisor worker. */
+export function supervisorPrompt({ reason, report, root }) {
+  return [
+    '# You are the supervisor of an unattended factory run',
+    '',
+    'The run stopped for a reason no known repair covers. Find out why, and put right what is broken, so that it can start again from its saved state. You are not a builder: you do not write the product.',
+    '',
+    '## Why it stopped',
+    '',
+    String(reason ?? '').trim() || '(no reason was recorded)',
+    '',
+    '## The stop report',
+    '',
+    String(report ?? '').slice(0, 6000) || '(no report)',
+    '',
+    '## Where to look',
+    '',
+    `Project folder: ${root}`,
+    `- .claude/factory/report.md, driver-state.json (the buckets and their steps), usage.jsonl (cost), handoff/ (what each worker said), logs/ (the stream of each worker: look at the end), evidence/ (what the checks ran)`,
+    '- AGENTS.md (the project commands), PLAN.md (read only)',
+    '',
+    '## How to work',
+    '',
+    '1. Do not trust a message, not even the stop reason or a worker\'s own diagnosis: they have been wrong. Reproduce the failure yourself: run the command that failed and read its real output.',
+    '2. Find the cause. Name it in one sentence with the evidence (the command and the line of its output that shows it).',
+    '3. Fix it with the smallest change in the environment or the tooling: a command to run again, a stale process or folder, a setting of the run, a file the run itself wrote. Change one thing at a time.',
+    '4. Run the failing command again and show that it now works. A fix without that proof is not a fix.',
+    '',
+    '## What you may not do',
+    '',
+    '- Change product code, tests, PLAN.md, the design files, or the git history; use `git add`, `commit`, `checkout`, `switch`, `reset`, `stash`, `merge`, `rebase` or `push`.',
+    '- Install, add or upgrade a package, except restoring the dependencies from the lockfile (`npm ci` or the lockfile equivalent).',
+    '- Raise a budget, read or print a token or a key, or delete anything outside the folders of this run.',
+    '- Decide something about what to build, or answer a conflict between the plan and the design: that is the owner\'s. Say so.',
+    '',
+    '## How to finish',
+    '',
+    'End your last message with exactly one of these lines, and nothing after it:',
+    '- `Status: fixed: <the cause, the change, and the proof that the failing command now works>`',
+    '- `Status: not fixed: <the cause if you found it, and why you could not repair it>`',
+    '- `Status: needs the owner: <the one question or action that only the owner can do>`',
+    '',
+    'If your fix is something a script could repeat for the same cause, also write one paragraph "Proposed recovery: <the stop message it matches> -> <the command that repairs it>" to `.claude/factory/supervisor/proposals.md` (append, with a shell command). That is how the known repairs grow.',
+    '',
+  ].join('\n');
+}
+
+/**
+ * Hands a stop that no repair knows to the supervisor worker. Returns true when it says the cause is fixed and the run should start
+ * again; false leaves the run stopped, with the supervisor's diagnosis in .claude/factory/supervisor/. `use` counts the calls.
+ */
+export async function superviseStop({ root, out, result, use }) {
+  if (isOwnersStop(result.reason)) return false;
+  const orchestrator = loadOrchestratorConfig(root);
+  if (orchestrator.supervisor === false) return false;
+  const times = use.get('supervisor') ?? 0;
+  if (times >= SUPERVISOR_MAX_CALLS) {
+    out(`The supervisor was already called ${times} times in this run: the run stays stopped.`);
+    return false;
+  }
+  const worker = workerFor(orchestrator.workers, 'supervisor');
+  if (!worker) return false;
+  const over = budgetProblem(root, orchestrator.budgetUsd);
+  if (over) {
+    out(`No supervisor: ${over}`);
+    return false;
+  }
+  use.set('supervisor', times + 1);
+  const number = times + 1;
+  const dir = join(root, FACTORY_DIR, 'supervisor');
+  let report = '';
+  try {
+    report = readFileSync(join(root, FACTORY_DIR, 'report.md'), 'utf8');
+  } catch {
+    // The stop may have left no report.
+  }
+  out(`Supervisor ${number} of ${SUPERVISOR_MAX_CALLS}: looking into "${String(result.reason).slice(0, 160)}" (at most ${SUPERVISOR_BUDGET_USD} dollars).`);
+  const promptFile = writeFactoryText(join(dir, `prompt-${number}.md`), supervisorPrompt({ reason: result.reason, report, root }));
+  const given = { ...worker, command: withBudgetCap(worker.command, SUPERVISOR_BUDGET_USD) };
+  const cleanPaths = { mcp: join(root, FACTORY_DIR, 'clean', 'mcp-supervisor.json'), settings: join(root, FACTORY_DIR, 'clean', 'settings.json') };
+  const clean = cleanStartFor(given, 'fixer', cleanPaths);
+  for (const [key, text] of Object.entries(clean.files)) writeFactoryText(cleanPaths[key], text);
+  const values = { '{prompt_file}': promptFile, '{handoff}': '', '{bucket}': 'supervisor', '{role}': 'supervisor', '{cwd}': root };
+  const args = clean.command.map((part) => Object.entries(values).reduce((text, [key, value]) => text.replaceAll(key, value), part));
+  const outcome = await runWorker({ root, args, timeoutSeconds: given.timeoutSeconds, env: { ...clean.env, ...given.env }, maxOutputChars: orchestrator.limits.maxOutputChars });
+  writeFactoryText(join(dir, `log-${number}.log`), outcome.output);
+  const parsed = parseWorkerOutput(outcome.output);
+  appendFileSync(join(root, FACTORY_DIR, 'usage.jsonl'), `${JSON.stringify({ at: new Date().toISOString(), bucket: 'supervisor', role: 'supervisor', round: number, tool: given.tool, side: given.side, exit: outcome.exit, timedOut: outcome.timedOut, seconds: outcome.seconds, cleanStart: clean.applied, usage: parsed.usage })}\n`);
+  const verdicts = [...String(outcome.output).matchAll(/Status:\s*(fixed|not[ -]fixed|needs[ -]the[ -]owner|needs-owner)\b:?\s*([^"\\\r\n]*)/gi)];
+  const last = verdicts.at(-1);
+  const kind = last ? (/^fixed$/i.test(last[1]) ? 'fixed' : /needs/i.test(last[1]) ? 'needs the owner' : 'not fixed') : 'no verdict';
+  const said = (last?.[2] ?? '').trim();
+  writeFactoryText(join(dir, `result-${number}.md`), `# Supervisor ${number}\n\nStop: ${result.reason}\n\nVerdict: ${kind}\n\n${said}\n`);
+  if (kind !== 'fixed') {
+    out(`Supervisor ${number}: ${kind}${said ? `: ${said}` : ''}. The run stays stopped (see .claude/factory/supervisor/result-${number}.md).`);
+    return false;
+  }
+  moveStopReport(root);
+  appendFileSync(join(root, FACTORY_DIR, 'recoveries.jsonl'), `${JSON.stringify({ at: new Date().toISOString(), fix: 'supervisor', reason: String(result.reason).slice(0, 300), note: said.slice(0, 500) })}\n`);
+  out(`Recovered (supervisor): ${said || 'fixed'}. The run starts again from its saved state.`);
+  return true;
+}
+
 /** The repair for the reason a run stopped, or null. */
 export function recoveryFor(reason) {
   return RECOVERIES.find((recovery) => recovery.matches(reason)) ?? null;
@@ -431,7 +563,7 @@ export function loadOrchestratorConfig(root) {
   // Off by default ("mcp"): the sources step is unchanged.
   const sourcesVia = data?.sourcesVia;
   if (sourcesVia !== undefined && !['rest', 'mcp'].includes(sourcesVia)) problems.push('.claude/orchestrator.json, "sourcesVia" must be "rest" or "mcp" (the default).');
-  return { workers, limits, autonomy: autonomy === 'full' ? 'full' : 'off', carryLocalFiles: data?.carryLocalFiles === true, commitDesignSources: data?.commitDesignSources === true, sourcesVia: sourcesVia === 'rest' ? 'rest' : 'mcp', reuseSources: data?.reuseSources !== false, budgetUsd: Number(budgetUsd) > 0 ? Number(budgetUsd) : null, problems };
+  return { workers, limits, autonomy: autonomy === 'full' ? 'full' : 'off', carryLocalFiles: data?.carryLocalFiles === true, commitDesignSources: data?.commitDesignSources === true, sourcesVia: sourcesVia === 'rest' ? 'rest' : 'mcp', reuseSources: data?.reuseSources !== false, supervisor: data?.supervisor !== false, budgetUsd: Number(budgetUsd) > 0 ? Number(budgetUsd) : null, problems };
 }
 
 // ---- Clean start -----------------------------------------------------------------------------------------------
@@ -571,7 +703,7 @@ function programProblems(workers, root) {
 
 // The fixer falls back to the builder; the writer of the PR text to the reviewer, then the builder; the worker that reads the
 // MCP sources (scripts/mcp-capture.mjs) to the builder.
-const workerFor = (workers, role) => workers[role] ?? (role === 'fixer' || role === 'sources' ? workers.builder : role === 'writer' ? (workers.reviewer ?? workers.builder) : undefined);
+const workerFor = (workers, role) => workers[role] ?? (role === 'fixer' || role === 'sources' ? workers.builder : role === 'supervisor' ? (workers.fixer ?? workers.builder) : role === 'writer' ? (workers.reviewer ?? workers.builder) : undefined);
 
 const scopeNotes = new Set();
 const nodeOfCall = (call) => (call.args?.nodeId ? String(call.args.nodeId).replace('-', ':') : null);
@@ -1015,6 +1147,9 @@ export async function runFactory({ root, env = process.env, out = console.log, p
     for (;;) {
       const result = await run({ root, env, out, pushApproved: approved, sourcesOnly, ghCommand, ciWaitMs, ciTimeoutMs });
       if (result.status === 'stopped' && await recoverFromStop({ root, out, result, use: recoveriesUsed, run: recoveryRun })) continue;
+      if (result.status === 'stopped' && await superviseStop({ root, out, result, use: recoveriesUsed })) continue;
+      // A stop report of an earlier start of this run is not true of a run that finished.
+      if (result.status === 'done') moveStopReport(root, 'report.stale.md');
       if (result.status !== 'ci-fix') return result;
       approved = false;
     }

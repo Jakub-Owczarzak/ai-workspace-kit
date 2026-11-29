@@ -155,7 +155,7 @@ function makeProject({ names = ['Alpha', 'Beta'], scenario = {}, worker = {}, wi
     if (review) workers.reviewer = { ...workers.builder, command: review.same ? command : [...command, '--reviewer'], ...review.worker };
     // `limits` defaults to one builder attempt here, so a test sees one failure as one stop; the retry tests ask for more.
     for (const [role, extra] of Object.entries(extraWorkers)) workers[role] = { ...workers.builder, ...extra };
-    writeFileSync(join(root, '.claude', 'orchestrator.json'), JSON.stringify({ workers, limits }, null, 2));
+    writeFileSync(join(root, '.claude', 'orchestrator.json'), JSON.stringify({ workers, limits, supervisor: false }, null, 2));
   }
   git(root, 'init', '-q', '-b', 'main');
   git(root, 'config', 'user.email', 'test@example.invalid');
@@ -1001,6 +1001,74 @@ describe('what stops the run, with a report and nothing committed', () => {
     assert.equal(again.calls().filter((call) => call.role === 'builder').length, 2);
     assert.match(again.output.join('\n'), /No further recovery: "dependencies" was already tried 1 time/);
     assert.equal(existsSync(join(again.root, '.claude', 'factory', 'report.md')), true, 'the second stop is reported');
+  });
+
+  // The supervisor: a stop the table does not know and that is not the owner's goes to one short worker (supervisorPrompt).
+  const withSupervisor = (project) => {
+    const config = join(project.root, '.claude', 'orchestrator.json');
+    writeFileSync(config, JSON.stringify({ ...JSON.parse(readFileSync(config, 'utf8')), supervisor: true }));
+    git(project.root, 'add', '-A');
+    git(project.root, 'commit', '-q', '--amend', '--no-edit');
+  };
+  const supervisorCalls = (project) => project.allCalls().filter((call) => call.role === 'supervisor');
+  const FIXED = { handoff: 'none', stdout: ['Status: fixed: removed the stale lock file the first worker left; npm run check passes again'] };
+
+  it('hands a stop it does not know to the supervisor and goes on when it is fixed', async () => {
+    const project = makeProject({ names: ['Alpha'], scenario: { '1:builder:1': { exit: 3 }, 'supervisor:supervisor:1': FIXED } });
+    withSupervisor(project);
+    const result = await project.run();
+    assert.equal(result.status, 'done', project.output.join('\n'));
+    assert.deepEqual(project.allCalls().filter((call) => call.role !== 'writer').map((call) => call.role), ['builder', 'supervisor', 'builder']);
+    assert.match(supervisorCalls(project)[0].prompt, /exit code 3/);
+    assert.match(supervisorCalls(project)[0].prompt, /You are the supervisor of an unattended factory run/);
+    const text = project.output.join('\n');
+    assert.match(text, /Supervisor 1 of 2: looking into/);
+    assert.match(text, /Recovered \(supervisor\): removed the stale lock file/);
+    const factory = join(project.root, '.claude', 'factory');
+    assert.match(readFileSync(join(factory, 'recoveries.jsonl'), 'utf8'), /"fix":"supervisor"/);
+    assert.match(readFileSync(join(factory, 'usage.jsonl'), 'utf8'), /"role":"supervisor"/);
+    assert.match(readFileSync(join(factory, 'supervisor', 'result-1.md'), 'utf8'), /Verdict: fixed/);
+  });
+  it('leaves the run stopped, with its diagnosis, when the supervisor cannot fix it', async () => {
+    const project = makeProject({ names: ['Alpha'], scenario: { '1:builder': { exit: 3 }, 'supervisor:supervisor:1': { handoff: 'none', stdout: ['Status: not fixed: the e2e port is held by a process outside this run'] } } });
+    withSupervisor(project);
+    const result = await project.run();
+    assert.equal(result.status, 'stopped');
+    assert.equal(supervisorCalls(project).length, 1);
+    assert.match(project.output.join('\n'), /Supervisor 1: not fixed: the e2e port is held by a process outside this run\. The run stays stopped/);
+    assert.match(readFileSync(join(project.root, '.claude', 'factory', 'supervisor', 'result-1.md'), 'utf8'), /Verdict: not fixed/);
+    assert.equal(existsSync(join(project.root, '.claude', 'factory', 'report.md')), true, 'the stop report stays');
+  });
+  it('treats a supervisor that gives no verdict as not fixed', async () => {
+    const project = makeProject({ names: ['Alpha'], scenario: { '1:builder': { exit: 3 }, 'supervisor:supervisor:1': { handoff: 'none', stdout: ['I looked around.'] } } });
+    withSupervisor(project);
+    assert.equal((await project.run()).status, 'stopped');
+    assert.match(readFileSync(join(project.root, '.claude', 'factory', 'supervisor', 'result-1.md'), 'utf8'), /Verdict: no verdict/);
+  });
+  it('never takes a question about what to build, or any stop that is the owner\'s', async () => {
+    const project = makeProject({ names: ['Alpha'], scenario: { '1:builder:1': { handoff: 'blocked', question: 'which colour should the CTA be?' } } });
+    withSupervisor(project);
+    assert.equal((await project.run()).status, 'stopped');
+    assert.equal(supervisorCalls(project).length, 0);
+  });
+  it('is called twice at most in a run, and says so', async () => {
+    const project = makeProject({ names: ['Alpha'], scenario: { '1:builder': { exit: 3 }, 'supervisor:supervisor:1': FIXED, 'supervisor:supervisor:2': FIXED } });
+    withSupervisor(project);
+    const result = await project.run();
+    assert.equal(result.status, 'stopped');
+    assert.equal(supervisorCalls(project).length, 2);
+    assert.equal(project.allCalls().filter((call) => call.role === 'builder').length, 3);
+    assert.match(project.output.join('\n'), /The supervisor was already called 2 times in this run: the run stays stopped\./);
+  });
+  it('moves the stop report of an earlier start aside when the run finishes', async () => {
+    const project = makeProject({ names: ['Alpha'], scenario: { '1:builder:1': { handoff: 'blocked', question: 'which colour should the CTA be?' } } });
+    assert.equal((await project.run()).status, 'stopped');
+    assert.equal(existsSync(join(project.root, '.claude', 'factory', 'report.md')), true);
+    mkdirSync(join(project.root, '.claude', 'factory', 'answers'), { recursive: true });
+    writeFileSync(join(project.root, '.claude', 'factory', 'answers', '1.md'), 'Use blue.\n');
+    assert.equal((await project.run()).status, 'done');
+    assert.equal(existsSync(join(project.root, '.claude', 'factory', 'report.md')), false, 'no old "Factory stopped" is left behind a finished run');
+    assert.match(readFileSync(join(project.root, '.claude', 'factory', 'report.stale.md'), 'utf8'), /Factory stopped/);
   });
 
   it('a builder that is blocked: its question goes into the report and nothing is committed', async () => {
