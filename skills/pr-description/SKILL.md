@@ -16,6 +16,10 @@ Run these from the repository root.
 - Base branch: use the project's instructions if they name it. Otherwise take the remote's default
   branch (`git symbolic-ref --short refs/remotes/origin/HEAD`, without `origin/`). If still unclear,
   ask once. The commands below say `BASE`.
+- Stacked pull requests: when the PR is one layer of a stack (it targets another feature branch such as
+  `factory/<n>-...`, not the default branch), `BASE` is that branch below, so the diff shows this layer only. Add a
+  short **Stack** section: which layer this is ("layer 2 of 3"), the other pull requests, and "merge from the bottom
+  up". GitHub's documentation: https://docs.github.com/en/pull-requests/reference/stacked-pull-requests
 - `git branch --show-current`: the branch name. If the project's branch names carry a ticket id
   (for example `feat/ABC-123-short-name`), use it in the title.
 - `git log --oneline BASE..HEAD`: the commits.
@@ -74,6 +78,8 @@ Rules for the content:
 - Keep it as short as the change allows. A small PR gets a few lines and no empty sections.
 - Do not invent ticket numbers, links or test results.
 - A changelog entry is not part of the description; the commit hook or the release process handles it.
+
+If `scripts/token-watcher.mjs` exists, run `node scripts/token-watcher.mjs --current --no-write` from the repository root. If it succeeds, add its output unchanged as the last section of the description, before any attribution line; keep its HTML comments, a later refresh of the table needs them. If it fails or prints nothing, leave the section out; never write token numbers yourself.
 
 ## 3. Deliver it
 

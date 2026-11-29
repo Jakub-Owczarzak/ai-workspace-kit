@@ -8,6 +8,9 @@ import { spawnSync } from 'node:child_process';
 
 const SKIP = new Set(['node_modules', '.git']);
 const FILE_TIMEOUT_MS = Number(process.env.TEST_FILE_TIMEOUT_MS ?? 120000);
+// Files that start many real git repositories and child processes on purpose get more time (measured on Windows:
+// the driver tests take about three and a half minutes); a hang there is still named, just later.
+const SLOW_FILES = { 'templates/scripts/factory-run.test.mjs': 720000 };
 
 function* findTests(dir) {
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
@@ -34,7 +37,7 @@ for (const file of files) {
   // stdin is closed on purpose: a test must never wait for input.
   const run = spawnSync(process.execPath, ['--test', file], {
     encoding: 'utf8',
-    timeout: FILE_TIMEOUT_MS,
+    timeout: Math.max(FILE_TIMEOUT_MS, SLOW_FILES[name] ?? 0),
     killSignal: 'SIGKILL',
     stdio: ['ignore', 'pipe', 'pipe'],
     maxBuffer: 64 * 1024 * 1024,

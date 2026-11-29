@@ -1,0 +1,1883 @@
+#!/usr/bin/env node
+// Script-driven factory (experimental): a script, not a model, carries an approved PLAN.md through build, verify and
+// commit. Models are only short-lived workers that the script starts, each in a fresh process with a small prompt file.
+//
+//   node scripts/factory-run.mjs [--root <dir>] [--local] [--push-approved] [--sources-only]
+//
+// --local runs in local mode this once even when factory.mode is pr. --push-approved is the user's yes to push when
+// factory.pushConfirm is ask (the run stops with the list of branches without it). --sources-only reads and saves the design
+// sources (the plan's Sources line, .claude/sources.json: docs/design-sources.md) and builds nothing: for a manager that is
+// not this script. Started by hand or by the wk-run-factory-driver skill. Exit 0: every bucket done (or, with
+// --sources-only, the sources saved); 1: stopped (report in .claude/factory/report.md) or not ready.
+//
+// What the script does itself: the preflight and the baseline (through factory-guard.mjs), the branches, the prompts,
+// the checks, the handoff check, staging, the commit and the plan row. What a worker does: builds the bucket, or fixes
+// what the script found wrong. The script judges the result by the handoff file and the project's own checks, never
+// by what a worker says about itself. A judgment it cannot make (a blocked builder, checks that stay red, a file nobody
+// listed) is a stop with a report, not a guess.
+//
+// Settings: `.claude/orchestrator.json` names the command of each worker as a list (the program and its arguments, no
+// shell), with `tool`, `side` ("paid" or "local") and `timeoutSeconds`. Placeholders in the arguments: {prompt_file},
+// {handoff}, {bucket}, {role}, {cwd}. The roles are `builder`, `fixer` (falls back to the builder) and `reviewer`
+// (needed when `review.mode` is not off). Everything else comes from the same controls as the interactive factory
+// (`factory.mode`, `factory.prLayout`, `factory.untrustedText`, `review.mode`).
+//
+// Limits and escalation (optional): `limits.maxPromptTokens` (a prompt estimated above it is a failed attempt and no worker is
+// started; default 25,000 for a local worker, none for a paid one) and `limits.maxAttempts` (tries of the builder; default 2).
+// A worker called `escalation` (for example a strong paid model) builds the bucket once after the builder's attempts are used
+// up or its prompt was too large; without one the run stops with a report. A builder or fixer call that changes no files is
+// a failed attempt too.
+//
+// Review: the script stages the bucket, starts the reviewer worker on the staged change, checks that the reviewer changed
+// nothing, reads its `Blocking: <n>` line, sends blocking and [bug] findings to a fixer (at most three rounds), and records
+// the clean review with `scripts/check-review-gate.mjs record`. A reviewer started with the same command as the builder is
+// recorded as `--self-review`, so a gate that wants an independent review says so at push time.
+//
+// Usage: each worker call writes a record to `.claude/factory/usage.jsonl`; when the worker prints Claude Code's JSON result
+// (`claude -p --output-format json`) turns and tokens are read from it. The run ends with `.claude/factory/usage.md`:
+// one table for paid workers and one for local ones.
+//
+// Pull requests: each branch gets its text in .claude/factory/pr-<id>.md. In pr mode (GitHub only for now) the script
+// pushes the branches and opens or updates one pull request per branch, each targeting the branch below it, after the
+// protected-branch check and, with factory.pushConfirm ask, the user's yes (--push-approved). Then it watches CI, bottom
+// up; a red run goes back to a fixer (checks, review, commit) up to factory.ciFixAttempts times, and the layers above are
+// restacked by merge before they are pushed again.
+//
+// Limits, on purpose: only Claude Code's result JSON is parsed for usage (other tools show `n/a`). The script never
+// merges, deploys, force-pushes or skips a hook.
+//
+// Verify by and e2e: commands in backticks on a bucket's "Verify by" line (starting with a known runner such as npm or node)
+// are run like the checks; the rest of that line goes to the reviewer as a checklist. When tests.e2e is not off and the
+// bucket says `E2E: yes`, the script clears the old PNGs in e2e-out/, runs the AGENTS.md e2e command, stops at once when the
+// output says a browser, emulator or device is missing, and copies the screenshots to .claude/factory/shots/<bucket>/ for the
+// reviewer to look at.
+import { spawn, spawnSync } from 'node:child_process';
+import { appendFileSync, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { basename, delimiter, dirname, isAbsolute, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { borrowLocalFiles, budgetProblem, buildReport, bucketE2e, cleanCiLog, e2eCommand, handoffPath, handoffProblems, isProtectedBranch, planExcerpt, preflight, projectCommands, recordBaseline, writeFactoryText, writeReport } from './factory-guard.mjs';
+import { loadWorkflowConfig } from './workflow-config.mjs';
+import { designPairs, designWarnings, filesRead, listImages, onlyFilter, parseDesignLine, verifyReview } from './design-guard.mjs';
+import { SPEC_FILE, connectSources, saveSpec, specSummary } from './figma-spec.mjs';
+import { makeAutonomous, usageLimitIn, usageLimitStop } from './autonomy.mjs';
+import { CAPTURE_DIR, MAX_DEPTH, MAX_FOLLOW_UPS, MAX_TRIES, SAVED_DIR, captureResult, childPlan, iconsInSources, iconsMissingFromPlan, isSparse, loadSources, publishCaptures, retrievalPrompt, validateCapture, writeCapture } from './mcp-capture.mjs';
+
+const FACTORY_DIR = join('.claude', 'factory');
+const MAX_FIX_ROUNDS = 3;
+// In autonomous mode a builder that reports `blocked` gets this many answers from the plan's Decision policy before the owner is asked.
+const MAX_AUTO_ANSWERS = 1;
+/** The answer given in the owner's place: the plan's Decision policy decides; a hard stop of the policy asks the owner. */
+export const autoAnswerText = (question) => [
+  `Your question was: ${question}`,
+  '',
+  'Nobody answers during an unattended run, so the plan answers for you. Read the "Decision policy" section of PLAN.md and apply it:',
+  '- the source order decides any value or conflict (saved design values, then the reference images, then the written spec, then the code that exists);',
+  '- a minor question (a name, a place, an asset the plan forgot, a value in no saved source) is settled by its rule or by the pattern the repo already has;',
+  '- write `Decision: <question> -> <choice> (rule: <which>)` on a `Notes:` line of your handoff, and finish the bucket.',
+  'Report `Status: blocked` again only if the question is one of the policy\'s hard stops (or the plan has no such section and the answer would change what is built). Then the owner is asked.',
+].join('\n');
+// How many times a review that did not cover the whole design is asked again before the run stops (scripts/design-guard.mjs).
+const MAX_DESIGN_ASKS = 2;
+const DEFAULT_TIMEOUT_SECONDS = 900;
+// A local worker is meant for a small context window (the design target is 32K, a prompt of about 25K tokens or less).
+const DEFAULT_LOCAL_PROMPT_TOKENS = 25000;
+// `maxPromptTokens: null` means the default above for a local worker and no limit for a paid one.
+// `maxOutputChars` is how much of the end of a worker's output is kept (the usage figures and the log come from it). A
+// worker that records every turn (claude with --output-format stream-json) can need more than the default.
+const DEFAULT_LIMITS = { maxPromptTokens: null, maxAttempts: 2, maxOutputChars: 200000 };
+const CHECKS = ['lint', 'typecheck', 'test'];
+const E2E_OUT = 'e2e-out';
+// Roles that only read: they get the read-only tools and must leave the tree as it was.
+const READ_ONLY_ROLES = new Set(['reviewer', 'writer', 'sources']);
+// The pull request text rules for the writer worker (the same as the pr-description skill's content rules).
+const WRITER_RULES = `You write the first part of a pull request description from the real change. Rules:
+- Lead with user-visible behaviour, then code structure. Group by feature, not by file.
+- Keep sentences short and plain. No filler such as "this PR aims to". No process narrative.
+- Keep it as short as the change allows. A small change gets a few lines and no empty sections.
+- Do not invent ticket numbers, links or test results. A changelog entry is not part of the description.
+- Name risks and unfinished work you see in the change instead of hiding them.`;
+const TEST_FILE = /(?:^|\/)(?:__tests__|tests?|e2e)\/|\.(?:test|spec)\.[cm]?[jt]sx?$/;
+
+/** A failure text without timings and spacing, so the same failure in two rounds compares equal. */
+export function failureFingerprint(text) {
+  return String(text ?? '').replace(/\b\d+(?:\.\d+)?\s*(?:ms|s|sec|seconds?)\b/gi, '#').replace(/\b\d{1,2}:\d{2}:\d{2}(?:\.\d+)?\b/g, '#').replace(/\s+/g, ' ').trim();
+}
+// A backticked part of a "Verify by" line is run only when it starts like a command, so a file name in backticks is not run.
+const RUNNER = /^(?:npm|npx|pnpm|yarn|bun|node|deno|make|python3?|pytest|go|cargo)\s|^\.\//;
+// Output that means the e2e platform is missing, not that the code is wrong: no fixer can install a browser or a device.
+const PLATFORM_MISSING = [
+  [/Executable doesn't exist at|Please run the following command to download new browsers|browserType\.launch: .*(?:not found|doesn't exist)/i, 'a Playwright browser (npx playwright install)'],
+  [/no devices\/emulators found|error: no devices|no connected devices/i, 'an Android device or emulator'],
+  [/no (?:available )?simulators? (?:found|available)|unable to (?:find|boot) (?:a |the )?simulator/i, 'an iOS simulator'],
+  [/maestro: (?:command )?not found|'maestro' is not recognized/i, 'the Maestro program'],
+];
+
+/**
+ * The bucket's "Verify by" text and the commands in it the script runs itself. Two plan forms: `- Verify by: <text>` on one
+ * line, or a `**Verify by**` heading with its items on the lines below (up to a blank line or the next heading).
+ */
+export function verifyBy(bucketText) {
+  const lines = String(bucketText ?? '').split(/\r?\n/);
+  const at = lines.findIndex((text) => /^[ \t]*[-*]?[ \t]*(?:\*\*)?Verify by\b/i.test(text));
+  let line = '';
+  if (at !== -1) {
+    line = lines[at].replace(/^[ \t]*[-*]?[ \t]*(?:\*\*)?Verify by:?(?:\*\*)?:?[ \t]*/i, '').trim();
+    if (!line) {
+      const items = [];
+      for (const text of lines.slice(at + 1)) {
+        if (!text.trim() || /^[ \t]*(?:#|\*\*)/.test(text)) break;
+        items.push(text.trim().replace(/^[-*][ \t]*/, ''));
+      }
+      line = items.join('; ');
+    }
+  }
+  const commands = [...line.matchAll(/`([^`\n]+)`/g)].map((match) => match[1].trim()).filter((text) => RUNNER.test(text));
+  return { line, commands };
+}
+
+/** The `## Intent Anchor` section of the plan (up to the next `## ` heading), or '' when there is none. */
+export function intentAnchorText(planText) {
+  const lines = String(planText ?? '').split(/\r?\n/);
+  const start = lines.findIndex((line) => /^##\s+Intent Anchor\s*$/i.test(line.trim()));
+  if (start === -1) return '';
+  let end = lines.length;
+  for (let index = start + 1; index < lines.length; index += 1) {
+    if (/^##\s/.test(lines[index].trim())) { end = index; break; }
+  }
+  return lines.slice(start, end).join('\n').trimEnd();
+}
+
+/** The platform an e2e output says is missing, or null. */
+export function missingPlatform(output) {
+  for (const [pattern, name] of PLATFORM_MISSING) if (pattern.test(String(output ?? ''))) return name;
+  return null;
+}
+
+/**
+ * Files of the bucket: everything changed except the plan, the e2e output folder (screenshots are copied, not committed)
+ * and `skip`: files that were already untracked when the run began (for example what the baseline checks wrote).
+ */
+function bucketFiles(root, skip = []) {
+  return changedFiles(root).filter((file) => file !== 'PLAN.md' && !file.replaceAll('\\', '/').startsWith(`${E2E_OUT}/`) && !skip.includes(file.replaceAll('\\', '/')));
+}
+
+/** The lines under a handoff label (`Ran:`, `Notes:`), up to the next label. */
+export function handoffSection(text, label) {
+  const lines = String(text ?? '').split(/\r?\n/);
+  const at = lines.findIndex((line) => line.startsWith(`${label}:`));
+  if (at === -1) return [];
+  const rest = [lines[at].slice(label.length + 1).trim()];
+  for (const line of lines.slice(at + 1)) {
+    if (/^(Changed|Ran|Done when|Notes|Status):/.test(line)) break;
+    rest.push(line.trim());
+  }
+  return rest.map((line) => line.replace(/^[-*]\s*/, '')).filter(Boolean);
+}
+
+/**
+ * The short summary at the end of a run (also `.claude/factory/summary.md`): per finished bucket the branch, the commit,
+ * what was run and the notes, from its handoff; then what was found in old code, text that tried to give orders, files
+ * left untracked, and where the details are.
+ */
+export function finishSummary({ root, state }) {
+  const cut = (text) => (text.length > 160 ? `${text.slice(0, 157)}...` : text);
+  const lines = ['## Summary', ''];
+  const orders = [];
+  for (const [id, bucket] of Object.entries(state.buckets ?? {})) {
+    if (bucket.step !== 'done') continue;
+    const file = handoffPath(root, id);
+    const text = existsSync(file) ? readFileSync(file, 'utf8') : '';
+    const ran = handoffSection(text, 'Ran').slice(0, 3).map(cut).join('; ');
+    const notes = handoffSection(text, 'Notes').filter((line) => !/^none\.?$/i.test(line));
+    orders.push(...notes.filter((line) => /instruction|untrusted/i.test(line)).map((line) => `bucket ${id}: ${cut(line)}`));
+    const plain = notes.filter((line) => !/instruction|untrusted/i.test(line)).map(cut).join('; ');
+    lines.push(`- Bucket ${id} ${bucket.name}: committed on ${bucket.branch}${bucket.commit ? ` (${bucket.commit})` : ''}.${ran ? ` Ran: ${ran}.` : ''}${plain ? ` Notes: ${plain}` : ''}`);
+    if (bucket.shots?.length) lines.push(`  Screenshots: ${dirname(bucket.shots[0]).replaceAll('\\', '/')}/ (${bucket.shots.length})`);
+    if (state.prs?.[bucket.branch]) lines.push(`  Pull request: ${state.prs[bucket.branch].url}`);
+    else if (bucket.prText) lines.push(`  PR text: ${bucket.prText.replaceAll('\\', '/')}`);
+  }
+  const old = [...new Set(Object.values(state.buckets ?? {}).flatMap((bucket) => bucket.preExisting ?? []))];
+  if (old.length) lines.push('- Found in code the plan did not change, not fixed (yours to decide):', ...old.map((line) => `  - ${cut(line)}`));
+  if (orders.length) lines.push('- Text in the project that tried to give the workers orders (factory.untrustedText):', ...orders.map((line) => `  - ${line}`));
+  if (state.untrackedAtStart?.length) lines.push(`- Untracked before the run and not committed: ${state.untrackedAtStart.slice(0, 10).join(', ')}${state.untrackedAtStart.length > 10 ? ` and ${state.untrackedAtStart.length - 10} more` : ''}`);
+  lines.push('- Details: .claude/factory/usage.md (tokens and cost), review/ (each review), handoff/ (what each worker reported).');
+  return lines.join('\n');
+}
+
+/**
+ * The facts of a pull request text that the script measured itself, so no worker can drop or invent one: under
+ * Verification what ran and passed (the handoff's `Ran:` lines, the checks, e2e or the reason it did not run); under
+ * Known gaps the checks that already failed before the run, the [nit] findings left, what the reviewer could not check,
+ * findings in old code and text that tried to give orders.
+ */
+export function prFacts({ root, state, ids, baseline = {}, agentsText = '', e2eOn = false, planText = '' }) {
+  const verification = [];
+  const gaps = [];
+  const commands = projectCommands(agentsText);
+  const checks = CHECKS.map((name) => commands[name]).filter(Boolean);
+  for (const id of ids) {
+    const bucket = state.buckets[id];
+    const label = ids.length > 1 ? `Bucket ${id}: ` : '';
+    const handoffFile = handoffPath(root, id);
+    const handoff = existsSync(handoffFile) ? readFileSync(handoffFile, 'utf8') : '';
+    for (const line of handoffSection(handoff, 'Ran').slice(0, 6)) verification.push(`${label}${line}`);
+    const ran = [...new Set([...checks, ...verifyBy(planExcerpt(planText, id)).commands])];
+    if (ran.length) verification.push(`${label}The script ran ${ran.map((command) => `\`${command}\``).join(', ')} itself after the last change: all passed.`);
+    if (bucket.review) verification.push(`${label}${bucket.review.self ? 'Reviewed by the same model command that built it (a self-review).' : `Reviewed by a separate ${bucket.review.tool} worker; no blocking or [bug] finding was left.`}`);
+    // The command that really ran (recorded at the time); AGENTS.md may have changed since.
+    if (bucket.shots?.length) verification.push(`${label}End-to-end: \`${bucket.e2eCommand ?? e2eCommand(agentsText) ?? 'the e2e command'}\` passed; ${bucket.shots.length} screenshot(s) in .claude/factory/shots/${id}/ (local, not published).`);
+    else verification.push(`${label}e2e not run: ${!e2eOn ? 'tests.e2e is off' : bucketE2e(planText, id) ? 'no e2e command was found' : 'the bucket is not marked E2E: yes'}.`);
+    const review = bucket.review?.findings && existsSync(bucket.review.findings) ? readFileSync(bucket.review.findings, 'utf8') : '';
+    gaps.push(...review.split(/\r?\n/).filter((line) => /^\s*(?:\d+\.|[-*])\s*\[nit\]/i.test(line)).map((line) => `${label}${line.trim().replace(/^(?:\d+\.|[-*])\s*/, '')}`));
+    const notChecked = review.match(/^Not checked:?[ \t]*([\s\S]*?)(?=^\s*Blocking:|$(?![\s\S]))/im)?.[1] ?? '';
+    gaps.push(...notChecked.split(/\r?\n/).map((line) => line.trim().replace(/^[-*]\s*/, '')).filter(Boolean).map((line) => `${label}Not checked by the reviewer: ${line}`));
+    gaps.push(...(bucket.preExisting ?? []).map((line) => `${label}In code this change did not touch (not fixed): ${line.replace(/^(?:\d+\.|[-*])\s*/, '')}`));
+    gaps.push(...handoffSection(handoff, 'Notes').filter((line) => /instruction|untrusted/i.test(line)).map((line) => `${label}Text that tried to give orders: ${line}`));
+    // A question the plan's Decision policy settled (autonomous run): the owner did not decide it, so the owner reads it here.
+    gaps.push(...handoffSection(handoff, 'Notes').map((line) => line.trim().replace(/^[-*]\s*/, '')).filter((line) => /^Decision:/i.test(line)).map((line) => `${label}Decided by the run, not by the owner: ${line.replace(/^Decision:\s*/i, '')}`));
+  }
+  for (const check of Object.values(baseline.commands ?? {})) {
+    if (check.exit !== 0) gaps.push(`\`${check.command}\` already failed before this change (exit ${check.exit})${check.tail ? `: ${String(check.tail).trim().split(/\r?\n/).at(-1)}` : ''}.`);
+  }
+  return { verification, gaps };
+}
+
+/** The writer's Markdown from its first `## ` line on, without a code fence and without sections the script writes. */
+export function prosePart(text) {
+  let body = String(text ?? '').replace(/^\s*`{3,}[a-z]*\s*$/gim, '');
+  const start = body.search(/^## /m);
+  if (start === -1) return '';
+  body = body.slice(start);
+  body = body.replace(/^### (?:Verification|Known gaps[^\n]*|Test plan)\s*$[\s\S]*?(?=^### |(?![\s\S]))/gim, '');
+  return body.trim();
+}
+
+/** The pull request text: the writer's part (or a title alone), then the script's Verification, Known gaps and usage. */
+export function assemblePrText({ title, prose, facts, usage = '' }) {
+  return [
+    prose || `## ${title}\n\n(The summary was not written; the facts below are the script's own.)`,
+    '',
+    '### Verification',
+    ...facts.verification.map((line) => `- ${line}`),
+    '',
+    '### Known gaps',
+    ...(facts.gaps.length ? facts.gaps.map((line) => `- ${line}`) : ['- None known.']),
+    ...(usage ? ['', usage.replace(/^## Token usage of this run/m, '### Token usage').replace(/^### (Paid models|Local models)/gm, '#### $1')] : []),
+    '',
+  ].join('\n');
+}
+
+/** The bump a bucket asks for with a `- Changelog: major|minor|patch` line, or null. */
+export function changelogBump(bucketText) {
+  return String(bucketText ?? '').match(/^[ \t]*[-*]?[ \t]*(?:\*\*)?Changelog:?(?:\*\*)?:?[ \t]*(major|minor|patch)\b/im)?.[1]?.toLowerCase() ?? null;
+}
+
+// ---- Settings --------------------------------------------------------------------------------------------------
+
+/** A worker's `env`: a plain object whose names are non-empty without "=" and whose values are text. */
+const isEnvObject = (env) => env !== null && typeof env === 'object' && !Array.isArray(env)
+  && Object.entries(env).every(([name, value]) => name.length > 0 && !name.includes('=') && typeof value === 'string');
+
+/** `.claude/orchestrator.json`: `{ workers, limits, problems }`. A worker is `{ command, tool, side, timeoutSeconds, env }`. */
+export function loadOrchestratorConfig(root) {
+  const path = join(root, '.claude', 'orchestrator.json');
+  if (!existsSync(path)) return { workers: {}, limits: { ...DEFAULT_LIMITS }, problems: ['.claude/orchestrator.json not found. It names the command that runs each worker.'] };
+  let data;
+  try {
+    data = JSON.parse(readFileSync(path, 'utf8'));
+  } catch {
+    return { workers: {}, limits: { ...DEFAULT_LIMITS }, problems: ['.claude/orchestrator.json is not valid JSON.'] };
+  }
+  const workers = {};
+  const problems = [];
+  for (const [role, worker] of Object.entries(data?.workers ?? {})) {
+    const label = `.claude/orchestrator.json, workers.${role}`;
+    const command = worker?.command;
+    if (!Array.isArray(command) || command.length === 0 || !command.every((part) => typeof part === 'string')) {
+      problems.push(`${label}: "command" must be a list of strings (the program, then its arguments), not one text.`);
+    } else if (!['paid', 'local'].includes(worker.side)) {
+      problems.push(`${label}: "side" must be "paid" or "local".`);
+    } else if (!isEnvObject(worker.env ?? {})) {
+      problems.push(`${label}: "env" must be an object of text values, like {"NAME": "value"}; a name has no "=" in it.`);
+    } else if (!isCleanStartSetting(worker.cleanStart)) {
+      problems.push(`${label}: "cleanStart" must be true, false, or an object like {"model": "sonnet", "mcp": {"figma": {"type": "http", "url": "https://mcp.figma.com/mcp"}}}.`);
+    } else {
+      const seconds = Number(worker.timeoutSeconds);
+      workers[role] = { command, tool: String(worker.tool ?? command[0]), side: worker.side, timeoutSeconds: seconds > 0 ? seconds : DEFAULT_TIMEOUT_SECONDS, env: { ...(worker.env ?? {}) }, cleanStart: worker.cleanStart };
+    }
+  }
+  if (!data?.workers?.builder) problems.push('.claude/orchestrator.json has no "builder" worker.');
+  const limits = { ...DEFAULT_LIMITS };
+  for (const key of Object.keys(DEFAULT_LIMITS)) {
+    const value = data?.limits?.[key];
+    if (value === undefined || value === null) continue;
+    if (!Number.isInteger(value) || value < 1) problems.push(`.claude/orchestrator.json, limits.${key} must be a whole number of 1 or more.`);
+    else limits[key] = value;
+  }
+  // `"autonomy": "full"`: the builder, fixer and escalation workers run without permission prompts, with a deny list that
+  // nothing switches off (scripts/autonomy.mjs). Off by default.
+  const autonomy = data?.autonomy;
+  if (autonomy !== undefined && !['full', 'off'].includes(autonomy)) problems.push('.claude/orchestrator.json, "autonomy" must be "full" or "off" (the default).');
+  // `"carryLocalFiles": true`: before its preflight the driver copies a git-ignored AGENTS.md that a fresh worktree lacks from
+  // another worktree of the repository. Off by default: the driver does not touch files that are not its own unless asked.
+  // `"budgetUsd": 20`: no worker is started once the whole run (the sources step and every worker, summed from
+  // .claude/factory/usage.jsonl) has cost that much. Each worker also has its own cap; this is the cap of the run.
+  const budgetUsd = data?.budgetUsd;
+  if (budgetUsd !== undefined && !(Number(budgetUsd) > 0)) problems.push('.claude/orchestrator.json, "budgetUsd" must be a number of dollars above 0.');
+  return { workers, limits, autonomy: autonomy === 'full' ? 'full' : 'off', carryLocalFiles: data?.carryLocalFiles === true, budgetUsd: Number(budgetUsd) > 0 ? Number(budgetUsd) : null, problems };
+}
+
+// ---- Clean start -----------------------------------------------------------------------------------------------
+// A worker started as `claude -p` also loads the user's own setup (global CLAUDE.md and memory, user settings and hooks,
+// plugins, claude.ai connectors) and re-reads all of it on every turn. A clean start gives the worker only the task and
+// the project's own setup. It is on for a Claude worker unless the worker says `"cleanStart": false`; a flag or variable
+// the user already set in the worker's command or `env` is never changed. Other tools have no adapter yet and are left as
+// they are. docs/clean-start.md has the measurements.
+
+const DEFAULT_CLEAN_MODEL = 'sonnet';
+const CLEAN_ENV = { CLAUDE_CODE_DISABLE_CLAUDE_MDS: '1', CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1' };
+const CLEAN_FILES = { mcp: '{"mcpServers":{}}\n', settings: '{"disableClaudeAiConnectors":true}\n' };
+const CLEAN_TOOLS = { reviewer: 'Bash,Read,Glob,Grep', other: 'Bash,Read,Write,Edit,MultiEdit,Glob,Grep' };
+
+const hasFlag = (command, flag) => command.some((part) => part === flag || part.startsWith(`${flag}=`));
+const isClaudeWorker = (worker) => worker.tool === 'claude' || /^claude(\.exe|\.cmd)?$/i.test(String(worker.command[0]).split(/[\\/]/).pop());
+const isPlainObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
+// `cleanStart` is true, false, or `{ model?, mcp? }`; `mcp` names the MCP servers this worker may use, in the usual
+// `mcpServers` shape ({ "figma": { "type": "http", "url": "..." } }).
+const isCleanStartSetting = (value) => value === undefined || typeof value === 'boolean'
+  || (isPlainObject(value)
+    && (value.model === undefined || (typeof value.model === 'string' && value.model.length > 0))
+    && (value.mcp === undefined || (isPlainObject(value.mcp) && Object.entries(value.mcp).every(([name, server]) => /^[\w-]+$/.test(name) && isPlainObject(server)))));
+
+/**
+ * The command and environment a worker is started with after a clean start: `{ command, env, files, notes, applied }`.
+ * `paths` says where the two small config files go (`mcp`, `settings`); `files` holds their text, only for the ones the
+ * command now refers to. `notes` says in words what was changed (nothing for what the user already set).
+ */
+export function cleanStartFor(worker, role, paths) {
+  const unchanged = { command: worker.command, env: {}, files: {}, notes: [], applied: false };
+  if (worker.cleanStart === false) return unchanged;
+  if (!isClaudeWorker(worker)) {
+    return worker.cleanStart === undefined ? unchanged : { ...unchanged, notes: [`no clean start adapter for "${worker.tool}", the command is unchanged`] };
+  }
+  const options = worker.cleanStart && typeof worker.cleanStart === 'object' ? worker.cleanStart : {};
+  const given = worker.command;
+  const command = [...given];
+  const notes = [];
+  const files = {};
+  const env = {};
+  const model = options.model ?? DEFAULT_CLEAN_MODEL;
+  if (!hasFlag(given, '--model')) {
+    command.push('--model', model);
+    notes.push(`model ${model} (named, because skipping user settings drops your default model)`);
+  }
+  if (!hasFlag(given, '--setting-sources')) {
+    command.push('--setting-sources', 'project,local');
+    notes.push('your user settings, hooks and plugins are skipped');
+  }
+  if (!hasFlag(given, '--disable-slash-commands')) {
+    command.push('--disable-slash-commands');
+    notes.push('skills and slash commands are off');
+  }
+  let mcpServers = [];
+  if (!hasFlag(given, '--mcp-config') && !hasFlag(given, '--strict-mcp-config')) {
+    // Only the servers this worker is given (none by default); their tools are allowed. A server that logs in (OAuth)
+    // uses the login stored on this machine: log in once with `claude` and /mcp (docs/clean-start.md).
+    const servers = options.mcp ?? {};
+    mcpServers = Object.keys(servers);
+    command.push('--strict-mcp-config', '--mcp-config', paths.mcp);
+    files.mcp = mcpServers.length ? `${JSON.stringify({ mcpServers: servers })}\n` : CLEAN_FILES.mcp;
+    if (mcpServers.length) {
+      const allow = mcpServers.map((name) => `mcp__${name}`).join(' ');
+      const at = command.indexOf('--allowedTools');
+      if (at !== -1 && command[at + 1] !== undefined) command[at + 1] = `${command[at + 1]} ${allow}`;
+      else command.push('--allowedTools', allow);
+    }
+    notes.push(mcpServers.length ? `only the MCP servers ${mcpServers.join(', ')}` : 'no MCP servers');
+  }
+  if (!hasFlag(given, '--settings')) {
+    command.push('--settings', paths.settings);
+    files.settings = CLEAN_FILES.settings;
+    notes.push('claude.ai connectors are off');
+  }
+  if (!hasFlag(given, '--tools')) {
+    command.push('--tools', READ_ONLY_ROLES.has(role) ? CLEAN_TOOLS.reviewer : CLEAN_TOOLS.other);
+    notes.push(`only the ${READ_ONLY_ROLES.has(role) ? 'read-only' : 'file and shell'} tools`);
+  }
+  for (const [name, value] of Object.entries(CLEAN_ENV)) if (!(name in worker.env)) env[name] = value;
+  if (Object.keys(env).length) notes.push('your CLAUDE.md files and saved memory are skipped');
+  return { command, env, files, notes, applied: notes.length > 0, mcpServers };
+}
+
+// ---- The context a worker starts with, and the program it is started with ---------------------------------------------
+
+// A worker that already holds this many tokens before it has read the task is carrying a lot of baggage: the model re-reads it
+// on every turn. For comparison, a clean start measured 7,359 tokens and a normal start 56,256 (docs/clean-start.md).
+const START_TOKENS_WARNING = 30000;
+
+/** The tokens in the context of the first turn of a Claude stream-json line (the main session only), or null. */
+export function firstTurnTokens(line) {
+  if (!line.startsWith('{')) return null;
+  let event;
+  try {
+    event = JSON.parse(line);
+  } catch {
+    return null;
+  }
+  const usage = event?.type === 'assistant' && !event.parent_tool_use_id ? event.message?.usage : null;
+  if (!usage) return null;
+  return (usage.input_tokens ?? 0) + (usage.cache_creation_input_tokens ?? 0) + (usage.cache_read_input_tokens ?? 0);
+}
+
+/**
+ * The file a worker program name starts, or null. A name with a folder in it is a path (relative to `root`); a bare name is
+ * searched on the PATH. The driver starts workers without a shell, so on Windows only .exe and .com files can start.
+ */
+export function findProgram(name, root = process.cwd(), extensions = process.platform === 'win32' ? ['', '.exe', '.com'] : ['']) {
+  const isFile = (path) => {
+    try {
+      return statSync(path).isFile();
+    } catch {
+      return false;
+    }
+  };
+  const candidates = /[\\/]/.test(name)
+    ? [isAbsolute(name) ? name : join(root, name)]
+    : String(process.env.PATH ?? '').split(delimiter).filter(Boolean).map((folder) => join(folder, name));
+  for (const base of candidates) for (const extension of extensions) if (isFile(base + extension)) return base + extension;
+  return null;
+}
+
+/** A problem for every worker whose program is not there, before any worker is started. */
+function programProblems(workers, root) {
+  const problems = [];
+  for (const [role, worker] of Object.entries(workers)) {
+    const program = worker.command[0];
+    if (findProgram(program, root)) continue;
+    const named = /[\\/]/.test(program) ? '' : ' on the PATH';
+    const cmd = process.platform === 'win32' && findProgram(program, root, ['.cmd', '.bat'])
+      ? ' A .cmd file of that name exists, but the driver starts workers without a shell and cannot start it. Use the program itself instead, for example the claude.exe inside the Claude Code package (node_modules/@anthropic-ai/claude-code/bin/claude.exe).' : '';
+    problems.push(`.claude/orchestrator.json, workers.${role}: the program "${program}" was not found${named}. Give its full path.${cmd}`);
+  }
+  return problems;
+}
+
+// The fixer falls back to the builder; the writer of the PR text to the reviewer, then the builder; the worker that reads the
+// MCP sources (scripts/mcp-capture.mjs) to the builder.
+const workerFor = (workers, role) => workers[role] ?? (role === 'fixer' || role === 'sources' ? workers.builder : role === 'writer' ? (workers.reviewer ?? workers.builder) : undefined);
+
+/**
+ * What the script saved from the design tool before the run (scripts/figma-spec.mjs: design/figma-spec.json, and
+ * scripts/mcp-capture.mjs: design/sources/<server>/), as the text of a worker's prompt, or '' when nothing was saved.
+ * The prompt names the files and lists every text style with its exact numbers; the raw results stay in their files.
+ */
+export function savedSourcesText(root) {
+  const lines = [];
+  const specPath = join(root, SPEC_FILE);
+  if (existsSync(specPath)) {
+    try {
+      lines.push(`- ${SPEC_FILE.replaceAll('\\', '/')} holds the exact values of the design: every node's size and position (relative to its parent) and every text style.`, specSummary(JSON.parse(readFileSync(specPath, 'utf8'))));
+    } catch {
+      lines.push(`- ${SPEC_FILE.replaceAll('\\', '/')} could not be read: say so on a \`Notes:\` line of your handoff.`);
+    }
+  }
+  const dir = join(root, SAVED_DIR);
+  if (existsSync(dir)) {
+    for (const name of readdirSync(dir)) {
+      const indexPath = join(dir, name, 'index.json');
+      if (!existsSync(indexPath)) continue;
+      try {
+        const index = JSON.parse(readFileSync(indexPath, 'utf8'));
+        lines.push(`- ${SAVED_DIR.replaceAll('\\', '/')}/${name}/ holds the raw results of the ${name} server, exactly as it returned them (search them with Grep, do not read a whole file unless you need it):`, ...index.calls.map((call) => `  - ${call.file} (${call.chars} characters): ${call.tool} ${JSON.stringify(call.args)}${call.sparse ? ` — ONLY AN OUTLINE (positions and sizes, no fills or text styles): the values of its parts are in ${(call.children ?? []).join(', ') || 'no file'}; this node's own fill, padding, radius and border are NOT saved, so never guess them: put the missing value on a \`Notes:\` line of your handoff` : ''}${call.skippedParts?.length ? ` Of its repeated parts only the first of each name was asked for (${[...new Set(call.skippedParts.map((part) => part.name))].join(', ')}); the others have the same structure and values, and their text is in the reference images.` : ''}`));
+      } catch {
+        lines.push(`- ${SAVED_DIR.replaceAll('\\', '/')}/${name}/index.json could not be read: say so on a \`Notes:\` line of your handoff.`);
+      }
+    }
+  }
+  if (!lines.length) return '';
+  return ['Take every number of the design (width, height, position, font size, line height, letter spacing, colour, radius) from the saved files below, never from the plan or a README, and never from memory. Letter spacing is in pixels as the design tool renders it. When sources disagree the order is: saved values, then the reference images, then written text. A written number that differs from a saved value is a note for your handoff, not a reason to stop.', ...lines].join('\n');
+}
+
+// ---- Small helpers ---------------------------------------------------------------------------------------------
+
+const slug = (text) => String(text).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40);
+
+function git(root, args, env = process.env) {
+  const result = spawnSync('git', args, { cwd: root, encoding: 'utf8', env });
+  return { status: result.error ? 1 : (result.status ?? 1), stdout: result.stdout ?? '', stderr: result.stderr ?? '' };
+}
+
+/** Every changed or new file outside the factory's own folder, one path each (renames count both names). */
+function changedFiles(root) {
+  const entries = git(root, ['status', '--porcelain', '-z', '--untracked-files=all']).stdout.split('\0').filter(Boolean);
+  const files = [];
+  for (let index = 0; index < entries.length; index += 1) {
+    files.push(entries[index].slice(3));
+    if (/[RC]/.test(entries[index].slice(0, 2))) files.push(entries[(index += 1)]);
+  }
+  return files.filter((file) => file && !file.replaceAll('\\', '/').startsWith('.claude/factory/'));
+}
+
+/** The plan with one bucket's status cell replaced by `done: <text>`; every other byte stays. Null when the row is missing. */
+export function markBucketDone(planText, id, text) {
+  const parts = String(planText).split(/(\r?\n)/);
+  let inMap = false;
+  const row = new RegExp(`^\\|\\s*${String(id).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s*\\|`);
+  for (let index = 0; index < parts.length; index += 2) {
+    const line = parts[index];
+    if (/^##\s+Bucket map\s*$/i.test(line.trim())) inMap = true;
+    else if (inMap && /^#{1,6}\s/.test(line.trim())) inMap = false;
+    if (inMap && row.test(line.trim())) {
+      parts[index] = line.replace(/\|[^|]*\|(\s*)$/, `| done: ${String(text).replaceAll('|', '/')} |$1`);
+      return parts.join('');
+    }
+  }
+  return null;
+}
+
+const statePath = (root) => join(root, FACTORY_DIR, 'driver-state.json');
+
+function readState(root) {
+  try {
+    const state = JSON.parse(readFileSync(statePath(root), 'utf8'));
+    return { buckets: {}, ...state };
+  } catch {
+    return { buckets: {} };
+  }
+}
+
+function writeState(root, state) {
+  mkdirSync(join(root, FACTORY_DIR), { recursive: true });
+  writeFileSync(statePath(root), `${JSON.stringify(state, null, 2)}\n`);
+}
+
+/** The instructions of an agent file (`factory-builder`, `reviewer`) without its front matter, or null. */
+function agentInstructions(root, name) {
+  for (const relative of [join('.claude', 'agents', `${name}.md`), join('.claude', 'workspace-kit', 'templates', 'agents', `${name}.md`)]) {
+    const path = join(root, relative);
+    if (existsSync(path)) return readFileSync(path, 'utf8').replace(/^---[\s\S]*?\n---\s*/, '').trim();
+  }
+  return null;
+}
+
+// ---- What a worker printed -------------------------------------------------------------------------------------
+
+/**
+ * `{ text, usage }` from a worker's output. When the output is Claude Code's JSON result (`--output-format json`, or the last
+ * `result` line of stream-json) the text is its `result` and the usage its turns and tokens; otherwise the text is the output
+ * and the usage is null (unknown, never guessed).
+ */
+export function parseWorkerOutput(output) {
+  const text = String(output ?? '');
+  const candidates = [text.trim(), ...text.split(/\r?\n/).reverse()];
+  for (const candidate of candidates) {
+    if (!candidate.startsWith('{') && !candidate.startsWith('[')) continue;
+    let data;
+    try {
+      data = JSON.parse(candidate);
+    } catch {
+      continue;
+    }
+    const result = Array.isArray(data) ? data.findLast((item) => item?.type === 'result') : data;
+    if (result?.type !== 'result' || typeof result.result !== 'string') continue;
+    const number = (value) => (Number.isFinite(Number(value)) ? Number(value) : 0);
+    const cost = Number.isFinite(Number(result.total_cost_usd)) ? Number(result.total_cost_usd) : null;
+    // `modelUsage` holds the whole run per model (the main session and its subagents). The plain `usage` object covers less:
+    // in live runs its output and cache-read counts were 20 to 50 percent below `modelUsage`, while `total_cost_usd` matched the
+    // larger numbers. So the tokens come from `modelUsage` (all models added together, a Haiku token counted like any other,
+    // as the token watcher does) and only fall back to `usage` when `modelUsage` is missing.
+    const models = result.modelUsage && typeof result.modelUsage === 'object' ? Object.values(result.modelUsage).filter((m) => m && typeof m === 'object') : [];
+    const u = result.usage;
+    let usage = null;
+    if (models.length) {
+      const sum = (key) => models.reduce((total, model) => total + number(model[key]), 0);
+      usage = { turns: number(result.num_turns), input: sum('inputTokens'), cacheWrite: sum('cacheCreationInputTokens'), cacheRead: sum('cacheReadInputTokens'), output: sum('outputTokens'), cost };
+    } else if (u && typeof u === 'object') {
+      usage = { turns: number(result.num_turns), input: number(u.input_tokens), cacheWrite: number(u.cache_creation_input_tokens), cacheRead: number(u.cache_read_input_tokens), output: number(u.output_tokens), cost };
+    }
+    return { text: result.result, usage };
+  }
+  return parseOpenCodeEvents(text) ?? { text, usage: null };
+}
+
+/** OpenCode's `--format json`: one event per line; each model turn ends with a `step_finish` that carries its tokens. */
+function parseOpenCodeEvents(output) {
+  const events = [];
+  for (const line of output.split(/\r?\n/)) {
+    if (!line.startsWith('{')) continue;
+    try {
+      events.push(JSON.parse(line));
+    } catch {
+      // A line that is not an event (a warning, a broken line) is skipped.
+    }
+  }
+  const finishes = events.filter((event) => event?.type === 'step_finish' && event.part?.tokens);
+  if (!finishes.length) return null;
+  const number = (value) => (Number.isFinite(Number(value)) ? Number(value) : 0);
+  const usage = { turns: finishes.length, input: 0, cacheWrite: 0, cacheRead: 0, output: 0, cost: 0 };
+  for (const { part } of finishes) {
+    usage.input += number(part.tokens.input);
+    usage.output += number(part.tokens.output) + number(part.tokens.reasoning);
+    usage.cacheRead += number(part.tokens.cache?.read);
+    usage.cacheWrite += number(part.tokens.cache?.write);
+    usage.cost += number(part.cost);
+  }
+  // The reply is what the last message said: its text parts in order.
+  const texts = events.filter((event) => event?.type === 'text' && typeof event.part?.text === 'string');
+  const lastMessage = texts.at(-1)?.part.messageID;
+  const reply = texts.filter((event) => event.part.messageID === lastMessage).map((event) => event.part.text).join('');
+  return { text: reply, usage };
+}
+
+/**
+ * What the reviewer said: the last `Blocking: <n>` line (null when there is none) and the number of [bug] findings.
+ * With `scope` ({ tracked, changed }: the files git tracks and the files of this bucket), a finding that points at a tracked
+ * file the bucket did not change, or that the reviewer tagged [pre-existing], is old code: it is listed in `preExisting`
+ * and counts neither as blocking nor as a [bug], so it starts no fix round.
+ */
+export function parseReview(text, scope = null) {
+  const body = String(text ?? '');
+  const matches = [...body.matchAll(/^\s*Blocking:\s*(\d+)\s*$/gim)];
+  const lines = body.split(/\r?\n/);
+  const outside = (line) => {
+    if (/\[pre-existing\]/i.test(line)) return true;
+    if (!scope) return false;
+    const where = line.match(/`([^`\s]*[/.][^`\s]*?)(?::\d+(?:-\d+)?)?`/)?.[1]?.replaceAll('\\', '/');
+    if (!where) return false;
+    const covers = (file) => file === where || file.startsWith(`${where}.`) || file.startsWith(`${where}/`);
+    return scope.tracked.some(covers) && !scope.changed.some(covers);
+  };
+  // The numbered items of the "Blocking findings" section, and the [bug] items anywhere.
+  const start = lines.findIndex((line) => /^\s*Blocking findings\b/i.test(line));
+  const end = lines.findIndex((line, index) => index > start && /^\s*(Other findings|Not checked)\b/i.test(line));
+  const blockingItems = start === -1 ? [] : lines.slice(start + 1, end === -1 ? undefined : end).filter((line) => /^\s*\d+\./.test(line));
+  // A [bug] counts only where findings are listed: not in an "Earlier findings" check of the last round (where a fixed
+  // finding is repeated) and not under "Not checked".
+  let section = 'findings';
+  const bugItems = lines.filter((line) => {
+    const heading = line.replace(/[*#_]/g, '').trim();
+    if (/^Earlier findings\b/i.test(heading)) section = 'earlier';
+    else if (/^Not checked\b/i.test(heading)) section = 'not-checked';
+    else if (/^(Blocking findings|Other findings)\b/i.test(heading)) section = 'findings';
+    return section === 'findings' && /^\s*(?:\d+\.|[-*])\s*\[bug\]/i.test(line);
+  });
+  const preExisting = [...blockingItems, ...bugItems, ...lines.filter((line) => /^\s*(?:\d+\.|[-*])\s*\[pre-existing\]/i.test(line))]
+    .filter((line, index, all) => outside(line) && all.indexOf(line) === index).map((line) => line.trim());
+  const said = matches.length ? Number(matches.at(-1)[1]) : null;
+  const blocking = said === null ? null : Math.max(0, said - blockingItems.filter(outside).length);
+  return { blocking, bugs: bugItems.filter((line) => !outside(line)).length, preExisting };
+}
+
+const EQUIVALENT = { cacheWrite: 1.25, cacheRead: 0.1, output: 5 };
+const whole = (value) => Math.round(value).toLocaleString('en-US');
+
+/**
+ * The usage tables as text: one for paid workers, one for local ones. Paid tokens also show input-token equivalents with the
+ * same assumed ratios as the token watcher (cache write 1.25, cache read 0.1, output 5); local tokens are raw counts only.
+ * Calls whose tool printed no usage count as calls and seconds, and the table says how many were not measured.
+ */
+export function renderUsage(records) {
+  const blocks = [];
+  for (const side of ['paid', 'local']) {
+    const mine = records.filter((record) => record.side === side);
+    if (!mine.length) continue;
+    const roles = [...new Set(mine.map((record) => record.role))];
+    const lines = [`### ${side === 'paid' ? 'Paid models' : 'Local models (cost: electricity only)'}`, '', side === 'paid' ? '| Step | Tool | Calls | Seconds | Turns | Input | Cache write | Cache read | Output | Input-equivalents (assumed ratios) | Cost (USD, as reported) | Not measured |' : '| Step | Tool | Calls | Seconds | Turns | Input | Cache read | Output | Not measured |', side === 'paid' ? '|---|---|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|' : '|---|---|--:|--:|--:|--:|--:|--:|--:|'];
+    // Dollars only where the tool printed them (Claude Code does); a step without any shows a dash, not a guess.
+    const dollars = (rows) => (rows.some((record) => typeof record.usage?.cost === 'number') ? `$${rows.reduce((total, record) => total + (record.usage?.cost ?? 0), 0).toFixed(3)}` : '—');
+    for (const role of roles) {
+      const rows = mine.filter((record) => record.role === role);
+      const sum = (key) => rows.reduce((total, record) => total + (record.usage?.[key] ?? 0), 0);
+      const unmeasured = rows.filter((record) => !record.usage).length;
+      const cells = [role, [...new Set(rows.map((record) => record.tool))].join(', '), rows.length, whole(rows.reduce((total, record) => total + (record.seconds ?? 0), 0)), whole(sum('turns')), whole(sum('input'))];
+      if (side === 'paid') cells.push(whole(sum('cacheWrite')), whole(sum('cacheRead')), whole(sum('output')), whole(sum('input') + EQUIVALENT.cacheWrite * sum('cacheWrite') + EQUIVALENT.cacheRead * sum('cacheRead') + EQUIVALENT.output * sum('output')), dollars(rows));
+      else cells.push(whole(sum('cacheRead')), whole(sum('output')));
+      cells.push(unmeasured);
+      lines.push(`| ${cells.join(' | ')} |`);
+    }
+    if (side === 'paid' && dollars(mine) !== '—') {
+      const missing = mine.filter((record) => typeof record.usage?.cost !== 'number').length;
+      lines.push('', `Paid total: ${dollars(mine)}${missing ? ` (${missing} call(s) printed no cost and are not in it)` : ''}.`);
+    }
+    blocks.push(lines.join('\n'));
+  }
+  return blocks.length ? `## Token usage of this run\n\n${blocks.join('\n\n')}\n\nCounts come from what each tool printed; "Not measured" is the number of calls whose tool printed no usage.\n` : '';
+}
+
+/**
+ * Context facts of one worker call, from its full output: the largest context any single model turn carried (input plus
+ * cache read plus cache write tokens), the number of turns, the explicit compaction events, and the drops (a turn whose
+ * context is under 60% of the turn before it: a compaction that printed no event). Claude Code's stream-json counts the main
+ * session only; OpenCode's JSON events count each `step_finish`. Needs the whole output (limits.maxOutputChars).
+ */
+export function contextStats(output) {
+  const num = (value) => (Number.isFinite(Number(value)) ? Number(value) : 0);
+  const sizes = [];
+  const seen = new Set();
+  const types = {};
+  let compactions = 0;
+  for (const line of String(output ?? '').split(/\r?\n/)) {
+    if (!line.startsWith('{')) continue;
+    let event;
+    try {
+      event = JSON.parse(line);
+    } catch {
+      continue;
+    }
+    types[event.type] = (types[event.type] ?? 0) + 1;
+    if (/compact/i.test(String(event.subtype ?? '')) || /compact/i.test(String(event.type ?? '')) || /compact/i.test(String(event.part?.type ?? ''))) {
+      compactions += 1;
+    } else if (event.type === 'assistant' && !event.parent_tool_use_id && event.message?.usage) {
+      // One model message arrives as several events (one per content block): count it once.
+      const id = event.message.id;
+      if (id && seen.has(id)) continue;
+      if (id) seen.add(id);
+      const usage = event.message.usage;
+      sizes.push(num(usage.input_tokens) + num(usage.cache_creation_input_tokens) + num(usage.cache_read_input_tokens));
+    } else if (event.type === 'step_finish' && event.part?.tokens) {
+      const tokens = event.part.tokens;
+      sizes.push(num(tokens.input) + num(tokens.cache?.read) + num(tokens.cache?.write));
+    }
+  }
+  const drops = sizes.filter((size, index) => index > 0 && size < 0.6 * sizes[index - 1]).length;
+  return { maxContext: sizes.length ? Math.max(...sizes) : null, firstContext: sizes[0] ?? null, turns: sizes.length, compactions, drops, eventTypes: types };
+}
+
+/** A table of the context sizes per step, from the `context` of the usage records. */
+export function renderContext(records) {
+  const withContext = records.filter((record) => record.context && record.context.turns > 0);
+  if (!withContext.length) return '';
+  const roles = [...new Set(withContext.map((record) => record.role))];
+  const lines = ['### Context size per model turn', '', '| Step | Calls | Turns | Largest context (tokens) | Compaction events | Suspected compactions (context fell by 40% or more) |', '|---|--:|--:|--:|--:|--:|'];
+  for (const role of roles) {
+    const rows = withContext.filter((record) => record.role === role);
+    const sum = (key) => rows.reduce((total, record) => total + (record.context[key] ?? 0), 0);
+    lines.push(`| ${role} | ${rows.length} | ${whole(sum('turns'))} | ${whole(Math.max(...rows.map((record) => record.context.maxContext ?? 0)))} | ${sum('compactions')} | ${sum('drops')} |`);
+  }
+  return `\n${lines.join('\n')}\n`;
+}
+
+function readUsageRecords(root) {
+  try {
+    return readFileSync(join(root, FACTORY_DIR, 'usage.jsonl'), 'utf8').split('\n').filter(Boolean).map((line) => JSON.parse(line));
+  } catch {
+    return [];
+  }
+}
+
+/** True when the project's pre-commit hook takes care of the changelog (the kit's hook does). */
+function changelogHook(root) {
+  const configured = git(root, ['config', 'core.hooksPath']).stdout.trim();
+  const folder = configured ? join(root, configured) : join(root, git(root, ['rev-parse', '--git-path', 'hooks']).stdout.trim());
+  try {
+    return /changelog/i.test(readFileSync(join(folder, 'pre-commit'), 'utf8'));
+  } catch {
+    return false;
+  }
+}
+
+/** A fingerprint of the working tree and the index, to see whether a read-only worker changed anything. */
+function treeFingerprint(root) {
+  return [git(root, ['write-tree']).stdout, git(root, ['diff']).stdout, git(root, ['status', '--porcelain', '-z', '--untracked-files=all']).stdout].join('\n--\n');
+}
+
+// ---- Workers ---------------------------------------------------------------------------------------------------
+
+/** Starts one worker as a fresh process (no shell) and waits for it, with a time limit. Never throws. */
+function runWorker({ root, args, timeoutSeconds, env = {}, maxOutputChars = DEFAULT_LIMITS.maxOutputChars }) {
+  return new Promise((resolve) => {
+    const started = Date.now();
+    let settled = false;
+    let timedOut = false;
+    let output = '';
+    let startTokens = null; // the context of the first turn, when the worker prints Claude's stream-json
+    let pending = '';
+    const finish = (exit, extra = '') => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve({ exit, timedOut, output: output + extra, seconds: Math.round((Date.now() - started) / 100) / 10, startTokens });
+    };
+    const watchStart = (chunk) => {
+      if (startTokens !== null) return;
+      pending += chunk;
+      const lines = pending.split('\n');
+      pending = lines.pop().slice(-1000000);
+      for (const line of lines) {
+        const found = firstTurnTokens(line.trim());
+        if (found !== null) {
+          startTokens = found;
+          pending = '';
+          return;
+        }
+      }
+    };
+    let child;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      child?.kill();
+    }, timeoutSeconds * 1000);
+    try {
+      // The worker gets the driver's environment plus the `env` of its config (which wins on a name both have).
+      child = spawn(args[0], args.slice(1), { cwd: root, env: { ...process.env, ...env }, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
+    } catch (error) {
+      finish(1, String(error.message));
+      return;
+    }
+    const keep = (chunk) => {
+      output = (output + chunk).slice(-maxOutputChars);
+    };
+    child.stdout.on('data', (chunk) => {
+      keep(chunk);
+      watchStart(String(chunk));
+    });
+    child.stderr.on('data', keep);
+    child.on('error', (error) => finish(1, String(error.message)));
+    child.on('close', (code) => finish(code ?? 1));
+  });
+}
+
+// ---- The run ---------------------------------------------------------------------------------------------------
+
+/**
+ * Builds every pending bucket of PLAN.md in local mode. Returns `{ status, problems?, reason?, built? }` where status is
+ * `done`, `stopped` (a report was written) or `not-ready` (nothing was changed). `out(line)` prints progress.
+ */
+export async function runFactory({ root, env = process.env, out = console.log, pushApproved = false, sourcesOnly = false, ghCommand = ['gh'], ciWaitMs = 60000, ciTimeoutMs = 3600000 }) {
+  try {
+    // A red CI run sends the bucket back through fix, checks, review and commit (status `ci-fix`), then the run goes on.
+    // The user's yes to push covers one push: a fix needs its own when factory.pushConfirm is ask.
+    let approved = pushApproved;
+    for (;;) {
+      const result = await run({ root, env, out, pushApproved: approved, sourcesOnly, ghCommand, ciWaitMs, ciTimeoutMs });
+      if (result.status !== 'ci-fix') return result;
+      approved = false;
+    }
+  } catch (error) {
+    writeReport(root, { reason: `The driver hit an unexpected error: ${error.message}`, details: String(error.stack ?? '') });
+    out(`Stopped: the driver hit an unexpected error: ${error.message}`);
+    return { status: 'stopped', reason: error.message };
+  }
+}
+
+async function run({ root, env, out, pushApproved, sourcesOnly = false, ghCommand, ciWaitMs, ciTimeoutMs }) {
+  const settings = loadWorkflowConfig(root, env);
+  const control = (name) => settings.controls[name].value;
+  const orchestrator = loadOrchestratorConfig(root);
+  const state = readState(root);
+  // The host CLI (gh) is a command list so tests can put a stand-in in its place; everything else runs as it is.
+  const host = (args, timeout) => spawnSync(ghCommand[0], [...ghCommand.slice(1), ...args], { cwd: root, encoding: 'utf8', env: { ...process.env, ...env }, ...(timeout ? { timeout } : {}) });
+  const hostRunner = (command, args) => (command === 'gh' ? host(args) : spawnSync(command, args, { cwd: root, encoding: 'utf8' }));
+  if (orchestrator.carryLocalFiles) for (const item of borrowLocalFiles(root)) out(`Carried ${item.file} over from ${item.from} (a git-ignored local file this worktree did not have; the preflight reads it).`);
+  const pre = preflight(root, { env, run: hostRunner });
+  const inProgress = Object.entries(state.buckets).filter(([, bucket]) => bucket.step && bucket.step !== 'done');
+  // Finished buckets whose PR text is missing (a stop after the commit, or a run from before PR texts existed).
+  const withoutText = Object.entries(state.buckets).filter(([, bucket]) => bucket.step === 'done' && !bucket.prText);
+  // In pr mode, finished buckets whose branch has no pull request yet (for example a stop that waits for a yes to push).
+  const unpushed = pre.mode === 'pr' ? Object.values(state.buckets).filter((bucket) => bucket.step === 'done' && !state.prs?.[bucket.branch]) : [];
+  // In pr mode, open pull requests whose CI is not known to be green (or absent): a new run goes on watching them.
+  const watching = pre.mode === 'pr' && Object.keys(state.prs ?? {}).some((branch) => !['green', 'none'].includes(state.ci?.[branch]));
+  const resuming = inProgress.length > 0 || withoutText.length > 0 || unpushed.length > 0 || watching;
+
+  const problems = [...orchestrator.problems, ...programProblems(orchestrator.workers, root)];
+  for (const problem of pre.problems) {
+    // A run that stopped half way leaves changes on its branch, and a bucket whose plan row is already done but not committed.
+    if (resuming && /^There are uncommitted changes/.test(problem) && inProgress.some(([, bucket]) => bucket.branch === pre.branch)) continue;
+    if (resuming && /^Every bucket is done/.test(problem)) continue;
+    problems.push(problem);
+  }
+  if (pre.mode === 'pr' && pre.host === 'gitlab') problems.push('The script-driven factory cannot open GitLab merge requests yet. Run it with --local (or factory.mode local), or use the interactive /wk-run-factory.');
+  if (control('review.mode') !== 'off' && !orchestrator.workers.reviewer) {
+    problems.push(`review.mode is ${control('review.mode')}, so a reviewer worker is needed (workers.reviewer in .claude/orchestrator.json). Set review.mode to off, or add one.`);
+  }
+  const instructions = agentInstructions(root, 'factory-builder');
+  if (!instructions) problems.push('The builder instructions were not found (.claude/agents/factory-builder.md). Install the factory-core option.');
+  const reviewing = control('review.mode') !== 'off';
+  const reviewerText = reviewing ? agentInstructions(root, 'reviewer') : null;
+  if (reviewing && !reviewerText) problems.push('The reviewer instructions were not found (.claude/agents/reviewer.md). Install the review gate option, or set review.mode to off.');
+  if (reviewing && !existsSync(join(root, 'scripts', 'check-review-gate.mjs'))) problems.push('scripts/check-review-gate.mjs was not found, so a review cannot be recorded. Install the review gate option, or set review.mode to off.');
+  if (problems.length) {
+    for (const problem of problems) out(`problem: ${problem}`);
+    return { status: 'not-ready', problems };
+  }
+
+  const todo = [...pre.buckets];
+  for (const [id, bucket] of inProgress) if (!todo.some((item) => item.id === id)) todo.unshift({ id, name: bucket.name });
+  for (const [id, bucket] of withoutText.reverse()) if (!todo.some((item) => item.id === id)) todo.unshift({ id, name: bucket.name });
+  const planText = readFileSync(join(root, 'PLAN.md'), 'utf8');
+  const planName = slug(planText.match(/^#\s+(?:Plan:\s*)?(.+)$/m)?.[1] ?? 'plan');
+  const layout = control('factory.prLayout');
+  const untrusted = control('factory.untrustedText');
+  const agentsText = existsSync(join(root, 'AGENTS.md')) ? readFileSync(join(root, 'AGENTS.md'), 'utf8') : '';
+  const e2eOn = control('tests.e2e') !== 'off';
+  // The preflight's notes (what will not happen, what is assumed), once per run.
+  for (const note of pre.notes ?? []) out(`note: ${note}`);
+  if (!existsSync(statePath(root))) {
+    // The branch the run starts on is the base of the first pull request.
+    state.startBranch = pre.branch;
+    state.startCommit = git(root, ['rev-parse', 'HEAD']).stdout.trim();
+    recordBaseline(root);
+    // Files the baseline checks left untracked (build output, caches) are not any bucket's: never staged, named at the end.
+    state.untrackedAtStart = git(root, ['ls-files', '--others', '--exclude-standard']).stdout.split(/\r?\n/).filter(Boolean);
+  }
+  let baseline = {};
+  try {
+    baseline = JSON.parse(readFileSync(join(root, FACTORY_DIR, 'baseline.json'), 'utf8'));
+  } catch {
+    // No baseline: every failing check counts as this run's.
+  }
+
+  const writeUsage = () => {
+    const records = readUsageRecords(root);
+    const table = renderUsage(records);
+    const text = table ? `${table}${renderContext(records)}` : '';
+    if (text) writeFactoryText(join(root, FACTORY_DIR, 'usage.md'), text);
+    return text;
+  };
+  const NEXT_STEP = 'What to do next: remove the cause named above, then start `node scripts/factory-run.mjs` again. It continues with this bucket where the step stopped (a stop in the build or check step builds the bucket again; the files already changed stay, and the builder is told to continue from them).';
+  const stop = (reason, details = '', next = NEXT_STEP) => {
+    writeState(root, state);
+    writeUsage();
+    // The CI fix attempts in the report are the driver's own count (per branch), not the interactive factory's file.
+    writeFactoryText(join(root, FACTORY_DIR, 'report.md'), buildReport({ reason, state: { attempts: state.ciAttempts ?? {} }, details: `${next}\n\n${details}`.trim() }));
+    out(`Stopped: ${reason}`);
+    out(`Report: ${join(FACTORY_DIR, 'report.md')}`);
+    return { status: 'stopped', reason };
+  };
+
+  // The design sources the plan names (a `- Sources: figma <key> nodes ...` header line): the exact values are read from Figma
+  // once, before any bucket, and saved as design/figma-spec.json for the workers. No model is involved, so no number is retyped.
+  // A plan without the line skips this. A missing or rejected token is the one stop the run makes before it starts.
+  if (!state.sources) {
+    const sourceEnv = { ...process.env, ...env };
+    const connected = await connectSources({ planText, env: sourceEnv, apiBase: sourceEnv.FIGMA_API_BASE });
+    if (connected.ok === false) return stop(connected.reason, '', `What to do next: ${connected.next}`);
+    if (connected.ok) {
+      const saved = saveSpec(root, connected);
+      state.sources = { spec: saved.spec, fileKey: connected.spec.source.fileKey, readAt: connected.spec.source.fetchedAt };
+      writeState(root, state);
+      out(`Design values read from Figma: ${saved.spec} (${connected.spec.textStyles.length} text styles).`);
+    }
+  }
+
+  // The MCP sources the project declares (.claude/sources.json): a short worker per call makes the call, and the script saves
+  // what the server returned (scripts/mcp-capture.mjs), checks that it is whole and publishes every capture together under
+  // design/sources/ before the first bucket. The worker only makes the calls; no number passes through its own words. A call
+  // that fails twice stops the run once, before any bucket. A project without the file skips this.
+  const declared = loadSources(root);
+  if (declared.problems.length) return stop(`Sources: ${declared.problems[0]}`, declared.problems.join('\n'), 'What to do next: fix .claude/sources.json, then start the script again.');
+  if (declared.sources.length && !state.mcpSources) {
+    const worker = workerFor(orchestrator.workers, 'sources');
+    const flavor = isClaudeWorker(worker) ? 'claude' : /opencode/i.test(`${worker.tool} ${worker.command[0]}`) ? 'opencode' : 'other';
+    // The server of the call is given to the worker the way its tool takes it: a Claude worker through its clean-start MCP file,
+    // an OpenCode worker through OPENCODE_CONFIG_CONTENT (which Unsloth's own settings leave alone).
+    const withServer = (source) => {
+      if (flavor === 'claude' && worker.cleanStart !== false) {
+        const options = worker.cleanStart && typeof worker.cleanStart === 'object' ? worker.cleanStart : {};
+        return { ...worker, cleanStart: { ...options, mcp: { ...(options.mcp ?? {}), [source.name]: { type: 'http', url: source.url } } } };
+      }
+      if (flavor === 'opencode') {
+        let content = {};
+        try {
+          content = JSON.parse(worker.env.OPENCODE_CONFIG_CONTENT ?? '{}');
+        } catch {
+          // An unreadable setting is replaced: the call needs the server.
+        }
+        content.mcp = { ...(content.mcp ?? {}), servers: { ...(content.mcp?.servers ?? {}), [source.name]: { type: 'remote', url: source.url } } };
+        return { ...worker, env: { ...worker.env, OPENCODE_CONFIG_CONTENT: JSON.stringify(content) } };
+      }
+      return worker;
+    };
+    const retrieve = async (source, call, attempt) => {
+      const label = `${source.name}-${call.file.replace(/[^\w.-]+/g, '-')}-${attempt}`;
+      const prompt = retrievalPrompt({ source, call, flavor });
+      const promptFile = writeFactoryText(join(root, FACTORY_DIR, 'prompts', `sources-${label}.md`), prompt);
+      const given = withServer(source);
+      const cleanPaths = { mcp: join(root, FACTORY_DIR, 'clean', `mcp-sources.json`), settings: join(root, FACTORY_DIR, 'clean', 'settings.json') };
+      const clean = cleanStartFor(given, 'sources', cleanPaths);
+      for (const [key, text] of Object.entries(clean.files)) writeFactoryText(cleanPaths[key], text);
+      const values = { '{prompt_file}': promptFile, '{handoff}': '', '{bucket}': 'sources', '{role}': 'sources', '{cwd}': root };
+      const args = clean.command.map((part) => Object.entries(values).reduce((text, [key, value]) => text.replaceAll(key, value), part));
+      // The whole stream is kept (not only its tail): the raw result is in it.
+      const overBudget = budgetProblem(root, orchestrator.budgetUsd);
+      if (overBudget) return { budget: overBudget, problem: overBudget };
+      const result = await runWorker({ root, args, timeoutSeconds: given.timeoutSeconds, env: { ...clean.env, ...given.env }, maxOutputChars: Math.max(orchestrator.limits.maxOutputChars, 5000000) });
+      const logFile = join(root, FACTORY_DIR, 'logs', `sources-${label}.log`);
+      mkdirSync(dirname(logFile), { recursive: true });
+      writeFileSync(logFile, result.output);
+      const parsed = parseWorkerOutput(result.output);
+      appendFileSync(join(root, FACTORY_DIR, 'usage.jsonl'), `${JSON.stringify({ at: new Date().toISOString(), bucket: 'sources', role: 'sources', round: attempt, tool: given.tool, side: given.side, exit: result.exit, timedOut: result.timedOut, seconds: result.seconds, promptChars: prompt.length, promptTokens: Math.ceil(prompt.length / 4), cleanStart: clean.applied, mcp: clean.mcpServers ?? [], startTokens: result.startTokens, context: contextStats(result.output), usage: parsed.usage })}\n`);
+      // A worker cut off by the usage limit of the account fails with an exit code like any other: it is not a login or a server
+      // problem, and the same call fails the same way until the reset, so it is not tried a second time.
+      const limited = usageLimitIn(result.output);
+      if (limited) return { usageLimit: limited, problem: 'the usage limit of the account was reached.' };
+      if (result.timedOut) return { problem: `the worker ran past its time limit of ${given.timeoutSeconds} s and was stopped.` };
+      if (result.exit !== 0) return { problem: `the worker failed (exit code ${result.exit}).` };
+      const captured = captureResult(result.output, call.tool);
+      if (!captured) return { problem: `the worker did not make the call (no ${call.tool} result in its output).` };
+      if (captured.isError) return { problem: `the call failed: ${captured.error ?? captured.text.slice(0, 200)}` };
+      const problems = validateCapture(captured.text, call.tool);
+      if (problems.length) return { problem: problems.join(' ') };
+      return { text: captured.text };
+    };
+    state.captures ??= {};
+    // The follow-up calls of outlines asked for in an earlier start of this run are part of the work to do.
+    state.followUps ??= {};
+    for (const source of declared.sources) source.calls.push(...(state.followUps[source.name] ?? []));
+    for (const source of declared.sources) {
+      for (const call of source.calls) {
+        const key = `${source.name}:${call.file}`;
+        if (state.captures[key]) continue;
+        let outcome = { problem: 'no try was made.' };
+        for (let attempt = 1; attempt <= MAX_TRIES; attempt += 1) {
+          outcome = await retrieve(source, call, attempt);
+          if (outcome.text !== undefined) break;
+          if (outcome.budget) return stop(`Sources: ${outcome.budget}`, 'The calls already captured are kept.', 'What to do next: raise `budgetUsd` in .claude/orchestrator.json (or remove it) if the run should go on, then start the script again.');
+          if (outcome.usageLimit) return stop(`Sources: ${usageLimitStop(outcome.usageLimit)}`, `The call that was cut off: ${source.name} ${call.tool} (${call.file}). The calls already captured are kept.`, 'What to do next: nothing is wrong with the design server or its login. Start the script again after the reset; it continues from the calls already captured.');
+          out(`Sources: ${source.name} ${call.tool} try ${attempt} of ${MAX_TRIES} failed: ${outcome.problem}`);
+        }
+        if (outcome.text === undefined) {
+          return stop(`Sources: ${source.name} ${call.tool} (${call.file}) failed ${MAX_TRIES} times: ${outcome.problem}`, `Worker logs: ${join(FACTORY_DIR, 'logs')} (sources-${source.name}-*).`, `What to do next: check that the ${source.name} server is reachable and logged in for the ${worker.tool} worker (Claude Code: run claude, /mcp, Authenticate; OpenCode: opencode mcp auth ${source.name}), then start the script again. The calls already captured are kept.`);
+        }
+        const record = writeCapture(root, source.name, call, outcome.text);
+        // A design node the server calls too large comes back as an outline without fills or text styles. It is not a source
+        // of values: the script asks for each part of it on its own (one call each) and stops, once and before any bucket,
+        // when that is not possible. The outline itself is kept as returned and marked in the index.
+        if (isSparse(outcome.text, call.tool)) {
+          const used = (state.followUps[source.name] ?? []).length;
+          const plan = (call.depth ?? 0) >= MAX_DEPTH ? { calls: [], skipped: [] } : childPlan(outcome.text, call, new Set(source.calls.map((other) => other.file)));
+          const children = plan.calls;
+          const why = (call.depth ?? 0) >= MAX_DEPTH ? `it is already ${MAX_DEPTH} levels below the node of the plan`
+            : !children.length ? 'its outline lists no part to ask for'
+              : used + children.length > MAX_FOLLOW_UPS ? `its parts would need more than ${MAX_FOLLOW_UPS} extra calls` : '';
+          if (why) {
+            return stop(`Sources: ${source.name} ${call.tool} (${call.file}) came back as an outline only (the server says the design is too large), and its parts cannot be asked for: ${why}.`, `The outline is kept in ${join(CAPTURE_DIR, source.name, call.file)}.`, 'What to do next: list smaller nodes (the ids of its parts) as calls in .claude/sources.json, then start the script again. The calls already captured are kept.');
+          }
+          record.sparse = true;
+          record.children = children.map((child) => child.file);
+          if (plan.skipped.length) record.skipped = plan.skipped;
+          source.calls.push(...children);
+          (state.followUps[source.name] ??= []).push(...children);
+          out(`Sources: ${call.file} is only an outline (the design is too large); asking for its ${children.length} parts one by one.`);
+        }
+        state.captures[key] = record;
+        writeState(root, state);
+        out(`Sources: ${source.name} ${call.tool} captured (${outcome.text.length} characters) as ${call.file}.`);
+      }
+    }
+    const published = publishCaptures(root, declared.sources, state.captures, { workerTool: worker.tool });
+    const outlines = Object.entries(state.captures).filter(([, record]) => record.sparse).map(([key]) => key.split(':').slice(1).join(':'));
+    state.mcpSources = { dirs: published, at: new Date().toISOString(), outlines };
+    writeState(root, state);
+    out(`Sources saved under ${published.join(', ')}.`);
+    // Icons the design uses and the plan does not name (the plan's icon list is written by hand and misses some): listed once,
+    // so the run and the owner know; a builder creates them from the design pack (the Decision policy) and lists them as a gap.
+    const iconNames = iconsMissingFromPlan(iconsInSources(root), existsSync(join(root, 'PLAN.md')) ? readFileSync(join(root, 'PLAN.md'), 'utf8') : '');
+    if (iconNames.length) {
+      state.mcpSources.iconsNotInPlan = iconNames;
+      writeState(root, state);
+      out(`Sources: the design uses ${iconNames.length} icon(s) the plan does not name: ${iconNames.join(', ')}. (An icon the plan names in other words may be listed too.) A bucket that needs one creates it from the design pack and lists it under Known gaps.`);
+    }
+    if (outlines.length) out(`Sources: ${outlines.length} node(s) were too large and came back as outlines (${outlines.join(', ')}). The values of their parts are saved; the own fill, padding and radius of the node itself are not, because the server returns them only with the whole node.`);
+  }
+
+  // `--sources-only`: the design sources are read and saved, and nothing is built. A manager that is not this script (the
+  // interactive /wk-run-factory, or another AI orchestrator) runs this once after planning, so every way of running the
+  // factory gets the same exact values; it commits design/figma-spec.json and design/sources/ with its first bucket.
+  if (sourcesOnly) {
+    out(declared.sources.length || state.sources ? 'Design sources are saved; no bucket was built (--sources-only).' : 'Nothing to read: the plan has no Sources line and the project has no .claude/sources.json (--sources-only).');
+    return { status: 'done', sourcesOnly: true };
+  }
+
+  const built = [];
+  const announced = new Set(); // the roles whose clean start has been announced: once per run each
+  const warnedStart = new Set(); // the roles already warned about a large starting context
+  for (const item of todo) {
+    const { id, name } = item;
+    const entry = (state.buckets[id] ??= { name, step: 'build', calls: {}, fixRounds: 0 });
+    entry.name = name;
+    entry.branch ??= layout === 'single' ? `factory/${planName}` : `factory/${slug(id)}-${slug(name)}`;
+    const handoff = handoffPath(root, id);
+    const handoffRelative = join(FACTORY_DIR, 'handoff', `${String(id).replace(/[^\w.-]+/g, '-')}.md`);
+
+    // 1. The branch.
+    if (isProtectedBranch(entry.branch, pre.defaultBranch)) return stop(`Bucket ${id}: ${entry.branch} is a protected branch name.`);
+    if (git(root, ['branch', '--show-current']).stdout.trim() !== entry.branch) {
+      const exists = git(root, ['rev-parse', '--verify', '--quiet', `refs/heads/${entry.branch}`]).status === 0;
+      // The commit a new branch starts from is the base of its pull request text.
+      if (!exists) entry.baseCommit ??= git(root, ['rev-parse', 'HEAD']).stdout.trim();
+      const switched = git(root, exists ? ['switch', '--quiet', entry.branch] : ['switch', '--quiet', '-c', entry.branch]);
+      if (switched.status !== 0) return stop(`Bucket ${id}: could not switch to ${entry.branch}.`, switched.stderr);
+    }
+    writeState(root, state);
+    out(`Bucket ${id} ${name}: branch ${entry.branch}`);
+
+    // What the reviewer checks beyond the diff: the prose of "Verify by", the e2e screenshots, which files are this bucket's,
+    // the existing tests it changed and, from the second round on, the earlier review.
+    const verify = verifyBy(planExcerpt(planText, id));
+    // The design this bucket implements: a `Design: <folder> (screenshots: <prefix*>, ...)` line of its plan block. The script
+    // pairs each screenshot with the reference of the same viewport and theme, and the review must compare every pair
+    // (scripts/design-guard.mjs); the written spec is checked against the references too.
+    const designLine = parseDesignLine(planExcerpt(planText, id));
+    const designRefs = designLine ? listImages(join(root, designLine.dir)) : [];
+    const designDocs = designLine
+      ? [...['README.md'].map((name) => join(root, designLine.dir, name)).filter((file) => existsSync(file)).map((file) => ({ file: `${designLine.dir}/${basename(file)}`, text: readFileSync(file, 'utf8') })), { file: 'PLAN.md', text: planExcerpt(planText, id) }]
+      : [];
+    const designShots = () => (entry.shots ?? []).filter(onlyFilter(designLine?.only ?? [])).map((file) => join(root, file));
+    const designOn = () => Boolean(designLine && designRefs.length && entry.shots?.length);
+    let designFeedback = '';
+    const designText = () => {
+      if (!designOn()) return '';
+      const pairs = designPairs({ shots: designShots(), refs: designRefs });
+      const warnings = designWarnings({ docs: designDocs, refs: designRefs });
+      const names = (files) => files.map((file) => basename(file)).join(', ');
+      return [
+        `\n\nThe design this bucket implements is in ${designLine.dir}. The script pairs each screenshot with the reference of the SAME viewport and theme. Open BOTH images of every pair, compare them, and list each pair in a block that starts with the line \`Compared:\`, one line each: \`- <screenshot> <-> <reference>: <what you saw>\`. The script checks that list and the files you really opened: a review that leaves a pair out is sent back, and a light screenshot is never compared with a dark reference.`,
+        pairs.compare.map((item) => `- ${item.viewport} ${item.theme}: ${names(item.shots)} <-> ${names(item.refs)}`).join('\n'),
+        pairs.uncovered.length ? `No reference exists for ${pairs.uncovered.map((item) => `${item.viewport} ${item.theme}`).join(', ')}: report that as a blocking finding.` : '',
+        pairs.unchecked.length ? `The build has no screenshot for ${pairs.unchecked.map((item) => `${item.viewport} ${item.theme}`).join(', ')}: report that as a blocking finding.` : '',
+        warnings.length ? `The script found written rules that may contradict the references:\n${warnings.map((warning) => `- ${warning}`).join('\n')}\n` : '',
+        'If saved design values exist (the "Exact design values" section, design/figma-spec.json, design/sources/), they decide every number: a number in the code that differs from its saved value is a blocking finding (name the file, the saved value and the code line), and a written number that differs from a saved value is only a note, not a `[spec-conflict]`.',
+        'If a written rule and a reference image disagree, or two written rules disagree, and no saved value settles it, do not choose between them: report a blocking finding tagged `[spec-conflict]`, naming both. The image is the design; the text is only a description of it.',
+      ].filter(Boolean).join('\n');
+    };
+    const reviewReads = () => {
+      try {
+        return filesRead(readFileSync(join(root, FACTORY_DIR, 'logs', `${String(id).replace(/[^\w.-]+/g, '-')}-reviewer-${entry.calls.reviewer}.log`), 'utf8'));
+      } catch {
+        return null;
+      }
+    };
+    const checkDesign = () => verifyReview({ reviewText: lastText, shots: designShots(), refs: designRefs, docs: designDocs, reads: reviewReads() });
+    const lines = (result) => result.stdout.split(/\r?\n/).filter(Boolean);
+    const stagedFiles = () => lines(git(root, ['diff', '--cached', '--name-only']));
+    const editedTests = () => lines(git(root, ['diff', '--cached', '--name-status'])).filter((line) => /^[MR]/.test(line)).map((line) => line.split('\t').at(-1)).filter((file) => TEST_FILE.test(file));
+    const reviewChecklist = () => [
+      verify.line ? `\n\nThe bucket's "Verify by" line: ${verify.line}\nThe script ran ${verify.commands.length ? `these commands from it, and they passed: ${verify.commands.map((command) => `\`${command}\``).join(', ')}` : 'no command from it'}. Check every other item of that line yourself (read the code, run read-only commands). An item about what the product does or how the code is (a screen, a behaviour, a file) that is not met is a blocking finding. An item about what the builder had to show or report (a test seen failing first, an output or count to report) is checked against the handoff's evidence; when the handoff gives none, write it as a [nit] marked "unverified", not as a blocking finding, because nobody can prove it after the fact. An item you cannot check with the tools you have (a visual comparison, a screenshot, a real device or browser) is not "not met": write it as a [nit] marked "unverified", and say what you did check instead (for example the structure, text and values against the design through its tools).` : '',
+      entry.shots?.length ? `\n\nScreenshots of the end-to-end test of this bucket (open one or two and check they show what the bucket promised; one that does not is a blocking finding):\n${entry.shots.map((file) => `- ${file}`).join('\n')}` : '',
+      designText(),
+      designFeedback ? `\n\nYour previous report was sent back by the script because:\n${designFeedback}\nReview the change again, this time opening and comparing every pair, and write the whole report again.` : '',
+      `\n\nThe files of this bucket (staged): ${stagedFiles().join(', ') || '(none)'}. A problem you find in any other file is old code: list it under Other findings as \`[pre-existing] <file:line> ...\`. It is never blocking and never a [bug] of this bucket, and the script sends it to no fixer; it is reported to the user.`,
+      editedTests().length ? `\n\nExisting test files this bucket changed: ${editedTests().join(', ')}. Check that each was not weakened (an assertion removed or loosened, a test skipped or deleted, an expected value changed to match wrong output); a weakened test is a blocking finding.` : '',
+      entry.lastReview ? `\n\nThis is review round ${entry.reviewRounds + 1}. The earlier review is in ${entry.lastReview}, and the fixer's report is the handoff file. First check that each earlier blocking and [bug] finding is fixed, in a section \`Earlier findings\` with one plain line each, \`- fixed: <finding>\` or \`- not fixed: <finding>\`, without a [bug] or [nit] tag; repeat a finding that is not fixed under Blocking findings or Other findings with its tag. Keep the earlier severities: do not raise an earlier [nit] to [bug] or blocking unless the code it points at changed since. Report new findings for new or changed code, or for a real bug the earlier review missed.` : '',
+    ].join('');
+
+    // One worker call: the prompt file, the process, the log and the usage record.
+    let lastText = '';
+    const callWorker = async (role, problemText) => {
+      const worker = workerFor(orchestrator.workers, role);
+      entry.calls[role] = (entry.calls[role] ?? 0) + 1;
+      const number = entry.calls[role];
+      const partly = (role === 'escalation' || (role === 'builder' && number > 1)) ? 'The files of this bucket may already be partly changed by an earlier attempt: run `git status` and `git diff` first and continue from there; do not start over.\n\n' : '';
+      const commands = Object.entries(projectCommands(agentsText)).map(([key, command]) => `- ${key}: ${command}`).join('\n') || '- (none found in AGENTS.md)';
+      const task = role === 'fixer' ? `Fix bucket ${id} (${name}). The script found this wrong:\n\n${problemText}\n\nFix the cause, run the checks again and write the handoff file again (the whole report: its Changed lines must list every file of this bucket that differs from the last commit, by full path, not only the files you change now; git status shows them). If your fix adds or changes logic, add or update a test that covers it and run it. Findings tagged [pre-existing] are about old code outside this bucket: leave them.`
+        : role === 'reviewer' ? `Review bucket ${id} (${name}): the staged change (\`git diff --cached\`). Read the handoff file, then judge the change from the diff and the files.${reviewChecklist()}`
+          : role === 'writer' ? problemText
+            : `Build bucket ${id} (${name}).`;
+      // What the user answered to an earlier "blocked" question of this bucket (a plain text file the user writes).
+      const answerFile = join(root, FACTORY_DIR, 'answers', `${String(id).replace(/[^\w.-]+/g, '-')}.md`);
+      const answers = !READ_ONLY_ROLES.has(role) && existsSync(answerFile) ? readFileSync(answerFile, 'utf8').trim() : '';
+      const savedSources = savedSourcesText(root);
+      const prompt = [
+        `# Factory worker task: ${task.split('\n')[0]}`,
+        '',
+        role === 'reviewer' ? reviewerText : role === 'writer' ? WRITER_RULES : instructions,
+        '',
+        '## This run',
+        `- Project folder: ${root}`,
+        `- Branch: ${entry.branch} (do not switch branches and do not change git state)`,
+        `- Bucket id: ${id}`,
+        `- Handoff file: ${handoffRelative}`,
+        `- factory.untrustedText: ${untrusted}`,
+        '- Do not edit CHANGELOG.md and do not run git add, git commit or the changelog skill: the script writes the changelog entry and makes the commit.',
+        '- In the handoff, write every file you changed or created on a `Changed:` line by its full path from the project folder, for example `src/locale/locales/pl.json`, never as `pl.json` or `en.json, pl.json`. The script compares the paths letter for letter and sends a changed file it cannot find in that list back to a fixer.',
+        '- You may run the project commands below (checks, build, e2e) as often as you need, and you never need permission for that. Report `Status: blocked: <question>` only for a question that needs the user (a product decision or information that is not in the plan or the project), never for permission to run a command.',
+        '- Project commands:',
+        commands,
+        '',
+        '## Your task',
+        '',
+        partly + (role === 'builder' || role === 'escalation' ? 'Build the bucket whose plan follows.' : task),
+        '',
+        // The numbers the script saved from the design tool: the one place a worker takes a design's numbers from.
+        ...(role !== 'writer' && savedSources ? ['## Exact design values (saved from the design tool before the run)', '', savedSources, ''] : []),
+        // The Intent Anchor first: the goal, constraints and anything that holds for every bucket (a design source, a file key).
+        // Without it a worker knows only its own bucket and has to ask for what the plan already says.
+        '## The plan for this bucket',
+        '',
+        [intentAnchorText(planText), planExcerpt(planText, id)].filter(Boolean).join('\n\n'),
+        '',
+        ...(answers ? ['## The user\'s answers to your earlier questions', '', answers, ''] : []),
+      ].join('\n');
+      const promptFile = writeFactoryText(join(root, FACTORY_DIR, 'prompts', `${String(id).replace(/[^\w.-]+/g, '-')}-${role}-${number}.md`), prompt);
+      const values = { '{prompt_file}': promptFile, '{handoff}': handoff, '{bucket}': String(id), '{role}': role, '{cwd}': root };
+      // One MCP file per role: each worker may be given its own servers.
+      const cleanPaths = { mcp: join(root, FACTORY_DIR, 'clean', `mcp-${role}.json`), settings: join(root, FACTORY_DIR, 'clean', 'settings.json') };
+      // Autonomous mode: no permission prompts for a Claude worker that changes files, and the deny list instead of an allowed list.
+      const autonomous = orchestrator.autonomy === 'full' && isClaudeWorker(worker) ? makeAutonomous(worker.command, role) : { applied: false };
+      const clean = cleanStartFor(autonomous.applied ? { ...worker, command: autonomous.command } : worker, role, cleanPaths);
+      for (const [key, text] of Object.entries(clean.files)) writeFactoryText(cleanPaths[key], text);
+      if (clean.notes.length && !announced.has(role)) {
+        announced.add(role);
+        out(`Clean start (${role}): ${clean.notes.join('; ')}`);
+      }
+      if (autonomous.applied && !announced.has(`autonomy-${role}`)) {
+        announced.add(`autonomy-${role}`);
+        out(`Autonomous mode (${role}): no permission prompts; the deny list of scripts/autonomy.mjs still applies.`);
+      }
+      const args = clean.command.map((part) => Object.entries(values).reduce((text, [key, value]) => text.replaceAll(key, value), part));
+      // A prompt over the worker's context budget is a failed attempt before any worker is started: the same prompt would
+      // overflow again, so the caller does not retry it with the same worker.
+      const promptTokens = Math.ceil(prompt.length / 4);
+      const cap = orchestrator.limits.maxPromptTokens ?? (worker.side === 'local' ? DEFAULT_LOCAL_PROMPT_TOKENS : Infinity);
+      if (promptTokens > cap) {
+        return { tooLarge: true, reason: `the ${role} prompt is about ${promptTokens} tokens, over the limit of ${cap} for this worker, so no worker was started.`, details: `Prompt file: ${promptFile}` };
+      }
+      writeState(root, state);
+      // Watchdog: a worker that is meant to change files (everything but the reviewer) and leaves both the tree and the handoff
+      // file as they were has done nothing. (The handoff file is git-ignored, so a retry that only finishes the report counts.)
+      const handoffTime = () => (existsSync(handoff) ? statSync(handoff).mtimeMs : null);
+      const treeBefore = READ_ONLY_ROLES.has(role) ? null : treeFingerprint(root);
+      const handoffBefore = handoffTime();
+      // A worker must not commit, reset or switch branches: the script owns git. Checked around every call.
+      const gitState = () => `${git(root, ['rev-parse', 'HEAD']).stdout.trim()} ${git(root, ['branch', '--show-current']).stdout.trim()}`;
+      const gitBefore = gitState();
+      // The budget of the whole run is checked before every worker starts: a run stops at its cap, not after it.
+      const overBudget = budgetProblem(root, orchestrator.budgetUsd);
+      if (overBudget) return { hard: true, reason: overBudget, details: '' };
+      const result = await runWorker({ root, args, timeoutSeconds: worker.timeoutSeconds, env: { ...clean.env, ...worker.env }, maxOutputChars: orchestrator.limits.maxOutputChars });
+      const logFile = join(root, FACTORY_DIR, 'logs', `${String(id).replace(/[^\w.-]+/g, '-')}-${role}-${number}.log`);
+      mkdirSync(dirname(logFile), { recursive: true });
+      writeFileSync(logFile, result.output);
+      const parsed = parseWorkerOutput(result.output);
+      lastText = parsed.text;
+      if (result.startTokens !== null && result.startTokens > START_TOKENS_WARNING && !warnedStart.has(role)) {
+        warnedStart.add(role);
+        out(`Warning: the ${role} worker started with ${result.startTokens.toLocaleString('en-US')} tokens of context before it read the task, and the model re-reads that on every turn. See docs/clean-start.md.`);
+      }
+      appendFileSync(join(root, FACTORY_DIR, 'usage.jsonl'), `${JSON.stringify({ at: new Date().toISOString(), bucket: String(id), role, round: number, tool: worker.tool, side: worker.side, exit: result.exit, timedOut: result.timedOut, seconds: result.seconds, promptChars: prompt.length, promptTokens, cleanStart: clean.applied, mcp: clean.mcpServers ?? [], startTokens: result.startTokens, context: contextStats(result.output), usage: parsed.usage })}\n`);
+      if (gitState() !== gitBefore) return { hard: true, reason: `the ${role} worker changed git state (a commit, a reset or another branch: now ${gitState()}, before ${gitBefore}); only the script may do that. Look at git log and git status before running again.`, details: parsed.text || result.output };
+      // The usage limit of the account is not a failure of the work, and a second attempt meets the same limit: a hard stop with
+      // the state kept, and the bucket is built again from where it was when the script is started after the reset.
+      const limited = usageLimitIn(result.output);
+      if (limited) return { hard: true, usageLimit: true, reason: `${usageLimitStop(limited)} The ${role} worker was cut off. Start the script again after the reset: it builds this bucket again from the saved state.`, details: parsed.text || result.output };
+      if (result.timedOut) return { reason: `the ${role} worker ran past its time limit of ${worker.timeoutSeconds} s and was stopped.`, details: result.output };
+      if (result.exit !== 0) return { reason: `the ${role} worker failed (exit code ${result.exit}).`, details: result.output };
+      if (treeBefore !== null && treeFingerprint(root) === treeBefore && handoffTime() === handoffBefore) return { reason: `the ${role} worker finished but changed no files and wrote no handoff.`, details: parsed.text || result.output };
+      return null;
+    };
+
+    // A red CI run on this bucket's pull request: a fixer gets the cleaned log, then the usual checks, review and commit.
+    if (entry.step === 'ci-fix') {
+      const failure = await callWorker('fixer', entry.ciLog);
+      if (failure) return stop(`Bucket ${id}: ${failure.reason}`, failure.details);
+      Object.assign(entry, { step: 'verify', fixRounds: 0, reviewRounds: 0, lastReview: null, lastFailure: null, ciFix: true });
+      writeState(root, state);
+    }
+
+    // 2. Build, then verify and fix.
+    if (entry.step === 'build') {
+      // The builder gets `limits.maxAttempts` tries (a timeout, a crash or a call that changed no files is a failed try; a
+      // prompt that is too large is not tried again, and a blocked handoff is the worker's own decision, judged below).
+      // After that the `escalation` worker, when one is configured, builds the bucket once; otherwise the run stops.
+      let failure = null;
+      let tries = 0;
+      for (; tries < orchestrator.limits.maxAttempts; tries += 1) {
+        failure = await callWorker('builder', null);
+        if (!failure) break;
+        out(`Bucket ${id}: builder attempt ${tries + 1} of ${orchestrator.limits.maxAttempts} failed: ${failure.reason}`);
+        if (failure.tooLarge) {
+          tries += 1;
+          break;
+        }
+        if (failure.hard) return stop(`Bucket ${id}: ${failure.reason}`, failure.details);
+      }
+      if (failure && orchestrator.workers.escalation) {
+        out(`Bucket ${id}: escalating to the ${orchestrator.workers.escalation.tool} worker.`);
+        failure = await callWorker('escalation', null);
+        if (failure) failure = { ...failure, reason: `${failure.reason} (the escalation worker was tried after ${tries} builder attempt${tries === 1 ? '' : 's'})` };
+      } else if (failure && tries > 1) {
+        failure = { ...failure, reason: `${failure.reason} (after ${tries} attempts)` };
+      }
+      if (failure) return stop(`Bucket ${id}: ${failure.reason}`, failure.details);
+      entry.step = 'verify';
+      writeState(root, state);
+    }
+    // A stop in this loop means the last attempt cannot be judged again as it is: the next run builds the bucket afresh.
+    const stopAndRestart = (reason, details, next) => {
+      entry.step = 'build';
+      entry.fixRounds = 0;
+      entry.reviewRounds = 0;
+      return stop(reason, details, next);
+    };
+    // The plan row and the staging come before the review: the review record is tied to the staged content, which must be
+    // exactly what is committed.
+    const stageBucket = () => {
+      const files = bucketFiles(root, state.untrackedAtStart ?? []);
+      // A CI fix leaves the plan row as it is: the bucket was marked done with its first commit.
+      const planNow = readFileSync(join(root, 'PLAN.md'), 'utf8');
+      const marked = entry.ciFix ? planNow : markBucketDone(planNow, id, `built by the driver, ${files.length} file${files.length === 1 ? '' : 's'}`);
+      if (marked === null) return { reason: `Bucket ${id}: its row was not found in the bucket map of PLAN.md.`, details: '' };
+      writeFileSync(join(root, 'PLAN.md'), marked);
+      // A project that keeps its plan out of git (PLAN.md git-ignored) gets the row marked in its local file only.
+      const planTracked = git(root, ['check-ignore', '-q', 'PLAN.md']).status !== 0;
+      const paths = [...(planTracked ? ['PLAN.md'] : []), ...files];
+      if (!paths.length) return { reason: `Bucket ${id}: there is nothing of this bucket to stage.`, details: '' };
+      // A file the worker removed with `git rm` is already a staged deletion: its path is in neither the tree nor the
+      // index any more, and `git add` would reject it ("pathspec did not match"). It is staged already, so leave it out.
+      const stagedDeletions = new Set(git(root, ['diff', '--cached', '--name-only', '--diff-filter=D']).stdout.split(/\r?\n/).filter(Boolean));
+      const addable = paths.filter((file) => !stagedDeletions.has(file.replaceAll('\\', '/')));
+      const staged = addable.length ? git(root, ['add', '-A', '--', ...addable]) : { status: 0, stderr: '' };
+      if (staged.status !== 0) return { reason: `Bucket ${id}: git add failed.`, details: staged.stderr };
+      // Only this bucket's files may be staged: anything else in the index (staged earlier by someone else) would be committed too.
+      const expected = new Set(paths.map((file) => file.replaceAll('\\', '/')));
+      const extra = git(root, ['diff', '--cached', '--name-only']).stdout.split(/\r?\n/).filter((file) => file && !expected.has(file));
+      if (extra.length) return { reason: `Bucket ${id}: the index holds files that are not this bucket's, so they would be committed with it: ${extra.join(', ')}.`, details: 'Unstage them (git restore --staged <file>) and start the script again.' };
+      return null;
+    };
+    entry.reviewRounds ??= 0;
+    // Records a clean review of the staged content (the review gate ties a record to the staged tree).
+    const recordReview = (review, suffix) => spawnSync('node', ['scripts/check-review-gate.mjs', 'record', '--blocking', '0', '--summary', `Reviewed by the ${review.tool} worker (script-driven factory)${suffix}`, '--findings-file', review.findings, ...(review.self ? ['--self-review'] : [])], { cwd: root, encoding: 'utf8' });
+    while (entry.step === 'verify' || entry.step === 'review') {
+      if (entry.step === 'verify') {
+        // The commit hook writes the changelog line; a line a worker wrote by hand would make the hook refuse the commit.
+        if (changelogHook(root) && changedFiles(root).includes('CHANGELOG.md')) {
+          git(root, ['checkout', 'HEAD', '--', 'CHANGELOG.md']);
+          out(`Bucket ${id}: CHANGELOG.md was changed by a worker; put back to its committed text, because the commit hook writes the entry.`);
+        }
+        const verdict = assess({ root, handoff, agentsText, baseline, planText, id, e2eOn, skip: state.untrackedAtStart ?? [] });
+        // The platform is missing (or the e2e command is): nothing a worker can fix, and the build is fine, so the next run
+        // checks again from here instead of building the bucket afresh.
+        if (verdict.kind === 'halt') return stop(`Bucket ${id}: ${verdict.reason}`, verdict.details, 'What to do next: provide what is named above, then start `node scripts/factory-run.mjs` again. It runs the checks and the end-to-end test of this bucket again; the build is kept.');
+        if (verdict.kind === 'ok') {
+          entry.shots = verdict.shots;
+          entry.e2eCommand = verdict.e2eCommand;
+          entry.lastFailure = null;
+          const problem = stageBucket();
+          if (problem) return stop(problem.reason, problem.details);
+          entry.step = reviewing ? 'review' : 'commit';
+          writeState(root, state);
+          continue;
+        }
+        if (verdict.kind === 'blocked') {
+          const answerFile = join(FACTORY_DIR, 'answers', `${String(id).replace(/[^\w.-]+/g, '-')}.md`);
+          // Autonomous mode: the plan's Decision policy answers once, the builder goes on from the tree it has; a second
+          // block (a hard stop of the policy, or a question it does not cover) is the owner's.
+          if (orchestrator.autonomy === 'full' && (entry.autoAnswers ?? 0) < MAX_AUTO_ANSWERS) {
+            entry.autoAnswers = (entry.autoAnswers ?? 0) + 1;
+            writeFactoryText(join(root, answerFile), autoAnswerText(verdict.question));
+            writeState(root, state);
+            out(`Bucket ${id}: the builder asked "${verdict.question}"; the plan's Decision policy answers it (autonomous mode). The owner is asked only if it asks again.`);
+            const again = await callWorker('builder', null);
+            if (again) return stopAndRestart(`Bucket ${id}: ${again.reason}`, again.details);
+            entry.fixRounds = 0;
+            continue;
+          }
+          return stopAndRestart(`Bucket ${id}: the builder is blocked: ${verdict.question}`, verdict.details, `What to do next: the builder asked a question that needs you. Write your answer as plain text in \`${answerFile}\` and start \`node scripts/factory-run.mjs\` again; the script puts the answer into the worker's prompt. (If the question was only about running a project command, tell it in the answer that it may run the command as often as it needs.)`);
+        }
+        if (verdict.kind === 'stop') return stopAndRestart(`Bucket ${id}: ${verdict.reason}`, verdict.details);
+        if (entry.fixRounds >= MAX_FIX_ROUNDS) return stopAndRestart(`Bucket ${id}: still failing after ${MAX_FIX_ROUNDS} fix rounds: ${verdict.summary}`, verdict.text);
+        // A fix that leaves the failure exactly as it was will not do better a second time: stop instead of spending rounds.
+        const fingerprint = failureFingerprint(verdict.text);
+        if (entry.fixRounds > 0 && entry.lastFailure === fingerprint) return stopAndRestart(`Bucket ${id}: the fix did not change the failure (${verdict.summary} failed the same way twice).`, verdict.text);
+        entry.lastFailure = fingerprint;
+        entry.fixRounds += 1;
+        const failure = await callWorker('fixer', verdict.text);
+        if (failure) return stopAndRestart(`Bucket ${id}: ${failure.reason}`, failure.details);
+        continue;
+      }
+
+      // The review of the staged change by a fresh worker that must not change anything.
+      const before = treeFingerprint(root);
+      // A bucket that names a design must be able to be checked against it: references to compare with, screenshots to compare.
+      if (designLine && !designRefs.length) return stop(`Bucket ${id}: its plan says "Design: ${designLine.dir}", but that folder has no reference images, so the build cannot be checked against the design.`, '', `What to do next: put the reference images (named like web-1440-light.png) in ${designLine.dir}, or correct the Design line, then start the script again.`);
+      if (designLine && !entry.shots?.length) return stop(`Bucket ${id}: its plan says "Design: ${designLine.dir}", but the bucket produced no screenshots to compare with it.`, '', 'What to do next: mark the bucket `E2E: yes` with tests.e2e on, and make the e2e test save one screenshot per viewport and theme (named like home-web-1440-light.png) in e2e-out/, then start the script again.');
+      designFeedback = '';
+      let failure = await callWorker('reviewer', null);
+      if (failure) return stop(`Bucket ${id}: ${failure.reason}`, failure.details);
+      if (treeFingerprint(root) !== before) return stopAndRestart(`Bucket ${id}: the reviewer changed files or the index; a reviewer must only read. Look at git status before running again.`, lastText);
+      // The design check: the review must have compared every viewport and theme, and really opened the pictures.
+      let designCheck = designOn() ? checkDesign() : null;
+      let designAsks = 0;
+      while (designCheck && !designCheck.ok && designAsks < MAX_DESIGN_ASKS) {
+        designAsks += 1;
+        designFeedback = designCheck.problems.map((problem) => `- ${problem}`).join('\n');
+        out(`Bucket ${id}: the review did not cover the design (${designCheck.problems.length} problem(s)); asking the reviewer again (${designAsks} of ${MAX_DESIGN_ASKS}).`);
+        failure = await callWorker('reviewer', null);
+        if (failure) return stop(`Bucket ${id}: ${failure.reason}`, failure.details);
+        if (treeFingerprint(root) !== before) return stopAndRestart(`Bucket ${id}: the reviewer changed files or the index; a reviewer must only read. Look at git status before running again.`, lastText);
+        designCheck = checkDesign();
+      }
+      if (designCheck && !designCheck.ok) {
+        writeFactoryText(join(root, FACTORY_DIR, 'review', `${String(id).replace(/[^\w.-]+/g, '-')}-${entry.calls.reviewer}.md`), lastText);
+        return stop(`Bucket ${id}: the reviewer did not compare the whole design after ${MAX_DESIGN_ASKS} more tries, so the review cannot be trusted.`, designCheck.problems.map((problem) => `- ${problem}`).join('\n'), 'What to do next: look at the screenshots and the design images yourself, or start the script again to have the reviewer try once more.');
+      }
+      for (const warning of designCheck?.warnings ?? []) out(`Bucket ${id}: design warning: ${warning}`);
+      const review = parseReview(lastText, { tracked: lines(git(root, ['ls-files'])), changed: stagedFiles() });
+      // A conflict between the written spec and the design is for the user to decide, never for a fixer.
+      const conflicts = lastText.split(/\r?\n/).filter((line) => /\[spec-conflict\]/i.test(line));
+      if (conflicts.length) {
+        writeFactoryText(join(root, FACTORY_DIR, 'review', `${String(id).replace(/[^\w.-]+/g, '-')}-${entry.calls.reviewer}.md`), lastText);
+        return stop(`Bucket ${id}: the reviewer found a conflict between the written spec and the design, which only you can decide.`, conflicts.map((line) => line.trim()).join('\n'), 'What to do next: decide which is right, the design image or the text; correct the wrong one (the design pack or PLAN.md), then start the script again.');
+      }
+      if (review.blocking === null) return stop(`Bucket ${id}: the reviewer's report has no "Blocking: <number>" line, so it cannot be recorded.`, lastText);
+      const findings = writeFactoryText(join(root, FACTORY_DIR, 'review', `${String(id).replace(/[^\w.-]+/g, '-')}-${entry.calls.reviewer}.md`), lastText);
+      // Findings in old code are kept for the user (the finish summary, later the PR text), never sent to a fixer.
+      // The latest review's list stands (old code is never fixed here, and each round words the same finding anew).
+      if (review.preExisting.length) entry.preExisting = review.preExisting.map((line) => line.replace(/^(?:\d+\.|[-*])\s*/, ''));
+      if (review.preExisting.length) out(`Bucket ${id}: ${review.preExisting.length} finding(s) in code this bucket did not change; listed for you, not fixed.`);
+      if (review.blocking > 0 || review.bugs > 0) {
+        entry.lastReview = findings;
+        if (entry.reviewRounds >= MAX_FIX_ROUNDS) return stopAndRestart(`Bucket ${id}: the review still finds problems after ${MAX_FIX_ROUNDS} fix rounds (${review.blocking} blocking, ${review.bugs} [bug]).`, lastText);
+        entry.reviewRounds += 1;
+        out(`Bucket ${id}: review found ${review.blocking} blocking and ${review.bugs} [bug] finding(s); fix round ${entry.reviewRounds}`);
+        const fixed = await callWorker('fixer', `A reviewer read the staged change and found problems (blocking findings and [bug] findings must be fixed; [nit] ones may stay):\n\n${lastText}`);
+        if (fixed) return stopAndRestart(`Bucket ${id}: ${fixed.reason}`, fixed.details);
+        entry.step = 'verify';
+        entry.fixRounds = 0;
+        writeState(root, state);
+        continue;
+      }
+      const self = JSON.stringify(workerFor(orchestrator.workers, 'reviewer').command) === JSON.stringify(orchestrator.workers.builder.command);
+      entry.review = { findings, self, tool: workerFor(orchestrator.workers, 'reviewer').tool, tree: git(root, ['write-tree']).stdout.trim() };
+      const recorded = recordReview(entry.review, '');
+      if (recorded.status !== 0) return stop(`Bucket ${id}: the review could not be recorded.`, `${recorded.stdout}${recorded.stderr}`);
+      if (self) out(`Bucket ${id}: the reviewer runs the same command as the builder, so the review is recorded as a self-review; a gate that wants an independent review will ask for one at push time.`);
+      entry.step = 'commit';
+      writeState(root, state);
+    }
+
+    // 3. Commit (the plan row and the staging were done before the review).
+    if (entry.step === 'commit') {
+      // The review gate checks the staged content against its record, as the interactive factory does before a commit.
+      if (reviewing) {
+        const gate = spawnSync('node', ['scripts/check-review-gate.mjs', '--staged'], { cwd: root, encoding: 'utf8' });
+        if (gate.status !== 0) return stop(`Bucket ${id}: the review gate refused the staged change.`, `${gate.stdout ?? ''}${gate.stderr ?? ''}`);
+      }
+      const commitEnv = { ...process.env, CHANGELOG_BUMP: env.CHANGELOG_BUMP ?? process.env.CHANGELOG_BUMP ?? changelogBump(planExcerpt(planText, id)) ?? 'patch', CHANGELOG_ENTRY: `${env.CHANGELOG_ENTRY ?? process.env.CHANGELOG_ENTRY ?? name} (bucket ${id})` };
+      if (entry.ciFix) {
+        entry.ciFixes = (entry.ciFixes ?? 0) + 1;
+        commitEnv.CHANGELOG_ENTRY = `${env.CHANGELOG_ENTRY ?? process.env.CHANGELOG_ENTRY ?? name} (bucket ${id}, CI fix ${entry.ciFixes})`;
+      }
+      const subject = entry.ciFix ? `${name}: fix CI (factory bucket ${id})` : `${name} (factory bucket ${id})`;
+      const committed = git(root, ['commit', '--quiet', '-m', subject, '-m', `${entry.ciFix ? 'Fixed' : 'Built'} by the script-driven factory. Handoff: ${handoffRelative.replaceAll('\\', '/')}`], commitEnv);
+      if (committed.status !== 0) return stop(`Bucket ${id}: git commit failed (a commit hook refused, or git reported an error).`, `${committed.stdout}${committed.stderr}`);
+      // The commit hook may add a changelog line, so the committed tree is not the reviewed one. When that line is the only
+      // difference, the same review is recorded for the committed tree (the index now equals HEAD); any other difference gets no record.
+      if (reviewing && entry.review?.tree) {
+        const committedTree = git(root, ['rev-parse', 'HEAD^{tree}']).stdout.trim();
+        const differing = committedTree === entry.review.tree ? [] : git(root, ['diff', '--name-only', entry.review.tree, committedTree]).stdout.split(/\r?\n/).filter(Boolean);
+        if (differing.length && differing.every((file) => file === 'CHANGELOG.md')) {
+          const again = recordReview(entry.review, ', plus the changelog line the commit hook added');
+          if (again.status !== 0) out(`Bucket ${id}: the review of the committed tree could not be recorded: ${again.stderr.trim()}`);
+        }
+      }
+      entry.step = 'done';
+      if (entry.ciFix) entry.ciFix = false;
+      else entry.commit = git(root, ['rev-parse', '--short', 'HEAD']).stdout.trim();
+      writeState(root, state);
+      built.push({ id, name, branch: entry.branch });
+      out(`Bucket ${id} ${name}: built and committed on ${entry.branch}`);
+    }
+
+    // 4. The pull request text (local mode: a file; nothing is pushed). One per branch: per bucket in a stack, one for the
+    // whole plan on a single branch, written after its last bucket.
+    const lastOfSingle = layout === 'single' && item === todo.at(-1) && Object.values(state.buckets).every((bucket) => bucket.step === 'done');
+    if (entry.step === 'done' && !entry.prText && (layout !== 'single' || lastOfSingle)) {
+      const ids = layout === 'single' ? Object.keys(state.buckets).filter((key) => state.buckets[key].branch === entry.branch) : [id];
+      const first = state.buckets[ids[0]];
+      const base = first.baseCommit ?? `${first.commit}^`;
+      const facts = prFacts({ root, state, ids, baseline, agentsText, e2eOn, planText });
+      const fileKey = layout === 'single' ? slug(entry.branch.replace(/^factory\//, '')) : String(id).replace(/[^\w.-]+/g, '-');
+      const before = treeFingerprint(root);
+      const failure = await callWorker('writer', [
+        `Write the first part of the pull request text for branch ${entry.branch}: the change from \`${base}\` to HEAD.`,
+        `Read it with \`git log --oneline ${base}..HEAD\` and \`git diff ${base}..HEAD\`, and the handoff file. Output only Markdown, with no code fence around it: a first line \`## <title>\`, then two to four plain sentences on what changed for the user, then only the sections that have something real to say: \`### What's new\`, \`### Behaviour changes\`, \`### Code organisation\`, \`### Dependencies\`.`,
+        'Do not write a Verification, Known gaps, Test plan or token section: the script adds those from what it measured. Change no files.',
+      ].join('\n\n'));
+      if (treeFingerprint(root) !== before) return stop(`Bucket ${id}: the PR text writer changed files; it must only read. Look at git status before running again.`, lastText);
+      const prose = failure ? '' : prosePart(lastText);
+      if (failure || !prose) out(`Bucket ${id}: the PR text summary was not written (${failure?.reason ?? 'the writer printed no "## " title'}); the file has the script's facts only.`);
+      const records = readUsageRecords(root).filter((record) => ids.includes(String(record.bucket)));
+      const text = assemblePrText({ title: ids.map((key) => state.buckets[key].name).join(', '), prose, facts, usage: renderUsage(records) });
+      writeFactoryText(join(root, FACTORY_DIR, `pr-${fileKey}.md`), text);
+      for (const key of ids) state.buckets[key].prText = join(FACTORY_DIR, `pr-${fileKey}.md`);
+      writeState(root, state);
+      out(`Bucket ${id}: PR text in ${join(FACTORY_DIR, `pr-${fileKey}.md`)}`);
+    }
+  }
+  // 5. In pr mode: push the branches and open (or update) one pull request per branch, bottom up.
+  let pushed = [];
+  if (pre.mode === 'pr') {
+    const outcome = pushAndOpen({ root, state, pre, control, pushApproved, host, out });
+    if (outcome.stop) return stop(outcome.stop.reason, outcome.stop.details, outcome.stop.next);
+    pushed = outcome.pushed;
+    // 6. Watch CI, bottom layer first; a red layer goes back to a fixer (the loop in runFactory starts the run again).
+    const ci = await watchCi({ root, state, control, host, out, ciWaitMs, ciTimeoutMs });
+    writeState(root, state);
+    if (ci.stop) return stop(ci.stop.reason, ci.stop.details, ci.stop.next);
+    if (ci.fix) {
+      const [id, entry] = Object.entries(state.buckets).filter(([, bucket]) => bucket.branch === ci.fix.branch).at(-1);
+      Object.assign(entry, { step: 'ci-fix', ciLog: ci.fix.text });
+      writeState(root, state);
+      out(`Bucket ${id}: CI is red on ${ci.fix.branch}; fix attempt ${state.ciAttempts[ci.fix.branch]} of ${control('factory.ciFixAttempts')}.`);
+      return { status: 'ci-fix' };
+    }
+  }
+  const table = writeUsage();
+  if (table) out(`\n${table}`);
+  const summary = finishSummary({ root, state });
+  writeFactoryText(join(root, FACTORY_DIR, 'summary.md'), `${summary}\n`);
+  out(`\n${summary}\n`);
+  out(`Done: ${built.map((item) => `${item.id} ${item.name}`).join(', ') || 'nothing new'}. ${pushed.length ? `Pushed ${pushed.length} branch${pushed.length === 1 ? '' : 'es'} and opened or updated their pull requests; nothing was merged.` : 'Nothing was pushed.'}`);
+  return { status: 'done', built, pushed };
+}
+
+/**
+ * Pushes every finished branch and opens or updates its pull request on GitHub, bottom up: the first branch targets the
+ * branch the run started on, each next one the branch below it. Before any push: the protected-branch check for each
+ * branch, the base must exist on the remote, and with factory.pushConfirm `ask` the run stops with the list until it is
+ * started again with --push-approved. Screenshots are published first when scripts/e2e-shots.mjs is there. Returns
+ * `{ pushed }` or `{ stop: { reason, details, next } }`.
+ */
+export function pushAndOpen({ root, state, pre, control, pushApproved, host, out }) {
+  const branches = [];
+  for (const bucket of Object.values(state.buckets)) if (bucket.step === 'done' && !branches.includes(bucket.branch)) branches.push(bucket.branch);
+  if (!branches.length) return { pushed: [] };
+  // A run started by an older driver did not record its start branch; guessing the default branch could open a pull request
+  // with someone else's commits in it, so it stops instead.
+  if (!state.startBranch) return { stop: { reason: 'The branch this run started on is not recorded (the run began with an older driver), so the base of the first pull request is unknown.', details: '', next: 'What to do next: add "startBranch": "<the branch the run started on>" to .claude/factory/driver-state.json, then start the script again.' } };
+  const start = state.startBranch;
+  const plan = branches.map((branch, index) => {
+    const buckets = Object.entries(state.buckets).filter(([, bucket]) => bucket.branch === branch);
+    const file = buckets.map(([, bucket]) => bucket.prText).find(Boolean);
+    const text = file && existsSync(join(root, file)) ? readFileSync(join(root, file), 'utf8') : '';
+    return { branch, base: index === 0 ? start : branches[index - 1], file, text, title: text.match(/^## (.+)$/m)?.[1]?.trim() || buckets.map(([, bucket]) => bucket.name).join(', '), shots: buckets.flatMap(([id, bucket]) => (bucket.shots?.length ? [{ id, branch }] : [])) };
+  });
+  const missingText = plan.find((item) => !item.text);
+  if (missingText) return { stop: { reason: `The pull request text of ${missingText.branch} is missing, so it cannot be opened.`, details: '' } };
+  for (const item of plan) {
+    if (isProtectedBranch(item.branch, pre.defaultBranch)) return { stop: { reason: `Push refused: ${item.branch} is a protected branch.`, details: '' } };
+  }
+  if (git(root, ['ls-remote', '--exit-code', '--heads', 'origin', start]).status !== 0) {
+    return { stop: { reason: `The base branch ${start} is not on the remote, so the first pull request has nothing to target.`, details: '', next: `What to do next: push ${start} yourself (the script never pushes the branch you started on), then start the script again.` } };
+  }
+  // The commit the run started from must be on the remote base, or the first pull request would carry commits that are
+  // not this plan's (local commits on the start branch that were never pushed).
+  if (state.startCommit) {
+    const fetched = git(root, ['fetch', '--quiet', 'origin', start]);
+    if (fetched.status !== 0 || git(root, ['merge-base', '--is-ancestor', state.startCommit, 'FETCH_HEAD']).status !== 0) {
+      return { stop: { reason: `${start} on the remote does not contain the commit this run started from (${state.startCommit.slice(0, 7)}), so the first pull request would carry commits that are not this plan's.`, details: `${fetched.stderr ?? ''}`, next: `What to do next: push ${start} yourself (the script never pushes the branch you started on), then start the script again.` } };
+    }
+  }
+  const shotsScript = existsSync(join(root, 'scripts', 'e2e-shots.mjs'));
+  state.prs ??= {};
+  // Restack: every upper branch must contain the branch below it (after a CI fix on a lower layer). By merge, never by force.
+  for (const item of plan.slice(1)) {
+    if (git(root, ['merge-base', '--is-ancestor', item.base, item.branch]).status === 0) continue;
+    const back = git(root, ['branch', '--show-current']).stdout.trim();
+    git(root, ['switch', '--quiet', item.branch]);
+    const merged = git(root, ['merge', '--no-edit', '--quiet', item.base]);
+    if (merged.status !== 0) {
+      git(root, ['merge', '--abort']);
+      git(root, ['switch', '--quiet', back]);
+      return { stop: { reason: `Restacking ${item.branch} on ${item.base} gives a merge conflict.`, details: `${merged.stdout}${merged.stderr}`, next: `What to do next: merge ${item.base} into ${item.branch} yourself, then start the script again.` } };
+    }
+    out(`${item.branch}: merged ${item.base} into it (restack by merge, no force-push).`);
+  }
+  // Only branches that differ from the remote are pushed; each push needs the user's yes when factory.pushConfirm is ask.
+  const remoteSha = (branch) => git(root, ['ls-remote', 'origin', `refs/heads/${branch}`]).stdout.split(/\s/)[0] || null;
+  const toPush = plan.filter((item) => remoteSha(item.branch) !== git(root, ['rev-parse', item.branch]).stdout.trim());
+  if (!toPush.length && plan.every((item) => state.prs[item.branch])) {
+    stackPass({ root, state, plan, host, out, start });
+    return { pushed: [] };
+  }
+  if (toPush.length && control('factory.pushConfirm') === 'ask' && !pushApproved) {
+    const list = toPush.map((item) => (state.prs[item.branch]
+      ? `- ${item.branch}: new commits on pull request #${state.prs[item.branch].number} (last: "${git(root, ['log', '-1', '--format=%s', item.branch]).stdout.trim()}")`
+      : `- ${item.branch} -> ${item.base}: "${item.title}"`)).concat(toPush.some((item) => item.shots.length && !state.prs[item.branch]) && shotsScript ? ['- factory-screenshots (the screenshots branch)'] : []).join('\n');
+    return { stop: { reason: 'Waiting for your yes to push (factory.pushConfirm is ask).', details: `These branches would be pushed:\n${list}`, next: 'What to do next: if you agree, start `node scripts/factory-run.mjs --push-approved` (the skill does this after your yes). Nothing has been pushed.' } };
+  }
+  const pushed = [];
+  for (const item of plan) {
+    if (toPush.includes(item)) {
+      const push = git(root, ['push', '-u', 'origin', item.branch]);
+      if (push.status !== 0) return { stop: { reason: `git push of ${item.branch} failed (a pre-push hook refused, or the remote did).`, details: `${push.stdout}${push.stderr}` } };
+      pushed.push(item.branch);
+    }
+    if (state.prs[item.branch]) {
+      if (toPush.includes(item)) out(`${item.branch}: pushed the new commits to pull request ${state.prs[item.branch].url}`);
+      continue;
+    }
+    let body = item.text;
+    // Screenshots: published to their own branch, linked in the text; without the script they stay local and the text says so.
+    for (const shot of item.shots) {
+      const dir = join(FACTORY_DIR, 'shots', String(shot.id).replace(/[^\w.-]+/g, '-'));
+      if (!shotsScript) {
+        body = body.replace('(local, not published).', `(local, not published: scripts/e2e-shots.mjs is missing; they are in ${dir.replaceAll('\\', '/')}/).`);
+        continue;
+      }
+      const published = spawnSync('node', ['scripts/e2e-shots.mjs', 'publish', '--dir', dir, '--subdir', slug(item.branch)], { cwd: root, encoding: 'utf8' });
+      if (published.status !== 0) return { stop: { reason: `Publishing the screenshots of ${item.branch} failed.`, details: `${published.stdout ?? ''}${published.stderr ?? ''}` } };
+      body = body.replace('(local, not published).', `(published to the screenshots branch; not seen in a browser):\n\n${String(published.stdout).trim()}\n`);
+    }
+    const bodyFile = writeFactoryText(join(root, FACTORY_DIR, `pr-body-${slug(item.branch)}.md`), body);
+    const listed = host(['pr', 'list', '--head', item.branch, '--state', 'open', '--json', 'number,url']);
+    let existing = null;
+    try {
+      existing = JSON.parse(listed.stdout || '[]')[0] ?? null;
+    } catch {
+      existing = null;
+    }
+    if (existing) {
+      const edited = host(['pr', 'edit', String(existing.number), '--base', item.base, '--body-file', bodyFile]);
+      if (edited.status !== 0) return { stop: { reason: `Updating pull request #${existing.number} of ${item.branch} failed.`, details: `${edited.stdout ?? ''}${edited.stderr ?? ''}` } };
+      state.prs[item.branch] = { number: existing.number, url: existing.url };
+    } else {
+      const created = host(['pr', 'create', '--base', item.base, '--head', item.branch, '--title', item.title, '--body-file', bodyFile]);
+      const url = String(created.stdout ?? '').match(/https?:\/\/\S+\/pull\/(\d+)/);
+      if (created.status !== 0 || !url) return { stop: { reason: `Opening the pull request of ${item.branch} failed.`, details: `${created.stdout ?? ''}${created.stderr ?? ''}` } };
+      state.prs[item.branch] = { number: Number(url[1]), url: url[0] };
+    }
+    writeState(root, state);
+    out(`${item.branch}: pushed; pull request ${state.prs[item.branch].url} (base ${item.base})`);
+  }
+  stackPass({ root, state, plan, host, out, start });
+  return { pushed };
+}
+
+const STACK_START = '<!-- factory-stack:start -->';
+const STACK_END = '<!-- factory-stack:end -->';
+const STACK_DOCS = 'https://docs.github.com/en/pull-requests/reference/stacked-pull-requests';
+
+/** The "Stack" section of one pull request body: its layer, the other layers and the order to merge them in. */
+export function stackSection(layers, index) {
+  const order = layers.map((layer) => `#${layer.number}`).join(', then ');
+  const rows = layers.map((layer, position) => `| ${position + 1} | #${layer.number} ${layer.title}${position === index ? ' (this pull request)' : ''} |`);
+  return [
+    STACK_START,
+    '## Stack',
+    '',
+    `This pull request is layer ${index + 1} of ${layers.length} of one stack. The layers build on each other, so merge them from the bottom up: ${order}. Each layer targets the branch of the layer below it. How GitHub shows and merges a stack: ${STACK_DOCS}`,
+    '',
+    '| Layer | Pull request |',
+    '|---|---|',
+    ...rows,
+    STACK_END,
+  ].join('\n');
+}
+
+/** The body with the stack section added, or replaced when it has one already (line endings compared as LF). */
+export function withStackSection(body, section) {
+  const text = String(body ?? '').replace(/\r\n/g, '\n');
+  const pattern = new RegExp(`${STACK_START}[\\s\\S]*?${STACK_END}`);
+  return pattern.test(text) ? text.replace(pattern, section) : `${text.replace(/\s+$/, '')}\n\n${section}\n`;
+}
+
+/**
+ * After the pull requests exist: puts the stack section into each body and links the branches into a GitHub stack
+ * (`gh stack link`, which takes the open pull requests of those branches and corrects their bases). All of it is
+ * best effort: the pull requests are already stacked by their base branches, so a failure only says so.
+ */
+function stackPass({ root, state, plan, host, out, start }) {
+  if (plan.length < 2 || !plan.every((item) => state.prs[item.branch])) return;
+  const layers = plan.map((item) => ({ number: state.prs[item.branch].number, title: item.title }));
+  plan.forEach((item, index) => {
+    const number = state.prs[item.branch].number;
+    const viewed = host(['pr', 'view', String(number), '--json', 'body']);
+    let current = '';
+    try {
+      current = JSON.parse(viewed.stdout || '{}').body ?? '';
+    } catch {
+      current = '';
+    }
+    if (viewed.status !== 0) return out(`${item.branch}: could not read pull request #${number}, so its stack section was not added.`);
+    const next = withStackSection(current, stackSection(layers, index));
+    if (next === String(current).replace(/\r\n/g, '\n')) return;
+    const file = writeFactoryText(join(root, FACTORY_DIR, `pr-body-${slug(item.branch)}.md`), next);
+    const edited = host(['pr', 'edit', String(number), '--body-file', file]);
+    if (edited.status !== 0) out(`${item.branch}: could not add the stack section to pull request #${number}.`);
+  });
+  const branches = plan.map((item) => item.branch);
+  if (state.stack?.linked && JSON.stringify(state.stack.branches) === JSON.stringify(branches)) return;
+  const linked = host(['stack', 'link', '--base', start, ...branches]);
+  if (linked.status === 0) {
+    state.stack = { linked: true, branches };
+    writeState(root, state);
+    out(`Linked ${branches.length} pull requests into a GitHub stack (gh stack link).`);
+  } else {
+    const why = `${linked.stderr ?? ''}${linked.stdout ?? ''}`.trim().split(/\r?\n/)[0] || `exit ${linked.status}`;
+    out(`The pull requests are stacked by their base branches but not linked as a GitHub stack: gh stack link failed (${why}). To link them by hand: gh stack link --base ${start} ${branches.join(' ')}`);
+  }
+}
+
+// Words in a CI log that mean a person outside the run has to approve something (a protected environment, a first-time
+// contributor's workflow): no fixer can do that.
+const OUTSIDE_APPROVAL = /waiting for (?:an? )?approval|requires? approval|approval (?:is )?required|awaiting approval|review deployments/i;
+
+/**
+ * Watches the CI of every pull request, bottom up, with `gh pr checks --watch`, judged by the exit code. No checks: wait
+ * once (`ciWaitMs`) and look again; still none means there is no CI to watch. Red: count one attempt for that branch
+ * (cap: factory.ciFixAttempts; 0 = report only), read the failed log (`gh run view <id> --log-failed`, cleaned) and return
+ * `{ fix: { branch, text } }` for the lowest red layer. Returns `{}` when everything is green or has no CI, or `{ stop }`.
+ */
+export async function watchCi({ root, state, control, host, out, ciWaitMs = 60000, ciTimeoutMs = 3600000 }) {
+  const order = [];
+  for (const bucket of Object.values(state.buckets)) if (state.prs?.[bucket.branch] && !order.includes(bucket.branch)) order.push(bucket.branch);
+  state.ci ??= {};
+  state.ciAttempts ??= {};
+  const noChecks = (result) => /no checks reported/i.test(`${result.stdout ?? ''}${result.stderr ?? ''}`);
+  for (const branch of order) {
+    const { number, url } = state.prs[branch];
+    let result = host(['pr', 'checks', String(number), '--watch', '--interval', '10'], ciTimeoutMs);
+    if (noChecks(result)) {
+      await new Promise((resolve) => { setTimeout(resolve, ciWaitMs); });
+      result = host(['pr', 'checks', String(number), '--watch', '--interval', '10'], ciTimeoutMs);
+    }
+    if (noChecks(result)) {
+      state.ci[branch] = 'none';
+      out(`${branch}: no CI checks reported for ${url}, so there is no CI to watch.`);
+      continue;
+    }
+    if (result.error?.code === 'ETIMEDOUT' || result.signal) return { stop: { reason: `The CI of ${url} did not finish within ${Math.round(ciTimeoutMs / 60000)} minutes.`, details: '', next: 'What to do next: look at the run on GitHub, then start the script again; it goes on watching.' } };
+    if (result.status === 0) {
+      state.ci[branch] = 'green';
+      out(`${branch}: CI is green (${url}).`);
+      continue;
+    }
+    state.ci[branch] = 'red';
+    // The failed log: the run id comes from the link of a failing check.
+    let log = '';
+    try {
+      const checks = JSON.parse(host(['pr', 'checks', String(number), '--json', 'name,state,link']).stdout || '[]');
+      const failing = checks.filter((check) => /fail|error|cancel/i.test(check.state ?? ''));
+      const runId = failing.map((check) => String(check.link ?? '').match(/\/actions\/runs\/(\d+)/)?.[1]).find(Boolean);
+      log = `Failing checks: ${failing.map((check) => check.name).join(', ') || '(not named)'}\n\n`;
+      if (runId) log += cleanCiLog(host(['run', 'view', runId, '--log-failed']).stdout ?? '', { lines: 60 });
+    } catch {
+      log += cleanCiLog(`${result.stdout ?? ''}${result.stderr ?? ''}`, { lines: 60 });
+    }
+    if (OUTSIDE_APPROVAL.test(log) || OUTSIDE_APPROVAL.test(`${result.stdout ?? ''}`)) return { stop: { reason: `The CI of ${url} waits for an approval from outside the run.`, details: log, next: 'What to do next: approve or start the run on GitHub yourself, then start the script again; it goes on watching.' } };
+    const cap = Number(control('factory.ciFixAttempts'));
+    const used = state.ciAttempts[branch] ?? 0;
+    if (!(cap > 0) || used >= cap) {
+      return { stop: { reason: cap > 0 ? `CI is still red on ${url} after ${used} fix attempt${used === 1 ? '' : 's'} (factory.ciFixAttempts is ${cap}).` : `CI is red on ${url}; factory.ciFixAttempts is 0, so the script only reports it.`, details: log, next: 'What to do next: read the log above and fix it yourself, or raise factory.ciFixAttempts, then start the script again.' } };
+    }
+    state.ciAttempts[branch] = used + 1;
+    return { fix: { branch, text: `The CI of pull request ${url} (branch ${branch}) is red. Fix the cause on this branch so the checks pass; the log below is cleaned and shortened.\n\n${log}` } };
+  }
+  return {};
+}
+
+/**
+ * The script's own verdict on a bucket after a worker call: `ok`, `blocked` (the worker asked a question), `fix` (send a
+ * fixer the text) or `stop` (nothing a worker can fix).
+ */
+function assess({ root, handoff, agentsText, baseline, planText, id, e2eOn, skip = [] }) {
+  if (!existsSync(handoff)) return { kind: 'stop', reason: `the worker finished without writing its handoff file (${handoff}).`, details: '' };
+  const text = readFileSync(handoff, 'utf8');
+  const blocked = text.match(/^Status:\s*blocked:?\s*(.*)$/im);
+  if (blocked) return { kind: 'blocked', question: blocked[1].trim() || '(no question given)', details: text };
+  const flaws = handoffProblems(text);
+  if (flaws.length) return { kind: 'fix', summary: 'the handoff file', text: `The handoff file is not usable:\n${flaws.join('\n')}` };
+
+  const failing = [];
+  for (const name of CHECKS) {
+    const command = projectCommands(agentsText)[name];
+    if (!command) continue;
+    const result = spawnSync(command, { cwd: root, shell: true, encoding: 'utf8', timeout: 600000 });
+    const exit = result.status ?? 1;
+    const before = baseline?.commands?.[name]?.exit ?? 0;
+    if (exit !== 0 && before === 0) failing.push({ command, exit, output: `${result.stdout ?? ''}${result.stderr ?? ''}` });
+  }
+  // The commands of the bucket's "Verify by" line (the rest of that line is the reviewer's checklist). A command the script
+  // already ran as a check, or runs below as the e2e test, is not run twice.
+  const e2eRuns = e2eOn && bucketE2e(planText, id);
+  const already = new Set([...CHECKS.map((name) => projectCommands(agentsText)[name]), e2eRuns ? e2eCommand(agentsText) : null].filter(Boolean).map((command) => command.trim()));
+  for (const command of verifyBy(planExcerpt(planText, id)).commands) {
+    if (failing.length) break;
+    if (already.has(command)) continue;
+    const result = spawnSync(command, { cwd: root, shell: true, encoding: 'utf8', timeout: 600000 });
+    const exit = result.status ?? 1;
+    if (exit !== 0) failing.push({ command: `${command} (from "Verify by")`, exit, output: `${result.stdout ?? ''}${result.stderr ?? ''}` });
+  }
+  if (failing.length) {
+    const body = failing.map((item) => `$ ${item.command}  (exit ${item.exit})\n${cleanCiLog(item.output, { lines: 40 })}`).join('\n\n');
+    return { kind: 'fix', summary: failing.map((item) => item.command).join(', '), text: body };
+  }
+
+  // The end-to-end test, after the unit checks pass, with fresh screenshots kept per bucket.
+  let shots = [];
+  let ranE2e = null;
+  if (e2eRuns) {
+    const command = e2eCommand(agentsText);
+    if (!command) return { kind: 'halt', reason: 'the bucket says E2E: yes and tests.e2e is on, but AGENTS.md names no e2e command (a command line ending in `# e2e`).', details: '' };
+    const outDir = join(root, E2E_OUT);
+    if (existsSync(outDir)) for (const file of readdirSync(outDir)) if (/\.png$/i.test(file)) rmSync(join(outDir, file), { force: true });
+    const result = spawnSync(command, { cwd: root, shell: true, encoding: 'utf8', timeout: 1200000 });
+    const exit = result.status ?? 1;
+    const output = `${result.stdout ?? ''}${result.stderr ?? ''}`;
+    if (exit !== 0) {
+      const missing = missingPlatform(output);
+      if (missing) return { kind: 'halt', reason: `the end-to-end test cannot run on this machine: ${missing} is missing.`, details: cleanCiLog(output, { lines: 40 }) };
+      return { kind: 'fix', summary: `${command} (end-to-end)`, text: `$ ${command}  (exit ${exit}, the end-to-end test)\n${cleanCiLog(output, { lines: 60 })}` };
+    }
+    const shotsDir = join(root, FACTORY_DIR, 'shots', String(id).replace(/[^\w.-]+/g, '-'));
+    rmSync(shotsDir, { recursive: true, force: true });
+    const pngs = existsSync(outDir) ? readdirSync(outDir).filter((file) => /\.png$/i.test(file)) : [];
+    if (pngs.length) mkdirSync(shotsDir, { recursive: true });
+    for (const file of pngs) copyFileSync(join(outDir, file), join(shotsDir, file));
+    ranE2e = command;
+    shots = pngs.map((file) => join(FACTORY_DIR, 'shots', String(id).replace(/[^\w.-]+/g, '-'), file));
+  }
+
+  // The part of the handoff from "Changed:" up to the next section label.
+  const from = text.search(/^Changed:/m);
+  const rest = from === -1 ? '' : text.slice(from);
+  const next = rest.slice(1).search(/^(Ran|Done when|Notes|Status):/m);
+  const listed = (next === -1 ? rest : rest.slice(0, next + 1)).replaceAll('\\', '/');
+  const unlisted = bucketFiles(root, skip).filter((file) => !listed.includes(file.replaceAll('\\', '/')));
+  // A handoff that leaves out a changed file is a paperwork problem, not a failed build: a fixer corrects the handoff (or undoes a
+  // change that should not be there), so the bucket is not built again.
+  if (unlisted.length) {
+    return {
+      kind: 'fix',
+      summary: `the handoff does not list ${unlisted.length} changed file${unlisted.length === 1 ? '' : 's'}`,
+      text: `The handoff file does not list these changed files:\n${unlisted.map((file) => `- ${file}`).join('\n')}\n\nList each one in a Changed line by its full path from the project folder; a short form such as "en.json, pl.json" does not count. If one of them is a change that should not be there, undo it instead. Then write the handoff file again (the whole report).`,
+    };
+  }
+  return { kind: 'ok', shots, e2eCommand: ranE2e };
+}
+
+// ---- Command line ----------------------------------------------------------------------------------------------
+
+/**
+ * `--root <dir>` (default: the current folder) and `--local`: run in local mode this once, whatever factory.mode says
+ * (the same as FACTORY_MODE=local, without setting a variable, which some permission setups refuse). `--sources-only` reads and
+ * saves the design sources (the Sources line, .claude/sources.json) and builds nothing.
+ */
+export function parseArgs(argv, env = process.env) {
+  const at = argv.indexOf('--root');
+  const root = at !== -1 && argv[at + 1] ? argv[at + 1] : process.cwd();
+  return { root, env: argv.includes('--local') ? { ...env, FACTORY_MODE: 'local' } : env, pushApproved: argv.includes('--push-approved'), sourcesOnly: argv.includes('--sources-only') };
+}
+
+async function main(argv) {
+  const result = await runFactory(parseArgs(argv));
+  return result.status === 'done' ? 0 : 1;
+}
+
+/** True when started directly, also through a symlink or a short Windows path (see the other shipped scripts). */
+function startedDirectly() {
+  try {
+    return realpathSync.native(process.argv[1]) === realpathSync.native(fileURLToPath(import.meta.url));
+  } catch {
+    return false;
+  }
+}
+
+if (process.argv[1] && startedDirectly()) {
+  main(process.argv.slice(2)).then((code) => {
+    process.exitCode = code;
+  });
+}

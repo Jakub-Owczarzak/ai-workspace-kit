@@ -23,8 +23,40 @@ the current bucket's "Done when") to check a change against what was agreed.
 **Assumptions** (not yet verified)
 - <assumption>
 
+**Sources** (optional: where the exact numbers of a design live; never copy a design's numbers into this plan)
+- Sources: <for Figma read with a token: `figma <fileKey> nodes <id>, <id>`; the factory reads them before the first bucket (needs `FIGMA_TOKEN`) and saves `design/figma-spec.json`. For an MCP server and its exact calls, list them in `.claude/sources.json`; the factory saves the raw results under `design/sources/`>
+
 **Top risks and unknowns**
 - <risk>
+
+## Decision policy
+
+Questions that come up during the run are answered from this section, not by asking the owner. It is written with the owner while
+planning and approved once with the plan. A worker that meets a minor question applies the rule, records it on a `Notes:` line
+of its handoff as `Decision: <question> -> <choice> (rule: <which>)`, and goes on; the pull request lists every such decision
+under Known gaps for the owner to read at the merge.
+
+**Source order for any value** (the first that has it wins): saved design values (`design/figma-spec.json`, `design/sources/`),
+the reference images, the written spec (a README, this plan), then the code that already exists.
+
+**Minor questions the run answers itself**
+- A written number differs from a saved value: use the saved value.
+- A value is in no saved source: use the reference image, then the README, then the closest existing token; mark it unverified.
+- A name, file location or small structure the plan does not fix: follow the pattern the repo already has.
+- An icon or asset the design uses and the plan does not list: create it from the design pack, in the same pattern as the others.
+- A stray untracked file left by an earlier run: leave it alone and list it.
+- The screenshots of a bucket that ran e2e are published with `node scripts/e2e-shots.mjs publish` to the images-only branch `factory-screenshots`: that push is part of the run and not "another branch", and a pull request shows its bucket's screenshots.
+- <the owner's own rules for this project>
+
+**Hard stops** (the only reasons to stop and ask the owner; never answered by the run itself)
+- Spending past the budget.
+- Anything that touches the default branch, force-pushes, merges a pull request, or deletes files outside the run's own output.
+- A missing credential or login.
+- The design sources could not be saved (a `Sources:` stop of the sources step, or no `design/sources/` although `.claude/sources.json` names a source): never build without the saved design values, and never treat this as a minor question.
+- A product decision the plan and the saved sources do not settle and that changes what is built (scope, a new feature, behaviour).
+- A conflict between two saved values, or between a saved value and a constraint above.
+- A check that still fails after the allowed fix rounds.
+- <anything else the owner wants to decide personally>
 
 ## Bucket map
 
@@ -45,6 +77,7 @@ factory refuses a bucket that has none. Blocks start with `**Bucket <id>: <name>
 - Verify by: <test, command, demo or review method>
 - TDD: <yes | no> (yes when the acceptance criteria are fixed here and a mistake is costly)
 - E2E: <yes | no> (yes when the bucket changes what a user sees or does and `tests.e2e` is not off; the factory runs e2e tests and takes screenshots only for `yes`)
+- Design: <optional: the folder of the reference images when the bucket implements a design, one image per viewport and theme named like `web-1440-light.png`; add `(screenshots: home-*, hero-*)` to limit which e2e screenshots count. Needs `E2E: yes`. The factory pairs every screenshot with its reference and the review must compare each pair>
 - Review focus: <optional: failure modes this plan implies that no step tests>
 - Consumes / Produces: <optional: what this bucket needs from earlier buckets and hands to later ones>
 - Risks and open questions: <bullets>

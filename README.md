@@ -65,7 +65,7 @@ add it later, run step 2 again and answer yes.
 
 Then, with an approved `PLAN.md`, start it by hand with `/wk-run-factory` (Codex: `$wk-run-factory`). It builds,
 verifies, reviews and commits each bucket; in `pr` mode it also pushes feature branches, opens the pull requests and
-watches CI. It never merges. Details and what is proven: [`docs/factory.md`](docs/factory.md).
+watches CI. It never merges. Details, proof and the script-driven `/wk-run-factory-driver`: [`docs/factory.md`](docs/factory.md).
 
 **6. Optional: end-to-end tests and screenshots** (works with the factory on or off). Paste:
 
@@ -122,7 +122,7 @@ Every other feature and setting, which ones the factory turns on and locks, and 
 | What the kit is, why it exists, the kit at a glance | [docs/concepts.md](docs/concepts.md) |
 | The workflow from install to a released change, and the skills | [docs/workflow-steps.md](docs/workflow-steps.md) |
 | Solo, team and org: [flow diagrams](docs/profile-flows.md#the-flow-in-each-profile-what-is-automated-what-needs-you) (each step, who does it, what blocks, where you decide) | [docs/profile-flows.md](docs/profile-flows.md) |
-| The factory (agents carry a plan to pull requests) | [docs/factory.md](docs/factory.md) |
+| The factory (agents carry a plan to pull requests), the clean start that cuts its token use, and a run that needs no person between plan and merge (autonomous mode, how a design's numbers are saved) | [docs/factory.md](docs/factory.md), [docs/clean-start.md](docs/clean-start.md), [docs/autonomous-mode.md](docs/autonomous-mode.md), [docs/design-sources.md](docs/design-sources.md) |
 | Install in detail, uninstall, updating the kit | [docs/install-and-update.md](docs/install-and-update.md) |
 | Design principles, how it was checked, what is not proven, what is not in the kit | [docs/design-and-evidence.md](docs/design-and-evidence.md) |
 | Where each file lives in the kit, and the glossary | [docs/reference.md](docs/reference.md) |

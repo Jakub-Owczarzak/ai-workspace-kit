@@ -17,7 +17,7 @@ A **variant** is a profile (**Solo**, **Team** or **Org**), with or without the 
 
 **How you change things.** Every ✅ and ⬜ row is yours to switch. A *feature* (option) is chosen in the setup questions, or later by editing the `enabled` list in `.claude/workspace-kit/choices.json` and running `node .claude/workspace-kit/bin/cli.mjs apply --choices .claude/workspace-kit/choices.json`. A *setting* (control) is changed with `overrides` in `.claude/workflow.json` (for example `"factory.mode": "pr"`), or for one command with the environment variable in the last column (for example `FACTORY_MODE=pr`). The *fixed safeguards* below are not settings.
 
-<details><summary>Features you can switch on or off (37)</summary>
+<details><summary>Features you can switch on or off (44)</summary>
 
 **Rules**
 
@@ -49,6 +49,8 @@ A **variant** is a profile (**Solo**, **Team** or **Org**), with or without the 
 | Manage the setup (this prompt) (`skill.manage-workspace`) *new in 0.5.0* | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |   |
 | End-to-end tests and screenshots (`skill.e2e-tests`) | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | `check.e2e-shots` |
 | Run the factory (`skill.run-factory`) | ⬜ | ⬜ | ⬜ | ✅ | ✅ | ✅ | `factory-core`, `review-gate`, `skill.pr-description` |
+| Run the script-driven factory (experimental) (`skill.run-factory-driver`) *new in 0.6.0* | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | `factory-driver` |
+| Run the script-driven factory on a local model (experimental) (`skill.run-factory-driver-local`) *new in 0.6.0* | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | `factory-driver`, `check.local-llm-check` |
 
 **Hooks and CI**
 
@@ -65,6 +67,9 @@ A **variant** is a profile (**Solo**, **Team** or **Org**), with or without the 
 | Review gate (`review-gate`) | ✅ | ✅ | ✅ | 🔒 | 🔒 | 🔒 |   |
 | Reviewer guard: keep the reviewer read-only (`check.reviewer-guard`) *new in 0.4.0* | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | `review-gate` |
 | Factory guard and builder (`factory-core`) | ⬜ | ⬜ | ⬜ | 🔒 | 🔒 | 🔒 | `check.static` |
+| Script-driven factory (experimental) (`factory-driver`) *new in 0.6.0* | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | `factory-core` |
+| Token consumption watcher (`check.token-watcher`) *new in 0.6.0* | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ |   |
+| Local model server check (`check.local-llm-check`) *new in 0.6.0* | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ |   |
 | Screenshot helper (`check.e2e-shots`) | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ |   |
 | Config checks (`check.static`) | ✅ | ✅ | ✅ | 🔒 | 🔒 | 🔒 |   |
 | Claude-powered checks (`check.claude`) | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | `check.static` |
@@ -74,6 +79,8 @@ A **variant** is a profile (**Solo**, **Team** or **Org**), with or without the 
 
 | Feature | Solo | Team | Org | Factory Solo | Factory Team | Factory Org | Needs |
 |---|:-:|:-:|:-:|:-:|:-:|:-:|---|
+| Example worker file for a local model (experimental) (`factory-driver-local-preset`) *new in 0.6.0* | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | `factory-driver` |
+| Worker file with Claude Code workers (experimental) (`factory-driver-claude-config`) *new in 0.6.0* | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | `factory-driver` |
 | Plan mode as the session default (`setting.plan-mode-default`) | ⬜ | ✅ | ✅ | ⬜ | ✅ | ✅ |   |
 | Keep the kit folder out of searches (`setting.search-ignore`) *new in 0.5.0* | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |   |
 | PLAN.md (`template.plan-file`) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |   |

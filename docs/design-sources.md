@@ -1,0 +1,93 @@
+# Design sources: the exact numbers of a design, saved before the run
+
+A design's numbers (sizes, positions, font sizes, letter spacing, colours) must reach the builders exactly as the design tool
+holds them. Numbers that pass through a person's or a model's words drift: a letter spacing that Figma stores as a percent was
+read as pixels, and the width of a column was read as the width of the phone inside it. So the script-driven factory
+(`scripts/factory-run.mjs`) reads the numbers itself, before the first bucket, saves them unchanged, and tells every worker to
+take its numbers from the saved files.
+
+A project that declares no source is not affected.
+
+## Two ways to declare a source
+
+### 1. A Figma file, read with a token (`scripts/figma-spec.mjs`)
+
+Add one line to the plan's Intent Anchor:
+
+```
+- Sources: figma <fileKey> nodes 89:23016, 0:1
+```
+
+The script reads those nodes from the Figma REST API with the `FIGMA_TOKEN` environment variable (a personal access token that
+can read the file: Figma, Settings, Security, Personal access tokens, scope `file_content:read`). It never prints or stores the
+token. No model is involved. The result is `design/figma-spec.json`: every node's size and position (relative to its parent),
+fill, radius and auto layout, and every text style with its font, size, line height and letter spacing **in pixels as Figma
+renders it** (the variables API and the Figma UI show letter spacing as a percent of the font size).
+The raw answer is kept in `.claude/factory/figma-raw.json`.
+
+### 2. Any MCP server, through a short worker (`scripts/mcp-capture.mjs`)
+
+List the server and the exact calls in `.claude/sources.json` (commit it):
+
+```json
+{ "sources": [ {
+  "name": "figma",
+  "url": "https://mcp.figma.com/mcp",
+  "instructions": "Call create_session first and pass its sessionId to every file tool.",
+  "calls": [
+    { "tool": "get_metadata", "args": { "fileKey": "...", "nodeId": "72:19984" }, "file": "mobile-360-light.txt" }
+  ]
+} ] }
+```
+
+For each call the script starts one short worker (the `sources` worker, which falls back to the `builder` in
+`.claude/orchestrator.json`) in a fresh process. The worker only makes the call. The script reads what the server returned from
+the worker's own output, checks it (not empty, not an error, and for Figma metadata the frames are all closed), saves it, and
+tries a call at most twice. When every call is done the captures are published unchanged under `design/sources/<name>/`
+with an `index.json` that says what was asked and what came back (size and SHA-256).
+
+**A node the server calls too large.** For a big frame `get_design_context` answers with an outline only (positions and sizes, no
+fills, no text styles) and ends with a sentence that the design was too large. The script does not save that as the values of the
+node. It keeps the outline exactly as returned, marks it `sparse` in `index.json`, and asks for each direct part of the node with
+its own call (saved as `<file>--<node id>.txt`, with its `parent` in the index). A part that is an outline too is split the same
+way, down to 6 levels and at most 100 extra calls per source (the first real run needed more than 3 levels: a phone mockup inside the
+hero whose screen holds a large table; and more than 60 calls). A component instance with no parts of its own that is named like one
+already asked for (the rows of a table, the pills of a tab bar) is asked for once: the first stands for its twins, and the others are
+listed as `skippedParts` in the index, because their structure and values are the same and their text is in the reference images. Two things stay missing and the run says so: the own fill, padding,
+radius and border of an outline node (the server returns them only with the whole node; the index says `ownValuesSaved: false`).
+Builders are told not to guess those. To get them, add the node as its own, smaller call in `.claude/sources.json`.
+
+How the server reaches the worker, and where the raw result is read:
+
+| Worker | The server is given through | The raw result is read from |
+|---|---|---|
+| Claude Code (`-p --output-format stream-json`) | the clean-start MCP file (`.claude/factory/clean/mcp-sources.json`) and `--allowedTools mcp__<name>` | the `tool_result` blocks of the stream |
+| OpenCode (`run --format json`) | `OPENCODE_CONFIG_CONTENT` (`mcp.servers.<name>`), which Unsloth's own settings leave alone | the first output line of the `execute` call: the return value, as JSON |
+| Any other | nothing: put the server in the worker's own command | either shape above |
+
+## What the workers are told
+
+Every worker prompt (except the PR text writer) gets a section "Exact design values": the saved files, every text style with its
+numbers, and the rule: take every number from these files, never from the plan, a README or memory; the order when sources
+disagree is saved values, then the reference images, then written text; a written number that differs from a saved value is a
+note in the handoff, not a reason to stop. The reviewer checks the code's numbers against the saved values and reports a
+difference as a blocking finding.
+
+## The one stop before the first bucket
+
+A run stops once, before any bucket, when a declared source cannot be read: no `FIGMA_TOKEN`, a token Figma rejects, a server
+that is not logged in or returns nothing twice, or an outline whose parts cannot be asked for (too deep, no part to ask for, more
+than 60 extra calls). The report says what to do. Calls already captured are kept.
+
+- **Logins need a person once per machine.** Create the token, or log in to the server for the worker tool: Claude Code: run
+  `claude`, `/mcp`, Authenticate (the claude.ai connectors are off in a clean start, so the server needs its own login);
+  OpenCode: `opencode mcp add <name> --url <url>` then `opencode mcp auth <name>`. After that every run is automatic.
+- **Cost of tools in a small window.** A Figma server's tool list alone is large (about 45 tools). A short retrieval worker
+  per call keeps that out of the builders' context.
+
+## What it does not do
+
+- It does not decide what the numbers mean. `get_metadata` gives sizes and positions only; fonts and letter spacing come from
+  `get_design_context` (computed pixels, per node) or from the REST reader. A variable's unit can differ from the unit it
+  renders in, so list the calls that return what is rendered.
+- It does not repair a design whose own numbers are inconsistent.

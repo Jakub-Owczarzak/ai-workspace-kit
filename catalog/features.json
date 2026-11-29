@@ -84,13 +84,32 @@
       "group": "factory",
       "title": "The factory: automatic delivery after the plan",
       "what": "After you approve the plan, agents build, test, review and commit it without further prompts, one fresh builder per bucket.",
-      "impact": "on: runs locally and stops before any push. pr: also pushes feature branches, opens the pull request or a stack, watches CI and fixes a red run up to the CI fix limit. pr-watch: the same, but it only watches CI and reports. Nothing is ever merged or deployed.",
+      "impact": "on: runs locally and stops before any push. pr: also pushes feature branches, opens the pull request or a stack, watches CI and fixes a red run up to the CI fix limit. pr-watch: the same, but it only watches CI and reports. script-driven (experimental): installs a script that carries the plan through build, checks and commit and starts a worker (a paid model such as Claude Code, or a local one) only for each build, fix and review step; it needs .claude/orchestrator.json; in local mode (the level's default) it never pushes, and with factory.mode pr it pushes the branches and opens GitHub pull requests. Nothing is ever merged or deployed.",
       "options": ["factory-core", "skill.run-factory"],
       "controls": { "factory.mode": { "on": "local", "off": "off" } },
       "levels": {
         "pr": { "controls": { "factory.mode": "pr", "factory.ciFixAttempts": "default" }, "note": "pr mode pushes feature branches and opens pull requests on your code host, and fixes red CI runs up to the CI fix limit. It never merges or deploys. factory.pushConfirm decides whether it asks before each push" },
-        "pr-watch": { "controls": { "factory.mode": "pr", "factory.ciFixAttempts": 0 }, "note": "pr mode pushes feature branches and opens pull requests on your code host. With the CI fixer off it only watches CI and reports. It never merges or deploys" }
+        "pr-watch": { "controls": { "factory.mode": "pr", "factory.ciFixAttempts": 0 }, "note": "pr mode pushes feature branches and opens pull requests on your code host. With the CI fixer off it only watches CI and reports. It never merges or deploys" },
+        "script-driven": { "options": ["factory-driver", "factory-driver-claude-config", "skill.run-factory-driver"], "note": "experimental: adds the skill /wk-run-factory-driver and the script scripts/factory-run.mjs it starts, which runs the approved plan through build, checks and commit and starts a worker only for each model step, and its worker file .claude/orchestrator.json with Claude Code workers that start clean (docs/clean-start.md; created once, never replaced). It starts in local mode, where it never pushes and writes the pull request text to files; set factory.mode to pr to let it push the branches and open GitHub pull requests (it asks first when factory.pushConfirm is ask; GitLab not yet). The interactive factory stays installed and unchanged. Turning the factory off removes the script too" }
       }
+    },
+    {
+      "id": "local-llm-orchestrator",
+      "group": "factory",
+      "title": "Local LLM workers for the script-driven factory (experimental)",
+      "what": "An example worker file that lets the script-driven factory use a local model through OpenCode, a script that checks the local model server before a run, and the skill /wk-run-factory-driver-local that runs that check and then starts the factory. It needs the script-driven level of the factory (the script).",
+      "impact": "Installs one example file, .claude/orchestrator.opencode.example.json, the check scripts/local-llm-check.mjs (one GET request to the server address in .claude/orchestrator.json; no prompt is sent and the key is never printed), the skill, and the script-driven script if it is not there yet. You copy the example to .claude/orchestrator.json and fill in the placeholders. Experimental: one live run with a local Qwen on a tiny project; a 32K window was just big enough for one small bucket (32.4K tokens used), so expect trouble with larger buckets. Your existing factory is not changed.",
+      "options": ["factory-driver-local-preset", "check.local-llm-check", "skill.run-factory-driver-local"],
+      "controls": {}
+    },
+    {
+      "id": "token-consumption-watcher",
+      "group": "factory",
+      "title": "Token consumption watcher",
+      "what": "Counts the model turns and tokens of each step of a run (main session, builder, reviewer) and adds a small table to the pull request text.",
+      "impact": "Installs one script that reads the Claude Code session logs on your machine. The PR description skill adds its table to the PR text (token counts and the tool name, visible to anyone who can see the PR). It never changes how the factory works. Only Claude Code is measured and tested; work done by other tools is not counted.",
+      "options": ["check.token-watcher"],
+      "controls": {}
     },
     {
       "id": "planning-gate",

@@ -1,7 +1,7 @@
 // Run: node --test factory-guard.test.mjs
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -178,6 +178,27 @@ describe('bucketPlanProblems', () => {
     assert.doesNotMatch(FILLED_PLAN, /Bucket 1:/);
     assert.deepEqual(bucketPlanProblems(FILLED_PLAN), []);
   });
+
+  describe('designs', () => {
+    const plan = (lines) => `## Bucket map\n\n| # | Bucket | Output | Status |\n|---|---|---|---|\n| 5 | Hero | x | todo |\n\n## Current bucket\n\n**Bucket 5: Hero**\n- Done when: the hero matches.\n${lines}`;
+    it('asks for a Design line when the bucket names design images without one (the plan of the experiment)', () => {
+      const problems = bucketPlanProblems(plan('- E2E: yes\n- Verify by: the reviewer compares `e2e-out/hero-web-1440-light.png` with `design/home/hero-mockup.png`.\n'));
+      assert.equal(problems.length, 1);
+      assert.match(problems[0], /Bucket 5 \(Hero\) names design images but has no "Design: <folder>" line/);
+    });
+    it('accepts a bucket with a Design line and E2E: yes, with or without a screenshot filter', () => {
+      assert.deepEqual(bucketPlanProblems(plan('- Design: design/home\n- E2E: yes\n- Verify by: `design/home/web-1440-light.png`\n')), []);
+      assert.deepEqual(bucketPlanProblems(plan('- Design: design/home (screenshots: home-*, hero-*)\n- E2E: yes\n')), []);
+    });
+    it('asks for E2E: yes when a bucket has a Design line but would make no screenshots', () => {
+      const problems = bucketPlanProblems(plan('- Design: design/home\n- E2E: no\n'));
+      assert.equal(problems.length, 1);
+      assert.match(problems[0], /has a "Design:" line but is not marked "E2E: yes"/);
+    });
+    it('says nothing about a bucket that mentions no design image and has no Design line', () => {
+      assert.deepEqual(bucketPlanProblems(plan('- Verify by: `npm test`\n')), []);
+    });
+  });
 });
 
 describe('bucketE2e', () => {
@@ -334,6 +355,34 @@ describe('projectCommands and recordBaseline', () => {
 });
 
 describe('planExcerpt, handoffPath and handoffProblems', () => {
+  const WITH_POLICY = '# Plan: a thing\n\n## Intent Anchor\n\n**Goal:** Ship the thing.\n\n## Decision policy\n\n**Source order:** saved values first.\n\n**Hard stops**\n- the budget\n\n## Bucket map\n\n| # | Bucket | Output | Status |\n|---|---|---|---|\n| 1 | Alpha | a | todo |\n| 2 | Beta | b | todo |\n\n## Current bucket\n\n**Bucket 1: Alpha**\nDone when: a works\n\n**Bucket 2: Beta**\nDone when: b works\n';
+
+  it('planExcerpt carries the Decision policy: after the anchor and before the buckets, and not into the anchor', async () => {
+    const { decisionPolicyText } = await import('./factory-guard.mjs');
+    const all = planExcerpt(WITH_POLICY);
+    assert.ok(all.indexOf('Ship the thing.') < all.indexOf('saved values first.'));
+    assert.ok(all.indexOf('- the budget') < all.indexOf('Bucket 1: Alpha'));
+    assert.match(decisionPolicyText(WITH_POLICY), /^## Decision policy\n[\s\S]*- the budget$/);
+    assert.doesNotMatch(decisionPolicyText(WITH_POLICY), /Bucket map|Ship the thing/);
+  });
+
+  it('planExcerpt of one bucket has the policy and that bucket, and not the anchor or another bucket', () => {
+    const one = planExcerpt(WITH_POLICY, '2');
+    assert.match(one, /\*\*Source order:\*\* saved values first\./);
+    assert.match(one, /Bucket 2: Beta/);
+    assert.doesNotMatch(one, /Ship the thing|Bucket 1: Alpha/);
+  });
+
+  it('planExcerpt is unchanged for a plan without a policy, and the policy text is empty', async () => {
+    const { decisionPolicyText } = await import('./factory-guard.mjs');
+    const plain = WITH_POLICY.replace(/## Decision policy[\s\S]*?(?=## Bucket map)/, '');
+    assert.equal(decisionPolicyText(plain), '');
+    assert.doesNotMatch(planExcerpt(plain), /Decision policy/);
+    assert.match(planExcerpt(plain), /Ship the thing\.[\s\S]*Bucket 1: Alpha/);
+    assert.equal(decisionPolicyText(''), '');
+    assert.equal(decisionPolicyText(undefined), '');
+  });
+
   it('planExcerpt names a pending bucket that has no written plan', () => {
     const plan = FILLED_PLAN.replace('**Bucket 3b: Skill**\n- Done when: the skill runs once for real.\n', '');
     assert.match(planExcerpt(plan), /no written plan for bucket 3b/);
@@ -501,6 +550,535 @@ describe('stop report', () => {
       assert.ok(path.replaceAll('\\', '/').endsWith('.claude/factory/report.md'));
       assert.match(readFileSync(path, 'utf8'), /blocked: needs a decision/);
     });
+  });
+});
+
+describe('verify: the checks of a bucket in one command, with evidence', () => {
+  const AGENTS = '# Project\n\n## Commands\n\n```\nnpm run typecheck   # typecheck\nnpm run lint        # lint\nnpm test            # unit tests\nnpm run e2e         # e2e\n```\n';
+  const NO_E2E = '# Project\n\n## Commands\n\n```\nnpm run typecheck   # typecheck\nnpm test            # unit tests\n```\n';
+  const DONE = 'Changed: a.js\nRan: npm test: 3 passed\nDone when:\n- a: done (checked)\nNotes: none\n\nStatus: done\n';
+  const setup = ({ agents = AGENTS, handoff = DONE, baseline } = {}) => {
+    const root = mkdtempSync(join(tmpdir(), 'factory-verify-'));
+    writeFileSync(join(root, 'AGENTS.md'), agents);
+    mkdirSync(join(root, '.claude', 'factory', 'handoff'), { recursive: true });
+    if (handoff !== null) writeFileSync(join(root, '.claude', 'factory', 'handoff', '1.md'), handoff);
+    if (baseline) writeFileSync(join(root, '.claude', 'factory', 'baseline.json'), JSON.stringify({ commands: baseline }));
+    return root;
+  };
+  const evidenceOf = (root) => readFileSync(join(root, '.claude', 'factory', 'evidence', '1.md'), 'utf8');
+
+  it('runs every project command and the handoff check, passes, and keeps the evidence', async () => {
+    const { verifyBucket, projectCommands } = await import('./factory-guard.mjs');
+    const root = setup();
+    try {
+      const ran = [];
+      const result = verifyBucket(root, '1', { run: (command) => { ran.push(command); return { status: 0, stdout: `ok ${command}\n`, stderr: '' }; } });
+      assert.equal(result.ok, true, JSON.stringify(result));
+      assert.deepEqual(ran, Object.values(projectCommands(AGENTS)));
+      assert.ok(ran.length >= 3 && !ran.includes('npm run e2e'), 'the e2e command runs only with e2e');
+      assert.deepEqual(result.handoffProblems, []);
+      assert.equal(result.shots, null);
+      assert.match(evidenceOf(root), /Result: all passed\./);
+      assert.match(evidenceOf(root), /Handoff: complete and done/);
+      assert.match(evidenceOf(root), /ok npm test/);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('fails when a command fails, shows its last lines and says so in the evidence', async () => {
+    const { verifyBucket } = await import('./factory-guard.mjs');
+    const root = setup();
+    try {
+      const result = verifyBucket(root, '1', { run: (command) => (command === 'npm run lint' ? { status: 1, stdout: '', stderr: 'src/a.js: 3 errors\n' } : { status: 0, stdout: '', stderr: '' }) });
+      assert.equal(result.ok, false);
+      const lint = result.results.find((item) => item.name === 'lint');
+      assert.equal(lint.exit, 1);
+      assert.match(lint.tail, /3 errors/);
+      assert.match(evidenceOf(root), /Result: NOT passed\./);
+      assert.match(evidenceOf(root), /## lint: FAILS \(exit 1\)/);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('does not fail for a command that already failed before the run and fails again', async () => {
+    const { verifyBucket } = await import('./factory-guard.mjs');
+    const root = setup({ baseline: { lint: { command: 'npm run lint', exit: 1, tail: '' } } });
+    try {
+      const result = verifyBucket(root, '1', { run: (command) => ({ status: command === 'npm run lint' ? 1 : 0, stdout: '', stderr: '' }) });
+      assert.equal(result.ok, true);
+      assert.equal(result.results.find((item) => item.name === 'lint').preExisting, true);
+      assert.match(evidenceOf(root), /## lint: fails \(exit 1\), as it did before the run/);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('fails without a handoff or with an incomplete one, whatever the checks say', async () => {
+    const { verifyBucket } = await import('./factory-guard.mjs');
+    const none = setup({ handoff: null });
+    const partial = setup({ handoff: 'Changed: a.js\nStatus: done\n' });
+    try {
+      const pass = () => ({ status: 0, stdout: '', stderr: '' });
+      const first = verifyBucket(none, '1', { run: pass });
+      assert.equal(first.ok, false);
+      assert.match(first.handoffProblems.join('\n'), /no handoff file for bucket 1/);
+      const second = verifyBucket(partial, '1', { run: pass });
+      assert.equal(second.ok, false);
+      assert.match(second.handoffProblems.join('\n'), /no "Ran:" section/);
+    } finally {
+      rmSync(none, { recursive: true, force: true });
+      rmSync(partial, { recursive: true, force: true });
+    }
+  });
+
+  it('with e2e: removes the old screenshots, runs the e2e command and keeps the new ones for the bucket', async () => {
+    const { verifyBucket } = await import('./factory-guard.mjs');
+    const root = setup();
+    try {
+      mkdirSync(join(root, 'e2e-out'), { recursive: true });
+      writeFileSync(join(root, 'e2e-out', 'old.png'), 'stale');
+      writeFileSync(join(root, 'e2e-out', 'notes.txt'), 'kept where it is');
+      const result = verifyBucket(root, '1', { e2e: true, run: (command, { cwd }) => { if (command === 'npm run e2e') writeFileSync(join(cwd, 'e2e-out', 'home-web-1440-light.png'), 'new'); return { status: 0, stdout: '', stderr: '' }; } });
+      assert.equal(result.ok, true, JSON.stringify(result));
+      assert.equal(result.shots, 1);
+      assert.equal(existsSync(join(root, 'e2e-out', 'old.png')), false, 'a stale picture cannot pass for a new one');
+      assert.equal(existsSync(join(root, 'e2e-out', 'notes.txt')), true, 'only pictures are removed');
+      assert.equal(readFileSync(join(root, '.claude', 'factory', 'shots', '1', 'home-web-1440-light.png'), 'utf8'), 'new');
+      assert.equal(existsSync(join(root, '.claude', 'factory', 'shots', '1', 'old.png')), false);
+      assert.match(evidenceOf(root), /## e2e: passes/);
+      assert.match(evidenceOf(root), /Screenshots copied to \.claude\/factory\/shots\/1\/: 1/);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('with e2e and no e2e command in AGENTS.md: fails and says why, and copies nothing', async () => {
+    const { verifyBucket } = await import('./factory-guard.mjs');
+    const root = setup({ agents: NO_E2E });
+    try {
+      const result = verifyBucket(root, '1', { e2e: true, run: () => ({ status: 0, stdout: '', stderr: '' }) });
+      assert.equal(result.ok, false);
+      assert.match(result.results.find((item) => item.name === 'e2e').tail, /no line of the Commands block ending with "# e2e"/);
+      assert.equal(result.shots, 0);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('fails while a source of .claude/sources.json is not saved under design/sources, and passes once it is', async () => {
+    const { verifyBucket, unsavedSources } = await import('./factory-guard.mjs');
+    const root = setup();
+    try {
+      writeFileSync(join(root, '.claude', 'sources.json'), JSON.stringify({ sources: [{ name: 'figma', url: 'https://mcp.figma.com/mcp', calls: [{ tool: 'get_metadata' }] }] }));
+      const pass = () => ({ status: 0, stdout: '', stderr: '' });
+      const blocked = verifyBucket(root, '1', { run: pass });
+      assert.equal(blocked.ok, false, 'a bucket is never verified without the saved design values');
+      assert.match(blocked.sourceProblems.join('\n'), /design source "figma" is declared in \.claude\/sources\.json but not saved under design\/sources\/figma\//);
+      assert.match(evidenceOf(root), /Result: NOT passed\.[\s\S]*Design sources: design source "figma"/);
+      mkdirSync(join(root, 'design', 'sources', 'figma'), { recursive: true });
+      writeFileSync(join(root, 'design', 'sources', 'figma', 'index.json'), '{}');
+      assert.deepEqual(unsavedSources(root), []);
+      assert.equal(verifyBucket(root, '1', { run: pass }).ok, true);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('has no source problem without a sources file, or with one that is not valid JSON', async () => {
+    const { unsavedSources } = await import('./factory-guard.mjs');
+    const root = setup();
+    try {
+      assert.deepEqual(unsavedSources(root), []);
+      writeFileSync(join(root, '.claude', 'sources.json'), '{ not json');
+      assert.deepEqual(unsavedSources(root), []);
+      writeFileSync(join(root, '.claude', 'sources.json'), JSON.stringify({ sources: 'none' }));
+      assert.deepEqual(unsavedSources(root), []);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('decisions: prints the Decision: lines of one handoff, or of all of them in bucket order, for Known gaps', async () => {
+    const { decisionLines } = await import('./factory-guard.mjs');
+    const { spawnSync } = await import('node:child_process');
+    const guard = fileURLToPath(new URL('./factory-guard.mjs', import.meta.url));
+    const root = setup({ handoff: 'Changed: a\nRan: x\nDone when:\n- a: done\nNotes: Decision: font names -> Manrope_800ExtraBold (rule: repo pattern)\n- Decision: breakpoint -> 768 (rule: not in any source)\n- something else\n\nStatus: done\n' });
+    try {
+      writeFileSync(join(root, '.claude', 'factory', 'handoff', '10.md'), 'Notes: Decision: ten -> yes (rule: r)\nStatus: done\n');
+      writeFileSync(join(root, '.claude', 'factory', 'handoff', '2.md'), 'Notes: none\nStatus: done\n');
+      assert.deepEqual(decisionLines('Notes: Decision: a -> b (rule: c)\nNotes: none\n  - decision: lower case too\n'), ['- Decided by the run, not by the owner: a -> b (rule: c)', '- Decided by the run, not by the owner: lower case too']);
+      const one = spawnSync('node', [guard, 'decisions', '--bucket', '1', '--root', root], { encoding: 'utf8' });
+      assert.equal(one.status, 0);
+      assert.equal(one.stdout.trim().split('\n').length, 2);
+      assert.match(one.stdout, /- Decided by the run, not by the owner: font names -> Manrope_800ExtraBold \(rule: repo pattern\)/);
+      assert.match(one.stdout, /- Decided by the run, not by the owner: breakpoint -> 768/);
+      assert.doesNotMatch(one.stdout, /something else/);
+      const all = spawnSync('node', [guard, 'decisions', '--root', root], { encoding: 'utf8' }).stdout.trim().split('\n');
+      assert.equal(all.length, 3);
+      assert.match(all[0], /^- Bucket 1: Decided by the run/);
+      assert.match(all[2], /^- Bucket 10: Decided by the run, not by the owner: ten -> yes/, 'numeric order: 10 after 2');
+      assert.match(spawnSync('node', [guard, 'decisions', '--bucket', '2', '--root', root], { encoding: 'utf8' }).stdout, /no Decision: lines/);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('is a command of the guard: exit 0 when all passes, 1 when not, 2 without a bucket', async () => {
+    const { spawnSync } = await import('node:child_process');
+    const guard = fileURLToPath(new URL('./factory-guard.mjs', import.meta.url));
+    const root = setup({ agents: '# P\n\n## Commands\n\n```\nnode -e "process.exit(0)"   # lint\n```\n' });
+    const failing = setup({ agents: '# P\n\n## Commands\n\n```\nnode -e "process.exit(3)"   # lint\n```\n' });
+    try {
+      const ok = spawnSync('node', [guard, 'verify', '--bucket', '1', '--root', root], { encoding: 'utf8' });
+      assert.equal(ok.status, 0, ok.stdout + ok.stderr);
+      assert.match(ok.stdout, /lint: passes/);
+      assert.match(ok.stdout, /handoff: complete and done/);
+      const bad = spawnSync('node', [guard, 'verify', '--bucket', '1', '--root', failing], { encoding: 'utf8' });
+      assert.equal(bad.status, 1);
+      assert.match(bad.stdout, /lint: FAILS \(exit 3\)/);
+      assert.equal(spawnSync('node', [guard, 'verify', '--root', root], { encoding: 'utf8' }).status, 2);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+      rmSync(failing, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('borrowLocalFiles: a git-ignored local file a fresh worktree does not have', () => {
+  const makeRepos = async () => {
+    const { spawnSync } = await import('node:child_process');
+    const git = (cwd, ...args) => spawnSync('git', args, { cwd, encoding: 'utf8' });
+    const base = mkdtempSync(join(tmpdir(), 'factory-borrow-'));
+    const main = join(base, 'main');
+    const other = join(base, 'other');
+    mkdirSync(main);
+    git(main, 'init', '-q', '-b', 'main');
+    git(main, 'config', 'user.email', 'test@example.com');
+    git(main, 'config', 'user.name', 'Test');
+    writeFileSync(join(main, '.gitignore'), 'AGENTS.md\n');
+    writeFileSync(join(main, 'README.md'), 'tracked\n');
+    writeFileSync(join(main, 'AGENTS.md'), '## Commands\n```\nnpm run e2e   # e2e\n```\n');
+    git(main, 'add', '.gitignore', 'README.md');
+    git(main, 'commit', '-q', '-m', 'first');
+    git(main, 'worktree', 'add', '-q', '-b', 'second', other);
+    return { base, main, other };
+  };
+
+  it('copies AGENTS.md from the worktree that has it, once, and says where from', async () => {
+    const { borrowLocalFiles } = await import('./factory-guard.mjs');
+    const { realpathSync } = await import('node:fs');
+    const { base, main, other } = await makeRepos();
+    try {
+      assert.equal(existsSync(join(other, 'AGENTS.md')), false, 'a fresh worktree has no ignored file');
+      const copied = borrowLocalFiles(other);
+      assert.equal(copied.length, 1);
+      assert.equal(copied[0].file, 'AGENTS.md');
+      // `.native` expands the 8.3 short names of a Windows temp folder (RUNNER~1), which git reports in full.
+      assert.equal(realpathSync.native(copied[0].from), realpathSync.native(main));
+      assert.equal(readFileSync(join(other, 'AGENTS.md'), 'utf8'), readFileSync(join(main, 'AGENTS.md'), 'utf8'));
+      assert.deepEqual(borrowLocalFiles(other), [], 'nothing to copy the second time');
+      assert.deepEqual(borrowLocalFiles(main), [], 'the worktree that has the file copies nothing');
+    } finally {
+      rmSync(base, { recursive: true, force: true });
+    }
+  });
+
+  it('leaves a file that git does not ignore alone, and does nothing when no other worktree has the file', async () => {
+    const { borrowLocalFiles } = await import('./factory-guard.mjs');
+    const { base, main, other } = await makeRepos();
+    try {
+      writeFileSync(join(main, 'notes.txt'), 'untracked and not ignored');
+      assert.deepEqual(borrowLocalFiles(other, { files: ['notes.txt'] }), [], 'a file that is not ignored is not a local setting');
+      assert.deepEqual(borrowLocalFiles(other, { files: ['MISSING.md'] }), []);
+      assert.equal(existsSync(join(other, 'notes.txt')), false);
+    } finally {
+      rmSync(base, { recursive: true, force: true });
+    }
+  });
+
+  it('does not throw outside a git repository', async () => {
+    const { borrowLocalFiles } = await import('./factory-guard.mjs');
+    const dir = mkdtempSync(join(tmpdir(), 'factory-borrow-none-'));
+    try {
+      assert.deepEqual(borrowLocalFiles(dir), []);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('runCost, budgetProblem and status: the cost of a run and where it stands', () => {
+  const usageFile = (records, extra = '') => ({ '.claude/factory/usage.jsonl': `${records.map((record) => JSON.stringify(record)).join('\n')}\n${extra}` });
+
+  it('sums usage.cost over every record, by role, and skips a line that was cut off', async () => {
+    const { runCost } = await import('./factory-guard.mjs');
+    const files = usageFile([{ role: 'sources', usage: { cost: 1.5 } }, { role: 'manager', usage: { cost: 0.25 } }, { role: 'sources', usage: { cost: 0.5 } }, { role: 'builder' }], '{"role":"sourc');
+    withProject((root) => {
+      const cost = runCost(root);
+      assert.equal(cost.total, 2.25);
+      assert.equal(cost.records, 4);
+      assert.deepEqual(cost.byRole, { sources: 2, manager: 0.25, builder: 0 });
+    }, { files });
+  });
+
+  it('is zero without a usage file', async () => {
+    const { runCost } = await import('./factory-guard.mjs');
+    withProject((root) => assert.deepEqual(runCost(root), { total: 0, records: 0, byRole: {} }));
+  });
+
+  it('stops a run that has cost its budget, and has no limit without one', async () => {
+    const { budgetProblem } = await import('./factory-guard.mjs');
+    withProject((root) => {
+      assert.equal(budgetProblem(root, undefined), '');
+      assert.equal(budgetProblem(root, 0), '');
+      assert.equal(budgetProblem(root, 'many'), '');
+      assert.equal(budgetProblem(root, 5), '', 'below the budget');
+      assert.match(budgetProblem(root, 2.25), /^Budget: this run has cost \$2\.25, which reaches its budget of \$2\.25 \(budgetUsd\)\. Nothing more was started\.$/);
+      assert.match(budgetProblem(root, 2), /cost \$2\.25, which reaches its budget of \$2\.00/);
+    }, { files: usageFile([{ role: 'sources', usage: { cost: 2 } }, { role: 'manager', usage: { cost: 0.25 } }]) });
+  });
+
+  it('says which buckets have a handoff and passing evidence, what the run cost against its budget, and what it did last', async () => {
+    const { runStatus, explainStatus } = await import('./factory-guard.mjs');
+    const files = {
+      ...usageFile([{ role: 'sources', usage: { cost: 1.25 } }, { role: 'manager', usage: { cost: 0.25 } }]),
+      '.claude/factory/handoff/1.md': 'Status: done\n',
+      '.claude/factory/handoff/2.md': 'Status: done\n',
+      '.claude/factory/evidence/1.md': 'Recorded now. Result: all passed.\n',
+      '.claude/factory/evidence/2.md': 'Recorded now. Result: NOT passed.\n',
+      '.claude/factory/manager/manager-1.jsonl': '{}\n',
+      '.claude/factory/report.md': '# Factory stopped\n\nTime: now\nReason: Usage limit: the 5-hour limit of the account was reached.\n',
+      '.claude/orchestrator.json': JSON.stringify({ budgetUsd: 20, workers: {} }),
+    };
+    withProject((root) => {
+      const status = runStatus(root, { now: Date.now() + 10_000, run: () => ({ stdout: 'exp/arm1d-manager\n' }) });
+      assert.equal(status.branch, 'exp/arm1d-manager');
+      assert.deepEqual(status.buckets.map((bucket) => [bucket.id, bucket.planDone, bucket.handoff, bucket.verified]), [['1', true, true, true], ['2', false, true, false], ['3a', false, false, false], ['3b', false, false, false]]);
+      assert.equal(status.cost.total, 1.5);
+      assert.equal(status.budgetUsd, 20);
+      assert.equal(status.sessions, 1);
+      assert.match(status.stop.reason, /^Usage limit: the 5-hour limit/);
+      assert.ok(status.latest.file.length > 0 && status.latest.secondsAgo >= 0);
+      const text = explainStatus(status);
+      assert.match(text, /run status \(on branch exp\/arm1d-manager\)/);
+      assert.match(text, /buckets: 1 of 4 verified, 2 with a handoff, 1 marked done in PLAN\.md/);
+      assert.match(text, /cost so far: \$1\.50 \(sources \$1\.25, manager \$0\.25\) of a budget of \$20\.00/);
+      assert.match(text, /manager sessions: 1/);
+      assert.match(text, /a stop report is there, written .*: Usage limit/);
+    }, { files });
+  });
+
+  it('is a command of the guard (status and status --json), with no budget and nothing on disk', async () => {
+    const { spawnSync } = await import('node:child_process');
+    const guard = fileURLToPath(new URL('./factory-guard.mjs', import.meta.url));
+    withProject((root) => {
+      const text = spawnSync('node', [guard, 'status', '--root', root], { encoding: 'utf8' });
+      assert.equal(text.status, 0, text.stderr);
+      assert.match(text.stdout, /buckets: 0 of 4 verified/);
+      assert.match(text.stdout, /cost so far: \$0\.00 \(no budget set\)/);
+      assert.match(text.stdout, /last activity: none/);
+      const json = JSON.parse(spawnSync('node', [guard, 'status', '--json', '--root', root], { encoding: 'utf8' }).stdout);
+      assert.equal(json.buckets.length, 4);
+      assert.equal(json.stop, null);
+    });
+  });
+});
+
+describe('prCheck: a bucket\'s pull request text before it is opened', () => {
+  const HANDOFF = 'Changed: a\nRan: x\nDone when:\n- a: done\nNotes: Decision: breakpoint -> 768 (rule: not in any source)\n- Decision: thin check icon -> created from the design pack (rule: asset the plan forgot)\n\nStatus: done\n';
+  const GOOD = ['## Title', '', 'What changed.', '', '### Verification', '- typecheck passes', '', '### Known gaps', '- Decided by the run, not by the owner: breakpoint -> 768 (rule: not in any source)', '- Decided by the run, not by the owner: thin check icon -> created from the design pack (rule: asset the plan forgot)', '', '### Screenshots', '', '![home web 1440 light](https://x/a.png)', '', '![home web 1440 dark](https://x/b.png)', ''].join('\n');
+  const files = (more = {}) => ({
+    '.claude/factory/handoff/1.md': HANDOFF,
+    '.claude/factory/evidence/1.md': 'Recorded. Result: all passed.\n',
+    '.claude/factory/shots/1/a.png': 'x',
+    '.claude/factory/shots/1/b.png': 'x',
+    ...more,
+  });
+
+  it('passes a text with its sections, every decision, its images and passing evidence', async () => {
+    const { prCheck } = await import('./factory-guard.mjs');
+    withProject((root) => {
+      const result = prCheck(root, { bucket: '1', body: GOOD });
+      assert.deepEqual(result, { ok: true, problems: [], images: 2, screenshots: 2, decisions: 2 });
+    }, { files: files() });
+  });
+
+  it('names a missing Verification, Known gaps or Stack section, and an empty text', async () => {
+    const { prCheck } = await import('./factory-guard.mjs');
+    withProject((root) => {
+      const bare = prCheck(root, { bucket: '1', body: '## Title\n\nOnly prose.\n', requireEvidence: false });
+      assert.match(bare.problems.join('\n'), /no Verification section/);
+      assert.match(bare.problems.join('\n'), /no Known gaps section/);
+      assert.doesNotMatch(bare.problems.join('\n'), /Stack/, 'a Stack section is asked for only with stack');
+      assert.match(prCheck(root, { bucket: '1', body: GOOD, stack: true }).problems.join('\n'), /no Stack section/);
+      assert.equal(prCheck(root, { bucket: '1', body: `${GOOD}\n## Stack\n\nlayer 1 of 9\n`, stack: true }).ok, true);
+      assert.equal(prCheck(root, { bucket: '1', body: `${GOOD}\n<!-- factory-stack:start -->\n<!-- factory-stack:end -->\n`, stack: true }).ok, true, 'the marker the driver writes counts');
+      assert.deepEqual(prCheck(root, { bucket: '1', body: '  \n' }).problems, ['the pull request text is empty.']);
+    }, { files: files() });
+  });
+
+  it('names a Decision: line of the handoff that is missing from the text, not only a pointer to a local file', async () => {
+    const { prCheck } = await import('./factory-guard.mjs');
+    withProject((root) => {
+      const pointer = GOOD.replace(/- Decided by the run.*\n/g, '').concat('\n- Decisions made by the run are listed in `.claude/factory/handoff/1.md`.\n');
+      const result = prCheck(root, { bucket: '1', body: pointer });
+      assert.equal(result.ok, false);
+      assert.match(result.problems.join('\n'), /2 of 2 Decision: line\(s\) of the handoff are not in the text \(the owner reads the pull request, not a local file\)/);
+      assert.match(result.problems.join('\n'), /"breakpoint -> 768/);
+      const half = prCheck(root, { bucket: '1', body: GOOD.replace(/- Decided by the run.*thin check icon.*\n/, '') });
+      assert.match(half.problems.join('\n'), /1 of 2 Decision: line\(s\)/);
+      assert.match(half.problems.join('\n'), /thin check icon/);
+    }, { files: files() });
+  });
+
+  it('wants as many images as the bucket has screenshots (a published link or an img tag), and none when it has none', async () => {
+    const { prCheck } = await import('./factory-guard.mjs');
+    withProject((root) => {
+      const without = GOOD.replace(/### Screenshots[\s\S]*$/, 'The screenshots were saved locally and not published.\n');
+      assert.match(prCheck(root, { bucket: '1', body: without }).problems.join('\n'), /the bucket has 2 screenshot\(s\) but the text shows 0 image\(s\): publish them with node scripts\/e2e-shots\.mjs publish/);
+      const one = without.concat('\n![a](https://x/a.png)\n');
+      assert.match(prCheck(root, { bucket: '1', body: one }).problems.join('\n'), /2 screenshot\(s\) but the text shows 1 image\(s\)/);
+      assert.equal(prCheck(root, { bucket: '1', body: without.concat('\n<img src="https://x/a.png">\n<img src="https://x/b.png">\n') }).ok, true);
+    }, { files: files() });
+    withProject((root) => {
+      assert.equal(prCheck(root, { bucket: '1', body: GOOD.replace(/### Screenshots[\s\S]*$/, '') }).ok, true, 'no screenshots, no images asked for');
+    }, { files: { '.claude/factory/handoff/1.md': HANDOFF, '.claude/factory/evidence/1.md': 'Result: all passed.\n' } });
+  });
+
+  it('wants passing verification evidence, unless the caller says otherwise', async () => {
+    const { prCheck } = await import('./factory-guard.mjs');
+    withProject((root) => {
+      assert.match(prCheck(root, { bucket: '1', body: GOOD }).problems.join('\n'), /no passing verification evidence for the bucket .*run node scripts\/factory-guard\.mjs verify --bucket 1 first/);
+      assert.equal(prCheck(root, { bucket: '1', body: GOOD, requireEvidence: false }).ok, true);
+    }, { files: files({ '.claude/factory/evidence/1.md': 'Recorded. Result: NOT passed.\n' }) });
+  });
+
+  it('is a command of the guard: 0 for a good text on standard input or a file, 1 with the problems, 2 without its arguments', async () => {
+    const { spawnSync } = await import('node:child_process');
+    const guard = fileURLToPath(new URL('./factory-guard.mjs', import.meta.url));
+    withProject((root) => {
+      const good = spawnSync('node', [guard, 'pr-check', '--bucket', '1', '--body-file', '-', '--root', root], { input: GOOD, encoding: 'utf8' });
+      assert.equal(good.status, 0, good.stdout + good.stderr);
+      assert.match(good.stdout, /^ok: the text has its sections, 2 decision\(s\) and 2 image\(s\) for 2 screenshot\(s\)/);
+      const bad = spawnSync('node', [guard, 'pr-check', '--bucket', '1', '--body-file', '-', '--root', root], { input: '## Title\n', encoding: 'utf8' });
+      assert.equal(bad.status, 1);
+      assert.match(bad.stdout, /problem: the text has no Verification section\./);
+      assert.equal(spawnSync('node', [guard, 'pr-check', '--root', root], { encoding: 'utf8' }).status, 2);
+      assert.equal(spawnSync('node', [guard, 'pr-check', '--bucket', '1', '--body-file', join(root, 'missing.md'), '--root', root], { encoding: 'utf8' }).status, 2);
+    }, { files: files() });
+  });
+});
+
+describe('markBucketsPending and resetRun: starting a run over safely', () => {
+  const PLAN = '# Plan\n\n## Intent Anchor\n\n**Goal:** G.\n\n## Bucket map\n\n| # | Bucket | Output | Status |\n|---|---|---|---|\n| 1 | A | a | done: built by the driver, 3 files |\n| 2 | B | b | done: x |\n| 3 | C | c | pending |\n| 4 | D | d | todo |\n\n## Current bucket\n\n**Bucket 3: C**\nDone when: c works\n';
+
+  it('sets every done mark of the bucket map back to pending and touches nothing else, line endings included', async () => {
+    const { markBucketsPending } = await import('./factory-guard.mjs');
+    const { text, reset } = markBucketsPending(PLAN);
+    assert.deepEqual(reset, ['1', '2']);
+    assert.equal(text, PLAN.replace('| done: built by the driver, 3 files |', '| pending |').replace('| done: x |', '| pending |'));
+    const windows = markBucketsPending(PLAN.replaceAll('\n', '\r\n'));
+    assert.equal(windows.text, text.replaceAll('\n', '\r\n'));
+    assert.deepEqual(markBucketsPending('# Plan\n\nDone when: x\n').reset, []);
+  });
+
+  // A real repository: PLAN.md and a .gitignore tracked, a run's state folder ignored, three run branches and one of another run.
+  const makeRepo = async () => {
+    const { spawnSync } = await import('node:child_process');
+    const base = mkdtempSync(join(tmpdir(), 'factory-reset-'));
+    const root = join(base, 'project');
+    mkdirSync(root);
+    const git = (...args) => spawnSync('git', args, { cwd: root, encoding: 'utf8' });
+    git('init', '-q', '-b', 'main');
+    git('config', 'user.email', 'test@example.com');
+    git('config', 'user.name', 'Test');
+    writeFileSync(join(root, '.gitignore'), '.claude/factory/\n');
+    writeFileSync(join(root, 'PLAN.md'), PLAN);
+    git('add', '.gitignore', 'PLAN.md');
+    git('commit', '-q', '-m', 'first');
+    for (const branch of ['factory/r1-1-a', 'factory/r1-2-b', 'factory/r2-1-a']) git('branch', branch);
+    mkdirSync(join(root, '.claude', 'factory', 'handoff'), { recursive: true });
+    writeFileSync(join(root, '.claude', 'factory', 'handoff', '1.md'), 'Status: done\n');
+    return { base, root, git, branches: () => git('branch', '--format=%(refname:short)').stdout.split(/\r?\n/).filter(Boolean).sort() };
+  };
+
+  it('says what it would do and changes nothing without --apply', async () => {
+    const { resetRun } = await import('./factory-guard.mjs');
+    const { base, root, branches } = await makeRepo();
+    try {
+      const result = resetRun(root, { prefix: 'r1' });
+      assert.equal(result.ok, true);
+      assert.equal(result.applied, false);
+      assert.match(result.actions.join('\n'), /move .*\.claude.factory to .*-run-evidence-/);
+      assert.match(result.actions.join('\n'), /set buckets 1, 2 of the bucket map in PLAN\.md back to pending/);
+      assert.match(result.actions.join('\n'), /delete the local branch factory\/r1-1-a \(remote branches and pull requests are left alone\)/);
+      assert.equal(existsSync(join(root, '.claude', 'factory', 'handoff', '1.md')), true);
+      assert.equal(readFileSync(join(root, 'PLAN.md'), 'utf8'), PLAN);
+      assert.deepEqual(branches(), ['factory/r1-1-a', 'factory/r1-2-b', 'factory/r2-1-a', 'main']);
+    } finally {
+      rmSync(base, { recursive: true, force: true });
+    }
+  });
+
+  it('with --apply moves the state aside as evidence, resets the marks and deletes only the branches of its prefix', async () => {
+    const { resetRun } = await import('./factory-guard.mjs');
+    const { base, root, branches } = await makeRepo();
+    try {
+      const archive = join(base, 'evidence');
+      const result = resetRun(root, { prefix: 'r1', apply: true, archiveDir: archive });
+      assert.deepEqual(result.problems, []);
+      assert.equal(result.applied, true);
+      assert.equal(existsSync(join(root, '.claude', 'factory')), false);
+      assert.equal(readFileSync(join(archive, 'handoff', '1.md'), 'utf8'), 'Status: done\n', 'the state was moved, not deleted');
+      assert.equal(readFileSync(join(root, 'PLAN.md'), 'utf8'), PLAN.replace('| done: built by the driver, 3 files |', '| pending |').replace('| done: x |', '| pending |'));
+      assert.deepEqual(branches(), ['factory/r2-1-a', 'main'], 'the other run\'s branch and main stay');
+    } finally {
+      rmSync(base, { recursive: true, force: true });
+    }
+  });
+
+  it('refuses without a usable prefix, while a run branch is checked out, with a tracked change, or over an existing archive', async () => {
+    const { resetRun } = await import('./factory-guard.mjs');
+    const { base, root, git, branches } = await makeRepo();
+    try {
+      assert.match(resetRun(root, { apply: true }).problems.join('\n'), /needs --prefix <run prefix>/);
+      assert.match(resetRun(root, { prefix: 'R 1', apply: true }).problems.join('\n'), /needs --prefix/);
+      writeFileSync(join(root, 'PLAN.md'), `${PLAN}\nedited\n`);
+      assert.match(resetRun(root, { prefix: 'r1', apply: true }).problems.join('\n'), /a tracked file has changes \(PLAN\.md\)/);
+      git('checkout', '--', 'PLAN.md');
+      git('switch', '-q', 'factory/r1-1-a');
+      assert.match(resetRun(root, { prefix: 'r1', apply: true }).problems.join('\n'), /branch factory\/r1-1-a is one of the run's branches and is checked out/);
+      git('switch', '-q', 'main');
+      const taken = join(base, 'taken');
+      mkdirSync(taken);
+      assert.match(resetRun(root, { prefix: 'r1', apply: true, archiveDir: taken }).problems.join('\n'), /already exists: the run's state is not moved over it/);
+      assert.equal(existsSync(join(root, '.claude', 'factory', 'handoff', '1.md')), true, 'every refusal left the run as it was');
+      assert.equal(branches().length, 4);
+    } finally {
+      rmSync(base, { recursive: true, force: true });
+    }
+  });
+
+  it('is a command of the guard: a dry run says so, --apply does it', async () => {
+    const { spawnSync } = await import('node:child_process');
+    const guard = fileURLToPath(new URL('./factory-guard.mjs', import.meta.url));
+    const { base, root, branches } = await makeRepo();
+    try {
+      const dry = spawnSync('node', [guard, 'reset-run', '--prefix', 'r1', '--root', root], { encoding: 'utf8' });
+      assert.equal(dry.status, 0, dry.stdout + dry.stderr);
+      assert.match(dry.stdout, /would: delete the local branch factory\/r1-1-a/);
+      assert.match(dry.stdout, /Nothing was changed: add --apply to do it\./);
+      assert.equal(branches().length, 4);
+      const done = spawnSync('node', [guard, 'reset-run', '--prefix', 'r1', '--apply', '--archive-dir', join(base, 'archive'), '--root', root], { encoding: 'utf8' });
+      assert.equal(done.status, 0, done.stdout + done.stderr);
+      assert.match(done.stdout, /done: delete the local branch factory\/r1-2-b/);
+      assert.deepEqual(branches(), ['factory/r2-1-a', 'main']);
+      assert.equal(spawnSync('node', [guard, 'reset-run', '--root', root], { encoding: 'utf8' }).status, 1, 'no prefix is a refusal');
+    } finally {
+      rmSync(base, { recursive: true, force: true });
+    }
   });
 });
 
@@ -677,6 +1255,35 @@ describe('preflight', () => {
       const fine = preflight(root, { env: pr, run: planOnly });
       assert.equal(fine.ok, true);
       assert.ok(fine.notes.some((note) => /PLAN\.md/.test(note)));
+    });
+  });
+
+  it('lists an untracked file that is no bucket\'s as a stray and goes on: it is never staged, so it is not a stop', () => {
+    withProject((root) => {
+      const strays = fakeRun({ ...GOOD_GIT, ...GOOD_GH, 'git status --porcelain': { status: 0, stdout: '?? src/components/icons/DsCheckThinIcon/\n?? notes.txt\n' } });
+      const result = preflight(root, { env: pr, run: strays });
+      assert.deepEqual(result.problems, []);
+      assert.equal(result.ok, true);
+      assert.deepEqual(result.strays, ['src/components/icons/DsCheckThinIcon/', 'notes.txt']);
+      assert.ok(result.notes.some((note) => /Untracked files that are not part of any bucket: src\/components\/icons\/DsCheckThinIcon\/, notes\.txt/.test(note) && /Known gaps/.test(note)));
+    });
+  });
+
+  it('still refuses a change to a tracked file when strays are there too, and names only the tracked one as the problem', () => {
+    withProject((root) => {
+      const mixed = fakeRun({ ...GOOD_GIT, ...GOOD_GH, 'git status --porcelain': { status: 0, stdout: ' M src/app.js\nM  src/staged.js\n?? notes.txt\n' } });
+      const result = preflight(root, { env: pr, run: mixed });
+      assert.equal(result.ok, false);
+      assert.match(result.problems.join('\n'), /src\/app\.js, src\/staged\.js/);
+      assert.doesNotMatch(result.problems.join('\n'), /notes\.txt/);
+      assert.deepEqual(result.strays, ['notes.txt']);
+    });
+  });
+
+  it('has no strays field to read when the tree is clean', () => {
+    withProject((root) => {
+      const result = preflight(root, { env: pr, run: fakeRun({ ...GOOD_GIT, ...GOOD_GH }) });
+      assert.equal(result.strays, undefined);
     });
   });
 
@@ -935,6 +1542,143 @@ describe('command line', () => {
   it('prints an error and exits 2 for an unknown command', () => {
     withProject((root) => {
       assert.equal(run(['nope'], root).status, 2);
+    });
+  });
+});
+
+// The commit of the old manager: the staged change, through the hooks, with the changelog entry of this one commit.
+describe('commit: the staged change through the hooks, with this commit\'s own changelog entry', () => {
+  // A real git project whose pre-commit hook records the changelog variables it sees and can be made to fail.
+  const withRepo = (fn) => {
+    const root = mkdtempSync(join(tmpdir(), 'guard-commit-'));
+    try {
+      const git = (...args) => execFileSync('git', args, { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+      git('init', '-q', '-b', 'main');
+      git('config', 'user.email', 't@e.c');
+      git('config', 'user.name', 't');
+      writeFileSync(join(root, 'README.md'), 'start\n');
+      git('add', '-A');
+      git('commit', '-q', '-m', 'start');
+      const hook = join(root, '.git', 'hooks', 'pre-commit');
+      writeFileSync(hook, '#!/bin/sh\nprintf \'%s|%s\\n\' "$CHANGELOG_BUMP" "$CHANGELOG_ENTRY" >> .git/hook-log.txt\nif [ -f FAILHOOK ]; then echo "hook says no"; exit 1; fi\nexit 0\n');
+      chmodSync(hook, 0o755);
+      git('switch', '-q', '-c', 'factory/1-alpha');
+      return fn(root, git);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  };
+  const guard = (root, args, input) => {
+    const env = { ...process.env };
+    delete env.CHANGELOG_BUMP;
+    delete env.CHANGELOG_ENTRY;
+    try {
+      const stdout = execFileSync(process.execPath, [GUARD, ...args, '--root', root], { encoding: 'utf8', env, input, stdio: ['pipe', 'pipe', 'pipe'] });
+      return { status: 0, stdout, stderr: '' };
+    } catch (error) {
+      return { status: error.status, stdout: String(error.stdout ?? ''), stderr: String(error.stderr ?? '') };
+    }
+  };
+  const hookLog = (root) => readFileSync(join(root, '.git', 'hook-log.txt'), 'utf8').trim().split('\n');
+  const stage = (root, git, name, text = 'x\n') => {
+    writeFileSync(join(root, name), text);
+    git('add', name);
+  };
+  const messageFile = (root, text) => {
+    const file = join(root, '..', `msg-${Math.abs(text.length)}-${Date.now()}.txt`);
+    writeFileSync(file, text);
+    return file;
+  };
+
+  it('commits the staged change, and the hook sees the bump and entry of this commit only', () => {
+    withRepo((root, git) => {
+      stage(root, git, 'a.txt');
+      const file = messageFile(root, 'Build bucket 1\n\nAdds a.\n');
+      const result = guard(root, ['commit', '--message-file', file, '--entry', 'Add a to the project']);
+      assert.equal(result.status, 0, result.stdout + result.stderr);
+      assert.match(result.stdout, /^committed: [0-9a-f]{7,} Build bucket 1/);
+      assert.equal(git('log', '-1', '--format=%s'), 'Build bucket 1');
+      assert.deepEqual(hookLog(root), ['patch|Add a to the project']);
+      assert.equal(process.env.CHANGELOG_ENTRY, undefined, 'nothing leaks into the caller');
+      rmSync(file, { force: true });
+    });
+  });
+
+  it('gives every commit its own entry and bump, so a repeat of one fixed value never happens', () => {
+    withRepo((root, git) => {
+      stage(root, git, 'a.txt');
+      const first = messageFile(root, 'Bucket 1\n');
+      assert.equal(guard(root, ['commit', '--message-file', first, '--entry', 'Add a']).status, 0);
+      stage(root, git, 'b.txt');
+      const second = messageFile(root, 'Bucket 2 message\n');
+      assert.equal(guard(root, ['commit', '--message-file', second, '--entry', 'Add b', '--bump', 'minor']).status, 0);
+      assert.deepEqual(hookLog(root), ['patch|Add a', 'minor|Add b']);
+      assert.equal(git('rev-list', '--count', 'HEAD'), '3');
+      rmSync(first, { force: true });
+      rmSync(second, { force: true });
+    });
+  });
+
+  it('reads the message from standard input with --message-file -', () => {
+    withRepo((root, git) => {
+      stage(root, git, 'a.txt');
+      const result = guard(root, ['commit', '--message-file', '-', '--entry', 'Add a'], 'From stdin\n\nBody line.\n');
+      assert.equal(result.status, 0, result.stdout + result.stderr);
+      assert.equal(git('log', '-1', '--format=%s'), 'From stdin');
+      assert.match(git('log', '-1', '--format=%b'), /Body line/);
+    });
+  });
+
+  it('refuses, and commits nothing, for an empty stage, a bad entry, a bad bump or a missing message', () => {
+    withRepo((root, git) => {
+      const file = messageFile(root, 'message\n');
+      const count = () => git('rev-list', '--count', 'HEAD');
+      assert.match(guard(root, ['commit', '--message-file', file, '--entry', 'Add a']).stdout, /refused: nothing is staged/);
+      stage(root, git, 'a.txt');
+      assert.match(guard(root, ['commit', '--message-file', file]).stdout, /--entry "<one line>" is missing/);
+      assert.match(guard(root, ['commit', '--message-file', file, '--entry', 'two\nlines']).stdout, /must be a single line/);
+      assert.match(guard(root, ['commit', '--message-file', file, '--entry', 'Add a', '--bump', 'huge']).stdout, /--bump must be patch, minor or major/);
+      assert.match(guard(root, ['commit', '--entry', 'Add a']).stdout, /--message-file <file> is missing/);
+      assert.match(guard(root, ['commit', '--message-file', join(root, 'nope.txt'), '--entry', 'Add a']).stdout, /does not exist/);
+      assert.match(guard(root, ['commit', '--message-file', '-', '--entry', 'Add a'], '  \n').stdout, /message on standard input is empty/);
+      assert.equal(guard(root, ['commit', '--message-file', file]).status, 1);
+      assert.equal(count(), '1', 'still only the start commit');
+      rmSync(file, { force: true });
+    });
+  });
+
+  it('refuses a protected branch and a detached HEAD', () => {
+    withRepo((root, git) => {
+      const file = messageFile(root, 'message\n');
+      stage(root, git, 'a.txt');
+      git('switch', '-q', 'main');
+      assert.match(guard(root, ['commit', '--message-file', file, '--entry', 'Add a']).stdout, /"main" is protected/);
+      git('switch', '-q', '--detach');
+      assert.match(guard(root, ['commit', '--message-file', file, '--entry', 'Add a']).stdout, /\(detached HEAD\)" is protected/);
+      assert.equal(git('rev-list', '--count', 'HEAD'), '1');
+      rmSync(file, { force: true });
+    });
+  });
+
+  it('never skips the hook: a hook that fails stops the commit and its words are reported', () => {
+    withRepo((root, git) => {
+      stage(root, git, 'a.txt');
+      writeFileSync(join(root, 'FAILHOOK'), 'x');
+      const file = messageFile(root, 'message\n');
+      const result = guard(root, ['commit', '--message-file', file, '--entry', 'Add a']);
+      assert.equal(result.status, 1);
+      assert.match(result.stdout, /refused: git commit failed/);
+      assert.match(result.stdout, /hook says no/);
+      assert.equal(git('rev-list', '--count', 'HEAD'), '1', 'nothing was committed');
+      rmSync(file, { force: true });
+    });
+  });
+
+  it('is listed in the usage text of the guard', () => {
+    withRepo((root) => {
+      const result = guard(root, ['nope']);
+      assert.equal(result.status, 2);
+      assert.match(result.stderr, /commit --message-file <file\|-> --entry <text>/);
     });
   });
 });

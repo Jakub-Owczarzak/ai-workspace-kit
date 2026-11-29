@@ -25,7 +25,8 @@ together, and run the checks as one command. Decide what you need before you rea
 
 1. Read the plan text and, in one turn, the code it touches. Write down for yourself each "Done when" item.
 2. If the TDD line says yes, or the work is a bug fix: write the failing test first, run it, and look at the failure
-   before you change any code.
+   before you change any code. Put that failing run in the handoff's `Ran:` lines (the command and its failure line or
+   count), because a reviewer cannot see it later.
 3. Make the change in small steps. Keep to the files and behaviour the bucket names. Update the documents that the
    change makes false (the docs-fresh rule), but not `PLAN.md`: the caller updates it.
 4. Run the project's lint, type check and tests, and the bucket's "Verify by", **in as few commands as the project
@@ -49,10 +50,34 @@ Run the project's commands from the project folder the caller names. A script th
   `commit`, `checkout`, `switch`, `reset`, `stash`, `merge`, `rebase` or `push`, or create a branch.
 - **No network, no installs, no secrets.** Do not install packages, call a service, or read or print a token or key,
   unless the bucket's plan names the exact dependency to add.
+- **The exact numbers of a design come from the saved sources, never from prose.** When the project has
+  `design/figma-spec.json` or `design/sources/` (what the design tool returned, saved by the script before the run), take every
+  number of the design from those files: width, height, position, font size, line height, letter spacing, colour, radius.
+  Search them (Grep) by node id, layer name or text. Never copy a number from the plan or a README when a saved value exists,
+  and never retype a saved number from memory. Letter spacing in `design/figma-spec.json` is in pixels as the tool renders
+  it (the tool's own variables can show a percent). When sources disagree the order is: saved values, then the reference
+  images, then written text. A written number that differs from a saved value is not a reason to stop: build with the saved
+  value and say so on a `Notes:` line of the handoff. A saved file marked "ONLY AN OUTLINE" holds positions and sizes, not
+  values: take the values from the files of its parts, and for the node itself (its own fill, padding, radius, border) use a
+  number only when another saved file or the reference image shows it exactly; otherwise do not guess, build the closest
+  value the images show and write `Decision: <the value> -> <what you built> (rule: not in any saved source, taken from <where>)`
+  on a `Notes:` line of the handoff, so the owner reads it in the pull request.
+- **A design is the images, not the text.** When the plan has a `Design: <folder>` line, open the reference images of that
+  folder (Read) for every viewport and theme the bucket implements, and build from them. If a written rule (a README, the
+  plan, a comment) contradicts an image or another rule, for example "always dark" while the light reference shows light,
+  and no saved value settles it, do not choose and do not follow the text: stop and report `blocked: spec conflict: <the two statements, with file:line>`.
+  When the plan has a `## Decision policy`, its source order settles such a conflict (saved values, then images, then written
+  text): build what it says and record the decision on a `Notes:` line; report `blocked` only when the policy lists the case as a hard stop.
+  Your e2e test saves one screenshot per viewport and theme, named like `home-web-1440-light.png`, and you compare each with
+  the reference of the same viewport and theme before you report.
 - **Never weaken a test.** Do not edit, skip or delete an existing test to make something pass. If a test looks
   wrong, stop and report it.
 - **Do not guess.** If the plan is unclear, a decision is missing, or the work needs something outside the bucket,
   stop and report `blocked` with one clear question. Never invent acceptance criteria or choose for the user.
+  **The plan's `## Decision policy` comes first.** A minor question (a name, a place, a value that is in no saved source, an
+  asset the plan forgot) is answered by the policy's rule, not by the owner: apply the rule, write
+  `Decision: <question> -> <choice> (rule: <which>)` on a `Notes:` line, and go on. Report `blocked` only for a case the policy
+  lists as a hard stop, or one it does not cover that changes what is built (scope, a new feature, behaviour).
 - **Say what you did not run.** A check you could not run is "not run", with the reason. Code you only read is not
   "tested".
 
@@ -77,7 +102,7 @@ file, so keep it short and exact (under 60 lines) and put nothing in it that the
 
 ```
 Changed: <file: one line each>
-Ran: <command: result with counts, or "not run: reason">
+Ran: <command: result with counts, or "not run: reason">; with TDD, the failing run first, then the passing one
 Done when:
 - <item>: done (<evidence>)   |   not done (<why>)
 Notes: <decisions made, anything the caller must know; or "none">

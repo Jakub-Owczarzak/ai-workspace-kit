@@ -51,6 +51,18 @@ Top risks/unknowns: <bullets>
 
 This is the reference every later checkpoint is checked against.
 
+**Write the Decision policy with the Intent Anchor** (the `## Decision policy` section of `PLAN.md`, see the plan template).
+It is what lets the factory run to the end without asking: during the run the questions a worker meets are answered from it,
+and only its hard stops reach the user. Ask one round, with the defaults of the template proposed so the user only corrects:
+1. **Source order** for any value (default: saved design values, then reference images, then the written spec, then the existing code).
+2. **Minor questions the run may settle by itself** (default: a number that differs from a saved value, a value in no saved source,
+   a name or place the plan does not fix, an icon the plan forgot, a stray untracked file) and any rule of the user's own.
+3. **Hard stops**, the only reasons to stop and ask (default: the budget, the default branch or a merge or a delete outside the
+   run, a missing credential, a product decision the plan and sources do not settle, a conflict between saved values, a check
+   that still fails after the fix rounds) and anything else the user wants to decide personally.
+The user approves the policy once, with the plan. Every decision a worker makes under it is listed in the pull request under
+Known gaps, so the user reads them at the merge.
+
 ## Phase 3 — Bucket Map
 
 Break the work into small, agile buckets. Rules:
@@ -60,6 +72,13 @@ Break the work into small, agile buckets. Rules:
 - Usually 3–8 buckets. Later buckets can stay rough; only the next one needs full detail.
 
 Present as a short table: `# | Bucket | Output | Why this order`. Get approval.
+
+**The buckets of one plan become one stack of pull requests.** When the factory runs the plan, bucket 1's pull request
+targets the branch the run started on and each next bucket's targets the branch of the bucket before it, so they are
+reviewed one layer at a time and merged from the bottom up, and merging in that order cannot conflict. So put the buckets
+in the order they build on each other, and keep work that does not build on the rest of the plan out of it: a separate
+plan gets its own stack. GitHub's documentation on stacked pull requests:
+https://docs.github.com/en/pull-requests/reference/stacked-pull-requests
 
 ## Phase 4 — Per-bucket loop
 
@@ -74,11 +93,31 @@ Done when: <acceptance criteria>
 Verify by: <test, command, demo, or review method>
 TDD: <yes | no — yes when the acceptance criteria are fixed here and a mistake is costly; see the test-discipline rule when the project has it>
 E2E: <yes | no — yes when the bucket changes what a user sees or does and the project uses end-to-end tests (`tests.e2e` is not off); see the e2e-tests skill when the project has it>
+Design: <optional — the folder of the reference images when the bucket implements a design: one image per viewport and theme, named like `web-1440-light.png` and `phone-360-dark.png`; needs E2E: yes. The factory pairs each e2e screenshot with the reference of its own viewport and theme, and the review must compare every pair>
 Review focus: <optional — failure modes this plan implies that no step tests>
 Consumes / Produces: <optional — what this bucket needs from earlier ones and hands to later ones>
 Risks / open questions: <bullets>
 Key decisions in this bucket: <each with chosen option + 1-line why + alternative>
 ```
+
+**When a bucket implements a design, the images are the design.** Put the reference images in one folder, one per viewport
+and theme, and name that folder on the bucket's `Design:` line. Before writing any rule about the design in the plan or a
+README ("the phones are always dark"), open the image of every theme and viewport and check the rule against each one; a
+rule that holds in one image and not in another is a spec conflict to settle with the user now, not a sentence to write.
+The factory stops on a rule that contradicts a reference.
+
+**When the design lives in a tool the factory can read (Figma, through its API or an MCP server), do not copy its numbers
+into the plan.** Record where they are, not what they are. A number that passed through someone's words is how a percent was
+read as pixels and a column width as the width of the phone inside it. In the plan's Intent Anchor add
+`- Sources: figma <fileKey> nodes <ids>` (the script reads them with the `FIGMA_TOKEN` environment variable and saves
+`design/figma-spec.json`), or list an MCP server and the exact calls to make in `.claude/sources.json` (`get_metadata` for
+sizes and positions, `get_design_context` for the computed font size and letter spacing of each section, `get_variable_defs`
+for the tokens; the unit of a variable can differ from the unit it renders in). The script makes the calls before the first
+bucket and saves what the server returned, unchanged, under `design/sources/`. From then on the builders and reviewers take every
+number from those files; the order is saved values, then the reference images, then written text. Never write a width, a size
+or a spacing from memory or from a README into the plan. While you plan, check that the connection is possible (the token is
+set, or the server is logged in for the worker tool) and say in the plan if it is not: a missing login is the one thing that
+stops a run before it starts.
 
 Check the plan twice before presenting it: could an engineer who has never seen this conversation implement the change from the plan alone? And, for a plan of code work, is it shorter than the code it describes? (A plan longer than the code has written the code.)
 

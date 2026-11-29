@@ -224,3 +224,57 @@ Two things that look like kit failures and are not:
   (1.x) share `~/.local/share/opencode/opencode.db`. After the desktop app migrates it to the 2.x schema the 1.x CLI
   refuses to open it. Use the CLI bundled with the desktop app (`resources/opencode-cli.exe`) or the app itself; do not
   delete the database.
+
+## Script-driven factory with Claude Code workers (paid, tested once)
+
+The script-driven level installs `.claude/orchestrator.json` for `scripts/factory-run.mjs` with `claude -p` as builder,
+fixer and reviewer (the kit's copy is `templates/orchestrator.claude.json`; `{prompt_file}` is filled in by the script; no
+shell is used, so on Windows give the full path to `claude.exe` if a bare `claude` is not found). Each Claude worker starts
+clean, without your personal Claude Code setup, which cut the cost of a measured run by about 41%; set `"cleanStart": false`
+on a worker to turn that off ([docs/clean-start.md](clean-start.md)).
+
+The fixer falls back to the builder; give it its own entry to set its own budget. The reviewer gets no edit tools, because the
+script checks that the reviewer changed nothing. No permission bypass is used.
+
+Optional limits and an escalation worker in the same file (the driver reads them; all of this was tested with fake workers):
+
+```json
+{ "limits": { "maxAttempts": 2, "maxPromptTokens": 25000 },
+  "workers": { "escalation": { "tool": "claude", "side": "paid", "command": ["<path to claude>", "-p", "..."] } } }
+```
+
+- `maxAttempts` (default 2): tries of the builder. A timeout, a crash, or a call that changed no files and wrote no handoff is a
+  failed try. A blocked handoff is not retried: that is the worker's own decision.
+- `maxPromptTokens` (default 25,000 for a `local` worker, no limit for a `paid` one): the prompt size is estimated as characters
+  divided by 4. A prompt over the limit starts no worker, is not tried again with the same worker, and goes to the escalation
+  worker or stops the run. The prompt file stays in `.claude/factory/prompts/` for a look.
+- `escalation`: a worker (for example a strong paid model) that builds the bucket once after the builder's tries are used up or
+  its prompt was too large. Without one, the run stops with a report. Fix rounds (3) are unchanged and not escalated.
+- Every worker call is recorded with its estimated prompt size (`promptTokens` in `usage.jsonl`); escalated calls show as their
+  own row in the usage table.
+
+A strong reviewer for a local builder (opt-in): keep a local builder, add a `reviewer` worker whose command is a paid model
+(the `reviewer` entry above, with `"side": "paid"`), and set `review.mode` to `advisory` or `required`. Because its command
+differs from the builder's, the clean review is recorded as an independent review, not as `--self-review`, so a gate that wants
+an independent review accepts it; the usage tables then show the reviewer under paid models and the builder under local ones.
+Nothing is sent to a cloud model unless you configure such a reviewer: there is no default one. The reviewer receives the staged
+diff and the handoff file of the bucket, so do not enable it for code that must not leave your machine. Tested with fake
+workers; a live run with a local builder and a Claude reviewer is still to be done.
+
+What one live run showed (a tiny plain-Node project, one bucket, `review.mode advisory`): 1 build, 3 reviews, 2 fixes, one
+commit, clean tree, project tests green, about $0.99 in total. The usage table now adds up the whole run from the `modelUsage`
+field of Claude Code's JSON result; the plain `usage` field alone covered 20 to 70 percent less. Things to know:
+- A shell command with a pipe or `;` does not match `Bash(npm *)` and is denied in a headless run. Workers should run plain
+  commands (`npm test`, not `npm test | tail`).
+- Hooks and instructions in the user's own Claude settings also apply to a headless worker. A hook that blocks `Read` made
+  the fixers spend extra turns (12 and 14) before reading a file.
+- Not tried: `pr` mode, a stronger paid reviewer, other paid tools, projects larger than one bucket.
+
+When a run stops, `.claude/factory/report.md` names the reason and says what to do next. Start `node scripts/factory-run.mjs`
+again and it continues at the bucket where it stopped (a stop in the build or check step builds that bucket again, with the
+files already changed left in place; a stop in the review or commit step only repeats that step). Two stops need you:
+- A builder that reports `Status: blocked: <question>` is asking something only you can answer. Write the answer as plain text
+  in `.claude/factory/answers/<bucket>.md`; the script puts it into the prompt of the next builder or fixer (never the
+  reviewer). A question about running a project command is not a real block: the prompt says no permission is needed for that.
+- A changed file that the handoff's `Changed:` lines do not name by its full path goes to a fixer (not a rebuild); the run
+  stops only if three fixer rounds do not list it.

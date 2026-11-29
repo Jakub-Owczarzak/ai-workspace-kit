@@ -276,7 +276,7 @@ Skills involved: `pr-description`, `changelog-bump`. Template: `templates/workfl
 
 ## 6. The skills and how they connect
 
-Eleven skills (`run-factory` and `e2e-tests` are the newest). In a project they are installed as `wk-<name>` (so `/wk-pr-description`); this page uses the plain
+Fourteen skills (`run-factory-driver-local`, experimental, is the newest). In a project they are installed as `wk-<name>` (so `/wk-pr-description`); this page uses the plain
 names. **Started by hand** means only you can start it (`/name`); otherwise Claude may pick it from its
 description. The profile does not install or remove skills; you choose the skills at setup, and the profile
 changes how strictly the workflow uses them.
@@ -292,6 +292,11 @@ changes how strictly the workflow uses them.
 | `readable-fix-plan` | by Claude | Turning review findings or a bug list into one plan | none | a verified, clickable fix plan | takes findings from the reviewer or a harsh review |
 | `figma-sync` | by Claude | UI changes are pending, or you ask to align the design | none | frames in Figma, `FIGMA-SYNC.md` | fed by the `ui-change-flagging` rule; runs before the commit |
 | `ultra-code-quality-review` | by hand | You want a deliberately harsh maintainability review | none | a structural review | separate from the review gate; it does not leave a review record |
+| `manage-workspace` | by hand | Changing what the kit installed: a feature on or off, a control, the profile | the whole `.claude/workflow.json` | the changed setup | uses the same catalog as `setup-workspace` |
+| `e2e-tests` | by Claude | Adding, running or fixing end-to-end UI tests, or a pull request needs screenshots | `tests.e2e` | e2e tests, screenshots in `e2e-out/` | used by the factory for `E2E: yes` buckets |
+| `run-factory` | by hand | Carrying an approved plan through build, review, commit and (in `pr` mode) pull requests and CI | `factory.*`, `review.mode`, `tests.e2e` | commits, branches, pull requests | starts the builder and the `reviewer`; uses `pr-description` |
+| `run-factory-driver` | by hand | The same, run by a script with a fresh worker per step (experimental; GitHub only; no CI watch yet) | `factory.mode`, `review.mode`, `tests.e2e` | commits on branches, `.claude/factory/summary.md` | starts `scripts/factory-run.mjs` |
+| `run-factory-driver-local` | by hand | The same driver, for workers on a local model server: it first checks that the server answers with the model loaded (experimental) | `factory.mode`, `review.mode`, `tests.e2e` | the same as `run-factory-driver` | runs `scripts/local-llm-check.mjs`, then starts `scripts/factory-run.mjs` |
 
 The `reviewer` is a **subagent**, not a skill: a file in `.claude/agents/` that the assistant starts as a fresh
 reader at step 4. It is tuned by `review.mode`.

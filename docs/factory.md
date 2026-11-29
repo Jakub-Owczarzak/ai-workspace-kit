@@ -71,11 +71,64 @@ stops without changing anything (a dirty tree, a bucket without "Done when", an 
 
 The full table, with the other controls, is in `docs/workflow-profiles.md`.
 
+## Checking a design (`Design:`)
+
+A bucket that implements a design says where the design is, with a line in its plan block:
+
+```
+- Design: design/home (screenshots: home-*, hero-*)
+- E2E: yes
+```
+
+The folder holds one reference image per viewport and theme, named like `web-1440-light.png` and `phone-360-dark.png`; the
+bucket's e2e test saves one screenshot per viewport and theme, named like `home-web-1440-light.png`. The optional
+`screenshots:` list keeps other screenshots (a starter tab, say) out of the check. `scripts/design-guard.mjs` pairs each
+screenshot with the reference **of the same viewport and theme**, and the factory enforces five things:
+
+1. **Every variant has a pair.** A screenshot with no reference (a light screenshot, dark references only) or a
+   reference with no screenshot (the build never produced that theme) is a problem.
+2. **The review compares every pair.** The reviewer prompt lists the pairs; the report must list each one under
+   `Compared:`. The driver also reads the worker's own log (Claude Code and OpenCode formats) to see that a screenshot and
+   a reference of each variant were really opened. A review that leaves a pair out is sent back up to twice, then the run
+   stops. A light screenshot compared with a dark reference does not count.
+3. **No false "there is no light reference".** A review that claims a reference does not exist while one does is sent back.
+4. **Written rules are checked against the references.** A line such as "the phones always use the dark palette" while
+   light references exist is shown to the reviewer and in the output as a `design warning:`.
+5. **A conflict is the user's decision.** If a written rule and an image disagree, the builder stops with `blocked: spec
+   conflict` and the reviewer reports a blocking finding tagged `[spec-conflict]`; the run stops and asks you, and no fixer
+   sees it.
+
+A plan that names design images without a `Design:` line, or has one without `E2E: yes`, is refused at preflight. The old
+manager skill runs the same checks by hand: `node scripts/design-guard.mjs pairs ...` before the review and
+`node scripts/design-guard.mjs verify --review <file> ...` after it (see `skills/run-factory/SKILL.md`).
+
+## Stacked pull requests: one run is one stack
+
+Every bucket of a plan becomes one pull request, and **the pull requests of one run are always one stack**: the first
+targets the branch the run started on, each next one targets the branch of the layer below it, and a person merges them
+from the bottom up. Each layer contains the one below it, so merging in that order cannot conflict, whatever order the
+layers are reviewed in. Work that does not build on the plan's other buckets belongs in its own plan and run, which gets
+its own stack; the factory never opens independent pull requests for the buckets of one plan.
+
+On GitHub the script-driven factory opens each layer with the right base, then links the branches into a GitHub stack
+with `gh stack link --base <start branch> <branch-1> <branch-2> ...` (the GitHub CLI extension:
+`gh extension install github/gh-stack`), and gives every PR body a **Stack** section with its layer and the merge order.
+The interactive factory builds the stack with `gh stack init`, `add` and `submit`. If the extension is missing or linking
+fails, the pull requests stay stacked by their base branches and the run says how to link them by hand. GitLab has no
+stack object: a chain of merge requests is the stack.
+
+GitHub's documentation (stacked pull requests are a GitHub preview feature; all branches must be in one repository):
+[creating stacked pull requests](https://docs.github.com/en/pull-requests/how-tos/create-pull-requests/creating-stacked-pull-requests),
+[quickstart](https://docs.github.com/en/pull-requests/get-started/stacked-prs-quickstart),
+[reference](https://docs.github.com/en/pull-requests/reference/stacked-pull-requests),
+[`gh stack` commands](https://docs.github.com/en/pull-requests/reference/stacked-prs-cli-commands) and the
+[gh-stack project](https://github.github.com/gh-stack/).
+
 ## Hosts
 
 | Host | Stack | Status |
 |---|---|---|
-| GitHub | `gh stack` (a layered PR stack); one PR per bucket where `gh stack` is missing | `gh stack` **proven** on a scratch repo (v0.3.0). The one-PR-per-bucket fallback is **not proven** |
+| GitHub | A GitHub stack: the interactive factory uses `gh stack init`, `add` and `submit`; the script-driven one opens each layer with `gh pr create` and then runs `gh stack link`. Chained PRs where the extension is missing | `gh stack init`, `add` and `submit` **proven** on a scratch repo (v0.3.0). `gh stack link` after `gh pr create` **proven** on a private test repo: three PRs opened with their own bodies and screenshots, then linked; GitHub's API reported them as one stack of 3 (positions 1 to 3), each body with one Stack section. The chained fallback (extension missing) is tested with a stand-in `gh` only |
 | GitLab | Chained merge requests through `glab` | **Proven** on gitlab.com (red bottom layer, fix, no-force restack, green). A self-managed server is supported by design and **not tested** |
 
 Where the stack tool is missing, a lower-layer fix is propagated by merging the lower branch into each upper one,
@@ -97,6 +150,45 @@ Subagents and hooks are Claude Code features. In Cursor, Codex, OpenCode and Cli
 a labeled self-review (`record --self-review`), which the gate does not count under `review.mode: required`, so the
 push stops and asks you. These tools were **not run** here; the adapters were written from their documentation
 dated 2026-11-11. See `adapters/`.
+
+## Script-driven (experimental)
+
+The `script-driven` level of the factory adds `scripts/factory-run.mjs`: a Node script that carries the approved plan
+through build, checks, review and commit with no AI manager. It starts a worker (Claude Code by default, or a local
+model) in a fresh process for each build, fix and review step, and judges the result by the handoff file and the
+project's checks. Its workers are listed in `.claude/orchestrator.json`, which the level installs with Claude Code
+workers that start clean, without your personal setup ([clean-start.md](clean-start.md)). Start it by hand with
+`/wk-run-factory-driver` (or `node scripts/factory-run.mjs`); the skill only starts the script, waits and reports. In
+`local` mode (the level's default) nothing is pushed. With `factory.mode` `pr` it pushes the branches and opens one
+GitHub pull request per branch, each targeting the branch below it, then links them into a GitHub stack with
+`gh stack link` when the extension is installed (see "Stacked pull requests" above); with
+`factory.pushConfirm` `ask` it first stops with the list, and `--push-approved` continues. `--local` forces a local run.
+For workers on a local model server, start it with `/wk-run-factory-driver-local` instead: it first runs
+`node scripts/local-llm-check.mjs`, which asks the server for its model list and stops with a plain message if the
+server does not answer or the model is not loaded, and then starts the same script.
+Then it watches CI on each pull request, bottom up (`gh pr checks --watch`): a red run goes back to a fixer with the
+cleaned failed log, through the usual checks, review and commit, up to `factory.ciFixAttempts` times per branch; the
+layers above a fixed one are restacked by merge. It never merges or force-pushes, and does not support GitLab yet. Commands in
+backticks on a bucket's "Verify by" line run like the checks, and the rest of that line is the reviewer's checklist. With
+`tests.e2e` on, an `E2E: yes` bucket gets the e2e command from AGENTS.md after the checks pass; its screenshots are kept in
+`.claude/factory/shots/<bucket>/` for the reviewer, and a missing browser, emulator or device stops the run with its name.
+A review finding in code the bucket did not change is listed for you, not fixed. A worker that commits or switches
+branches, or a fix that leaves a failure exactly as it was, stops the run. Each run ends with a short summary in
+`.claude/factory/summary.md`, and each branch gets its pull request text in `.claude/factory/pr-<id>.md`: a worker
+(the optional `writer`, or else the reviewer's command) writes the title and what changed, and the script adds the
+Verification and Known gaps sections from what it ran and found, so none of them is dropped or invented. Worker settings and other tools:
+[other-tools-checklist.md](other-tools-checklist.md).
+
+## Unattended runs (autonomous mode)
+
+A run can go from the approved plan to the pull requests without anyone answering a question. The plan carries a
+`## Decision policy` (source order, the minor questions the run settles itself, the hard stops); a worker applies it and records
+`Decision:` on a `Notes:` line, and the pull request lists those under Known gaps. `"autonomy": "full"` in
+`.claude/orchestrator.json` (the script driver) or `node scripts/factory-manager.mjs` (the AI manager, started clean and without
+permission prompts) lets the agents work with a short deny list that nothing switches off. A usage limit of the account is
+reported as one and the run continues from its saved state after the reset (the launcher can wait for it). It is off by default:
+[autonomous-mode.md](autonomous-mode.md) has the rules, the deny lists, what was checked and what was not, and
+[design-sources.md](design-sources.md) says how the exact numbers of a design are saved before the first bucket.
 
 ## Resuming
 

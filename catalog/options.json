@@ -142,7 +142,7 @@
       "control": "factory.prLayout",
       "title": "Factory: one PR or a stack",
       "what": "Decides how a plan with several features becomes pull requests.",
-      "impact": "single: one PR for the whole plan. stack: one layer per bucket, each reviewable on its own. On GitHub this uses 'gh stack'; on GitLab it uses chained merge requests; where neither is available it opens one PR per bucket.",
+      "impact": "single: one PR for the whole plan. stack: one layer per bucket, each reviewable on its own; the pull requests of one run are always one stack, merged from the bottom up. On GitHub the layers target each other's branches and are linked into a GitHub stack with 'gh stack' (the script-driven factory runs 'gh stack link'); on GitLab it uses chained merge requests; where the extension is missing the pull requests stay chained by their base branches.",
       "values": {
         "single": "One PR for the whole plan",
         "stack": "One stacked layer per bucket"
@@ -501,12 +501,59 @@
       "id": "factory-core",
       "kind": "agent",
       "title": "Factory guard and builder",
-      "what": "A script that decides whether an automatic delivery run (the factory) may start, lists what is left to build in the plan, counts CI fix attempts against a cap, refuses pushes to the protected branch, and writes a stop report; plus the builder subagent that builds one bucket of the plan in a fresh context.",
+      "what": "A script that decides whether an automatic delivery run (the factory) may start, lists what is left to build in the plan, counts CI fix attempts against a cap, refuses pushes to the protected branch, and writes a stop report; a design guard that pairs every e2e screenshot with the design reference of the same viewport and theme and checks that the review compared each pair; plus the builder subagent that builds one bucket of the plan in a fresh context.",
       "impact": "Only used when the factory is on (factory.mode is local or pr). It never merges or deploys. Keeps its counts and report in .claude/factory/, which is git-ignored. The builder subagent is a Claude Code feature.",
       "default": false,
       "requires": ["check.static"],
-      "installs": ["templates/scripts/factory-guard.mjs", "templates/agents/factory-builder.md"],
-      "touches": ["scripts/factory-guard.mjs", ".claude/agents/factory-builder.md", ".claude/factory/ (git-ignored)"]
+      "installs": ["templates/scripts/factory-guard.mjs", "templates/scripts/design-guard.mjs", "templates/scripts/autonomy.mjs", "templates/scripts/factory-manager.mjs", "templates/agents/factory-builder.md"],
+      "touches": ["scripts/factory-guard.mjs", "scripts/design-guard.mjs", "scripts/autonomy.mjs (the deny lists of the autonomous mode)", "scripts/factory-manager.mjs (starts the AI manager headless: clean, no permission prompts, deny list, cost recorded)", ".claude/agents/factory-builder.md", ".claude/factory/ (git-ignored)"]
+    },
+    {
+      "id": "factory-driver",
+      "kind": "agent",
+      "since": "0.6.0",
+      "title": "Script-driven factory (experimental)",
+      "what": "A script that carries an approved plan through build, checks, review and commit, writes the pull request text, and in pr mode pushes the branches and opens GitHub pull requests. The script is the orchestrator: it keeps no long conversation. It starts a worker (any command-line model: a paid one such as Claude Code, or a local one) for each build or fix, in a fresh process with a small prompt file, and judges the result by the handoff file and the project's own checks, never by what the worker says. It stops with a report when it cannot decide.",
+      "impact": "Nothing runs until you start node scripts/factory-run.mjs. Needs .claude/orchestrator.json, which names the command of each worker. In local mode it never pushes; in pr mode it pushes feature branches and opens or updates one GitHub pull request per branch (GitLab not yet), then watches CI and sends a red run to a fixer up to factory.ciFixAttempts times. It never merges, force-pushes or skips a commit hook. Optional limits in the same file: tries per builder, a prompt size limit and an escalation worker. Experimental: tested with fake workers, with a local Qwen through OpenCode and with Claude Code workers (claude -p) on two small projects; in local mode it writes the pull request text of each branch to .claude/factory/pr-<id>.md (the script writes the verification and known gaps itself) and pushes nothing. A 32K local window is tight: one small bucket already used 32.4K tokens. Only Claude Code and a local Qwen through OpenCode are planned to be tested; any other worker command is yours to check. A reviewer worker that is a paid model receives the staged diff, so it is opt-in: only the Claude Code worker file (factory-driver-claude-config, whose builder is already Claude) has one.",
+      "default": false,
+      "requires": ["factory-core"],
+      "installs": ["templates/scripts/factory-run.mjs", "templates/scripts/figma-spec.mjs", "templates/scripts/mcp-capture.mjs"],
+      "touches": ["scripts/factory-run.mjs", "scripts/figma-spec.mjs", "scripts/mcp-capture.mjs", "design/figma-spec.json (only when the plan has a Sources line)", "design/sources/ (only when .claude/sources.json lists MCP calls)", ".claude/factory/ (git-ignored: prompts, logs, usage.jsonl, driver-state.json)"]
+    },
+    {
+      "id": "factory-driver-local-preset",
+      "kind": "template",
+      "since": "0.6.0",
+      "title": "Example worker file for a local model (experimental)",
+      "what": "An example .claude/orchestrator.json for the script-driven factory with a local model through OpenCode: the command, the limits and the notes from the one live run.",
+      "impact": "Writes one example file and nothing else; the driver does not read it until you copy it to .claude/orchestrator.json and fill in the placeholders. Created only if it does not exist. Tested once with a local Qwen on a tiny project.",
+      "default": false,
+      "requires": ["factory-driver"],
+      "installs": ["templates/orchestrator.opencode.example.json"],
+      "touches": [".claude/orchestrator.opencode.example.json (new file)"]
+    },
+    {
+      "id": "factory-driver-claude-config",
+      "kind": "template",
+      "since": "0.6.0",
+      "title": "Worker file with Claude Code workers (experimental)",
+      "what": "The worker file the script-driven factory reads, .claude/orchestrator.json, set up with Claude Code workers (claude -p) for build, fix and review. Each Claude worker starts clean: a set model, no user-level CLAUDE.md, memory, skills, slash commands or MCP servers, so it gets only the project and the prompt (see docs/clean-start.md).",
+      "impact": "Writes .claude/orchestrator.json once; after that it is your file and is never replaced. Set \"cleanStart\": false on a worker to turn the clean start off for it. The workers need the claude program installed, whichever assistant you chat with; the script says so before any worker starts if it is missing. Experimental: this file as installed (with the full path to claude.exe) ran end to end on two small bench projects on Windows, with every worker starting clean.",
+      "default": false,
+      "requires": ["factory-driver"],
+      "installs": ["templates/orchestrator.claude.json"],
+      "touches": [".claude/orchestrator.json (new file)"]
+    },
+    {
+      "id": "check.token-watcher",
+      "kind": "check",
+      "since": "0.6.0",
+      "title": "Token consumption watcher",
+      "what": "A script that counts the model turns and tokens of each step of a Claude Code run (the main session, the builder, the reviewer) from the session's own log and writes a small table to .claude/factory/token-usage.md, ready to paste into a pull request. It reads only usage numbers, never the conversation. The table says which tools it measured; work done by other tools is not counted. With the PR description skill installed, that skill adds the table of the current session to the PR text it writes.",
+      "impact": "You can run node scripts/token-watcher.mjs yourself; the PR description skill runs it with --current --no-write and adds the table to the PR text, which can be public, so turn the option off if you do not want token counts there. When the work is done, node scripts/token-watcher.mjs --update-pr <number> (GitHub, needs gh; add --dry-run to look first) replaces only that table in the PR body with the final count. It never runs by itself. It reads the Claude Code logs under your user folder (~/.claude/projects) and writes one git-ignored file. It works with or without the factory. Tested with Claude Code only; other tools are not measured.",
+      "default": false,
+      "installs": ["templates/scripts/token-watcher.mjs"],
+      "touches": ["scripts/token-watcher.mjs", ".claude/factory/token-usage.md (git-ignored)"]
     },
     {
       "id": "skill.e2e-tests",
@@ -531,6 +578,43 @@
       "default": false,
       "requires": ["factory-core", "review-gate", "skill.pr-description"],
       "touches": [".claude/skills/wk-run-factory/"]
+    },
+    {
+      "id": "skill.run-factory-driver",
+      "kind": "skill",
+      "since": "0.6.0",
+      "source": "skills/run-factory-driver",
+      "installAs": "wk-run-factory-driver",
+      "title": "Run the script-driven factory (experimental)",
+      "what": "Starts the script-driven factory (scripts/factory-run.mjs) on an approved plan, waits for it and reports what it built, what it cost and why it stopped, if it did. Started only by you, with /wk-run-factory-driver. The script does the work; the assistant only starts it and reads the result.",
+      "impact": "Nothing happens until you start it. In pr mode the script pushes and opens GitHub pull requests; with factory.pushConfirm ask the skill asks you before any push. It never merges or deploys. The interactive /wk-run-factory stays installed and unchanged.",
+      "default": false,
+      "requires": ["factory-driver"],
+      "touches": [".claude/skills/wk-run-factory-driver/"]
+    },
+    {
+      "id": "check.local-llm-check",
+      "kind": "check",
+      "since": "0.6.0",
+      "title": "Local model server check",
+      "what": "A script that asks the local model server behind the factory's local workers (OpenCode with Unsloth or another OpenAI-compatible server) for its model list, and reports whether it answers, lists the model and has it loaded.",
+      "impact": "Only reads .claude/orchestrator.json and sends one GET request to the server address in it; no prompt is sent and the API key is never printed. Nothing is installed or changed besides the script.",
+      "default": false,
+      "installs": ["templates/scripts/local-llm-check.mjs"],
+      "touches": ["scripts/local-llm-check.mjs"]
+    },
+    {
+      "id": "skill.run-factory-driver-local",
+      "kind": "skill",
+      "since": "0.6.0",
+      "source": "skills/run-factory-driver-local",
+      "installAs": "wk-run-factory-driver-local",
+      "title": "Run the script-driven factory on a local model (experimental)",
+      "what": "Like /wk-run-factory-driver, for workers that run on a local model server: first checks that the server answers with the model loaded (scripts/local-llm-check.mjs), then starts the same script (scripts/factory-run.mjs), waits and reports. Started only by you, with /wk-run-factory-driver-local.",
+      "impact": "Nothing happens until you start it. It does not start or load the model server; if the server is not ready it says so and stops. Pushing works as in /wk-run-factory-driver: in pr mode the script pushes and opens GitHub pull requests, and with factory.pushConfirm ask the skill asks you first. It never merges or deploys.",
+      "default": false,
+      "requires": ["factory-driver", "check.local-llm-check"],
+      "touches": [".claude/skills/wk-run-factory-driver-local/"]
     },
     {
       "id": "check.e2e-shots",
