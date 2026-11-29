@@ -14,7 +14,8 @@
 // Works with any worker that can use MCP: Claude Code (headless, stream-json) and OpenCode (run --format json).
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
-import { dirname, join } from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { dirname, join, resolve } from 'node:path';
 
 export const SOURCES_FILE = join('.claude', 'sources.json');
 export const CAPTURE_DIR = join('.claude', 'factory', 'sources');
@@ -294,4 +295,29 @@ export function publishCaptures(root, sources, records, { workerTool = 'unknown'
     written.push(join(SAVED_DIR, source.name));
   }
   return written;
+}
+
+const EXCLUDE_COMMENT = '# Design inputs of a factory run (saved by scripts/factory-run.mjs): build inputs read by the workers, not part of the product';
+
+/**
+ * Keeps the saved design values out of git: adds the patterns to the repository's .git/info/exclude (local to this clone, shared by
+ * its worktrees), so nothing tracked changes, no commit is needed and `git add` leaves the files alone. The raw results of a design
+ * server are inputs of a run (every worker searches the same files), and in a product repository they are noise: 75 files and most of
+ * a megabyte once ended up in the main branch. Returns the patterns it added ([] when they were there, or outside a repository).
+ */
+export function ensureExcluded(root, patterns) {
+  const found = spawnSync('git', ['rev-parse', '--git-path', 'info/exclude'], { cwd: root, encoding: 'utf8' });
+  if (found.status !== 0 || !found.stdout.trim()) return [];
+  const path = resolve(root, found.stdout.trim());
+  const text = existsSync(path) ? readFileSync(path, 'utf8') : '';
+  const eol = text.includes('\r\n') ? '\r\n' : '\n';
+  const bare = (line) => line.trim().replace(/^\//, '').replace(/\/$/, '');
+  const have = new Set(text.split(/\r?\n/).map(bare));
+  const add = patterns.filter((pattern) => !have.has(bare(pattern)));
+  if (!add.length) return [];
+  mkdirSync(dirname(path), { recursive: true });
+  const lead = text && !text.endsWith('\n') ? eol : '';
+  const comment = text.includes(EXCLUDE_COMMENT) ? [] : [EXCLUDE_COMMENT];
+  writeFileSync(path, `${text}${lead}${[...comment, ...add].join(eol)}${eol}`);
+  return add;
 }

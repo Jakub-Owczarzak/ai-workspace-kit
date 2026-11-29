@@ -94,6 +94,9 @@ a `Decision:`. After the sources are saved, the driver also lists the icons the 
   screenshot of the bucket, and passing `verify` evidence. The manager is told to run it until it exits 0. Run on the pull requests of
   the first runs it found what a person would have had to open them to see: arm 1c's last PR showed 0 of 48 screenshots and pointed to a
   local file for its decision, and arm 1d's showed only part of each bucket's screenshots (4 of 8 in bucket 4, 12 of 48 in bucket 9).
+- **`design-files [--json]`** lists the design inputs of the run that git tracks (the saved sources, the plan's `Design:` folders) with
+  their sizes. They are build inputs, not part of the product; the saved sources are kept out of git by default (see
+  `docs/design-sources.md`), and the reference pictures a project adds are the project's to remove. It changes nothing.
 - **`reset-run --prefix <run> [--archive-dir <dir>] [--apply]`** starts a run over safely: the state folder moves next to the project as
   evidence (never deleted), the done marks of the bucket map in `PLAN.md` go back to pending, and the **local** branches
   `factory/<run>-*` are deleted. It touches no remote branch and no pull request, refuses while a tracked file has changes or a run

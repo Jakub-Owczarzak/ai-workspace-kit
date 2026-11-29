@@ -518,7 +518,7 @@
       "default": false,
       "requires": ["factory-core"],
       "installs": ["templates/scripts/factory-run.mjs", "templates/scripts/figma-spec.mjs", "templates/scripts/mcp-capture.mjs"],
-      "touches": ["scripts/factory-run.mjs", "scripts/figma-spec.mjs", "scripts/mcp-capture.mjs", "design/figma-spec.json (only when the plan has a Sources line)", "design/sources/ (only when .claude/sources.json lists MCP calls)", ".claude/factory/ (git-ignored: prompts, logs, usage.jsonl, driver-state.json)"]
+      "touches": ["scripts/factory-run.mjs", "scripts/figma-spec.mjs", "scripts/mcp-capture.mjs", "design/figma-spec.json (only when the plan has a Sources line)", "design/sources/ (only when .claude/sources.json lists MCP calls; kept out of git through .git/info/exclude unless commitDesignSources is true)", ".claude/factory/ (git-ignored: prompts, logs, usage.jsonl, driver-state.json)"]
     },
     {
       "id": "factory-driver-local-preset",

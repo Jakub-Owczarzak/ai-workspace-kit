@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { CAPTURE_DIR, SAVED_DIR, SOURCES_FILE, captureClaude, captureOpenCode, captureResult, childCalls, childPlan, iconsInSources, iconsMissingFromPlan, isSparse, loadSources, publishCaptures, retrievalPrompt, validateCapture, writeCapture } from './mcp-capture.mjs';
+import { CAPTURE_DIR, SAVED_DIR, SOURCES_FILE, captureClaude, captureOpenCode, captureResult, childCalls, childPlan, ensureExcluded, iconsInSources, iconsMissingFromPlan, isSparse, loadSources, publishCaptures, retrievalPrompt, validateCapture, writeCapture } from './mcp-capture.mjs';
 
 const roots = [];
 afterEach(() => {
@@ -252,6 +252,70 @@ describe('iconsInSources and iconsMissingFromPlan', () => {
     assert.deepEqual(iconsMissingFromPlan(['check-thin'], 'also the check-thin icon'), []);
     assert.deepEqual(iconsMissingFromPlan(['x'], ''), ['x']);
     assert.deepEqual(iconsMissingFromPlan([], 'anything'), []);
+  });
+});
+
+describe('ensureExcluded: the saved design values stay out of git', () => {
+  const repo = async () => {
+    const { spawnSync } = await import('node:child_process');
+    const root = tempRoot();
+    const git = (...args) => spawnSync('git', args, { cwd: root, encoding: 'utf8' });
+    git('init', '-q', '-b', 'main');
+    git('config', 'user.email', 'test@example.com');
+    git('config', 'user.name', 'Test');
+    writeFileSync(join(root, 'README.md'), 'x');
+    git('add', 'README.md');
+    git('commit', '-q', '-m', 'first');
+    return { root, git };
+  };
+  const saveSomething = (root) => {
+    mkdirSync(join(root, 'design', 'sources', 'figma'), { recursive: true });
+    writeFileSync(join(root, 'design', 'sources', 'figma', 'a.txt'), 'raw');
+    writeFileSync(join(root, 'design', 'figma-spec.json'), '{}');
+  };
+
+  it('adds the patterns to .git/info/exclude: git no longer shows the files, nothing tracked changes, and a second call adds nothing', async () => {
+    const { root, git } = await repo();
+    saveSomething(root);
+    assert.match(git('status', '--porcelain').stdout, /\?\? design\//);
+    assert.deepEqual(ensureExcluded(root, ['design/sources/', 'design/figma-spec.json']), ['design/sources/', 'design/figma-spec.json']);
+    assert.equal(git('status', '--porcelain').stdout.trim(), '', 'git shows nothing');
+    assert.equal(git('diff', '--stat').stdout.trim(), '', 'no tracked file changed');
+    assert.deepEqual(ensureExcluded(root, ['design/sources/', 'design/figma-spec.json']), []);
+    assert.deepEqual(ensureExcluded(root, ['/design/sources']), [], 'the same pattern written another way is the same pattern');
+    assert.equal(readFileSync(join(root, '.git', 'info', 'exclude'), 'utf8').match(/design\/sources\//g).length, 1);
+    assert.notEqual(git('add', '-A').status, 99);
+    assert.equal(git('diff', '--cached', '--name-only').stdout.trim(), '', 'git add -A takes none of the saved files');
+  });
+
+  it('keeps what the exclude file already holds and its line endings, and writes its comment once', async () => {
+    const { root } = await repo();
+    const file = join(root, '.git', 'info', 'exclude');
+    writeFileSync(file, '*.log\r\nnotes.txt');
+    assert.deepEqual(ensureExcluded(root, ['design/sources/']), ['design/sources/']);
+    assert.deepEqual(ensureExcluded(root, ['design/figma-spec.json']), ['design/figma-spec.json']);
+    const text = readFileSync(file, 'utf8');
+    assert.ok(text.startsWith('*.log\r\nnotes.txt\r\n# Design inputs of a factory run'), 'the old lines stay and a line is not glued to the next');
+    assert.match(text, /design\/sources\/\r\ndesign\/figma-spec\.json\r\n$/);
+    assert.equal(text.split('# Design inputs of a factory run').length - 1, 1);
+    assert.equal(/[^\r]\n/.test(text), false, 'every line ends the way the file did');
+  });
+
+  it('does the same for a linked worktree, which shares the exclude file of its repository', async () => {
+    const { spawnSync } = await import('node:child_process');
+    const { root, git } = await repo();
+    const other = join(tempRoot(), 'wt');
+    assert.equal(git('worktree', 'add', '-q', '-b', 'second', other).status, 0);
+    saveSomething(other);
+    assert.match(spawnSync('git', ['status', '--porcelain'], { cwd: other, encoding: 'utf8' }).stdout, /\?\? design\//);
+    assert.deepEqual(ensureExcluded(other, ['design/sources/', 'design/figma-spec.json']).length, 2);
+    assert.equal(spawnSync('git', ['status', '--porcelain'], { cwd: other, encoding: 'utf8' }).stdout.trim(), '');
+    saveSomething(root);
+    assert.equal(git('status', '--porcelain').stdout.trim(), '', 'the main checkout is covered by the same file');
+  });
+
+  it('does nothing outside a git repository', () => {
+    assert.deepEqual(ensureExcluded(tempRoot(), ['design/sources/']), []);
   });
 });
 
