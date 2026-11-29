@@ -696,6 +696,11 @@ export function preflight(root, { env = process.env, run } = {}) {
       }
     }
     if (result.pushConfirm === 'ask') notes.push('factory.pushConfirm is ask: the factory stops for your yes before each push.');
+    // The branch the run starts on is the base of the first pull request and must be on the remote. With `auto` the run pushes it itself
+    // (never a protected branch); with `ask` it stops at the end unless you start with --push-approved: say so now.
+    if (remoteUrl && result.pushConfirm === 'ask' && result.branch && ask('git', ['ls-remote', '--exit-code', '--heads', 'origin', result.branch]).status !== 0) {
+      notes.push(`${result.branch} is not on the remote yet. factory.pushConfirm is ask, so the run will stop before the first pull request unless you start it with --push-approved (then it pushes ${result.branch} too), or push ${result.branch} first.`);
+    }
 
     // Every bucket is done but pull requests of an earlier run are open: this is a resume at the CI step, not an error.
     const allDone = problems.some((problem) => problem.startsWith('Every bucket is done'));

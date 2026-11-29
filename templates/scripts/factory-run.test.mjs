@@ -393,6 +393,7 @@ process.exit(code);
     assert.match(readFileSync(join(project.root, '.claude', 'factory', 'report.md'), 'utf8'), /The base branch feature\/start is not on the remote[\s\S]*factory\.pushConfirm is ask/);
     assert.equal(project.gh().prs.length, 0);
     assert.notEqual(spawnSync('git', ['--git-dir', project.remote, 'rev-parse', '--verify', 'feature/start']).status, 0, 'nothing pushed');
+    assert.match(project.output.join('\n'), /feature\/start is not on the remote yet\. factory\.pushConfirm is ask, so the run will stop before the first pull request unless you start it with --push-approved/, 'the preflight says so at the start');
     const second = await project.runPr({ pushApproved: true }, { FACTORY_PUSH_CONFIRM: 'ask' });
     assert.equal(second.status, 'done', JSON.stringify(second));
     assert.ok(remoteHas(project, 'feature/start'));
@@ -2484,6 +2485,19 @@ describe('MCP sources: raw results captured by the script before the first bucke
       assert.equal(sourceCalls(project).length, 1);
       assert.doesNotMatch(project.output.join('\n'), /reused|could have been reused/);
     });
+  });
+
+  // A worker that cannot use the MCP server (no login) is told apart from one that "did not make the call".
+  it('says that the MCP server needs a login, not only that the worker made no call', async () => {
+    const init = JSON.stringify({ type: 'system', subtype: 'init', mcp_servers: [{ name: 'figma-main-view', status: 'needs-auth' }] });
+    const project = makeProject({ names: ['Alpha'], scenario: { 'sources:sources:1': { stdout: [init] }, 'sources:sources:2': { stdout: [init] } } });
+    withSources(project);
+    const result = await project.run();
+    assert.equal(result.status, 'stopped');
+    const text = project.output.join('\n');
+    assert.match(text, /the MCP server "figma-main-view" is not logged in \(needs-auth\) for this worker, and a headless worker cannot log in/);
+    assert.match(text, /"server" in \.claude\/sources\.json/);
+    assert.doesNotMatch(text, /the worker did not make the call/);
   });
 
   // `- Design nodes:` of a bucket block: its prompts carry only the saved design under those nodes; nothing is deleted.

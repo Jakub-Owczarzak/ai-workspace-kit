@@ -1354,6 +1354,9 @@ async function run({ root, env, out, pushApproved, sourcesOnly = false, ghComman
       if (result.timedOut) return { problem: `the worker ran past its time limit of ${given.timeoutSeconds} s and was stopped.` };
       if (result.exit !== 0) return { problem: `the worker failed (exit code ${result.exit}).` };
       const captured = captureResult(result.output, call.tool);
+      // The worker's own start-up record names a server it could not use: say that, not only "no result".
+      const unusable = !captured ? String(result.output).match(/"name":"([^"]+)","status":"(needs-auth|failed)"/) : null;
+      if (unusable) return { problem: `the MCP server "${unusable[1]}" is ${unusable[2] === 'needs-auth' ? 'not logged in (needs-auth)' : 'not reachable (failed)'} for this worker, and a headless worker cannot log in. Log in once under that server name (run claude, then /mcp, Authenticate), or name a server that is already logged in with "server" in .claude/sources.json.` };
       if (!captured) return { problem: `the worker did not make the call (no ${call.tool} result in its output).` };
       if (captured.isError) return { problem: `the call failed: ${captured.error ?? captured.text.slice(0, 200)}` };
       const problems = validateCapture(captured.text, call.tool);
