@@ -1,6 +1,10 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { ALWAYS_DENY, MANAGER_DENY, WORKER_DENY, claudeAutonomyArgs, makeAutonomous } from './autonomy.mjs';
+import { ALWAYS_DENY, MANAGER_DENY, WORKER_DENY, claudeAutonomyArgs, makeAutonomous, resetInstant, usageLimitIn, usageLimitStop } from './autonomy.mjs';
+
+// What the worker output really looked like at the limit (arm 1d, 2026-11-28): a result line of the Claude Code stream.
+const FIVE_HOUR = '{"type":"result","subtype":"success","is_error":true,"api_error_status":429,"terminal_reason":"api_error","result":"You\'ve hit your 5-hour limit · resets 8:10pm (Europe/Warsaw)"}';
+const WEEKLY = '{"type":"result","is_error":true,"api_error_status":429,"result":"You\'ve hit your weekly limit · resets Nov 30, 6pm (Europe/Warsaw)"}';
 
 const BUILDER = ['claude', '-p', 'Read the file {prompt_file}', '--output-format', 'stream-json', '--verbose', '--permission-mode', 'acceptEdits', '--max-budget-usd', '1.2', '--allowedTools', 'Bash(git *) Bash(node *) Read Write Edit'];
 
@@ -27,6 +31,55 @@ describe('claudeAutonomyArgs', () => {
   it('asks for no prompts and the deny list of its kind', () => {
     assert.deepEqual(claudeAutonomyArgs('worker'), ['--permission-mode', 'bypassPermissions', '--disallowedTools', WORKER_DENY.join(' ')]);
     assert.deepEqual(claudeAutonomyArgs('manager'), ['--permission-mode', 'bypassPermissions', '--disallowedTools', MANAGER_DENY.join(' ')]);
+  });
+});
+
+describe('usageLimitIn', () => {
+  it('recognises the 5-hour limit of the real arm 1d stream and takes its reset words', () => {
+    assert.deepEqual(usageLimitIn(FIVE_HOUR), { kind: '5-hour', resets: 'resets 8:10pm (Europe/Warsaw)' });
+    assert.deepEqual(usageLimitIn(`line one\n${FIVE_HOUR}\nline three`), { kind: '5-hour', resets: 'resets 8:10pm (Europe/Warsaw)' });
+  });
+  it('recognises a weekly limit with a date', () => {
+    assert.deepEqual(usageLimitIn(WEEKLY), { kind: 'weekly', resets: 'resets Nov 30, 6pm (Europe/Warsaw)' });
+  });
+  it('recognises a limit written with a curly apostrophe or an escaped dot, and one without a reset time', () => {
+    assert.equal(usageLimitIn('You’ve hit your 5-hour limit \\u00b7 resets 3:10pm (Europe/Warsaw)').resets, 'resets 3:10pm (Europe/Warsaw)');
+    assert.deepEqual(usageLimitIn("You've hit your session limit"), { kind: 'session', resets: null });
+  });
+  it('recognises the API signs when the words are missing, and nothing in ordinary output', () => {
+    assert.deepEqual(usageLimitIn('{"error":"usage_limit_reached"}'), { kind: 'unknown', resets: null });
+    assert.deepEqual(usageLimitIn('{"api_error_status":429,"api_error_type":"rate_limit_error"}'), { kind: 'unknown', resets: null });
+    assert.equal(usageLimitIn('{"api_error_status":429}'), null, 'a 429 that is not a rate limit is not taken for one');
+    assert.equal(usageLimitIn('All nine buckets are built.'), null);
+    assert.equal(usageLimitIn(''), null);
+    assert.equal(usageLimitIn(undefined), null);
+  });
+  it('words a stop that says it is no failure of the work', () => {
+    assert.match(usageLimitStop({ kind: '5-hour', resets: 'resets 8:10pm (Europe/Warsaw)' }), /^Usage limit: the 5-hour limit of the account was reached \(resets 8:10pm \(Europe\/Warsaw\)\)\. It is not a failure of the work and nothing is lost\.$/);
+    assert.match(usageLimitStop({ kind: 'unknown', resets: null }), /the unknown limit of the account was reached\. It is not/);
+  });
+});
+
+describe('resetInstant', () => {
+  it('finds the next 8:10pm of Warsaw after the moment the limit was hit (CET, UTC+1)', () => {
+    // 19:39 in Warsaw: 8:10pm is later the same evening, 19:10 UTC.
+    assert.equal(resetInstant('resets 8:10pm (Europe/Warsaw)', new Date('2026-11-28T18:39:48Z')).toISOString(), '2026-11-28T19:10:00.000Z');
+    // 20:39 in Warsaw: 8:10pm has passed, so it is the next evening.
+    assert.equal(resetInstant('resets 8:10pm (Europe/Warsaw)', new Date('2026-11-28T19:39:48Z')).toISOString(), '2026-11-29T19:10:00.000Z');
+  });
+  it('reads a date, an hour without minutes, 12 am and 12 pm', () => {
+    assert.equal(resetInstant('resets Nov 30, 6pm (Europe/Warsaw)', new Date('2026-11-28T18:39:48Z')).toISOString(), '2026-11-30T17:00:00.000Z');
+    assert.equal(resetInstant('resets 12am (UTC)', new Date('2026-11-28T10:00:00Z')).toISOString(), '2026-11-29T00:00:00.000Z');
+    assert.equal(resetInstant('resets 12pm (UTC)', new Date('2026-11-28T10:00:00Z')).toISOString(), '2026-11-28T12:00:00.000Z');
+  });
+  it('uses the offset the zone has in summer (CEST, UTC+2)', () => {
+    assert.equal(resetInstant('resets 8:10pm (Europe/Warsaw)', new Date('2026-07-10T12:00:00Z')).toISOString(), '2026-07-10T18:10:00.000Z');
+  });
+  it('is null for words it cannot read, or a zone this system does not know', () => {
+    assert.equal(resetInstant('resets soon', new Date()), null);
+    assert.equal(resetInstant('resets 8:10pm (Not/AZone)', new Date()), null);
+    assert.equal(resetInstant(null, new Date()), null);
+    assert.equal(resetInstant('resets Foo 30, 6pm (UTC)', new Date()), null);
   });
 });
 

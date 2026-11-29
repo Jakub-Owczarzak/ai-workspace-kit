@@ -17,7 +17,7 @@ import { spawn } from 'node:child_process';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { claudeAutonomyArgs } from './autonomy.mjs';
+import { claudeAutonomyArgs, resetInstant, usageLimitIn } from './autonomy.mjs';
 import { borrowLocalFiles } from './factory-guard.mjs';
 
 export const MANAGER_DIR = join('.claude', 'factory', 'manager');
@@ -35,7 +35,7 @@ export const DEFAULT_PROMPT = '/wk-run-factory Run PLAN.md to the END without pa
 
 /** `--budget`, `--model`, `--prompt`, `--root`, `--claude` (the program) and `--help`. Returns { options, problems }. */
 export function parseArgs(argv) {
-  const options = { root: process.cwd(), budget: DEFAULT_BUDGET, model: DEFAULT_MODEL, prompt: DEFAULT_PROMPT, claude: 'claude', prefix: '', help: false };
+  const options = { root: process.cwd(), budget: DEFAULT_BUDGET, model: DEFAULT_MODEL, prompt: DEFAULT_PROMPT, claude: 'claude', prefix: '', wait: true, maxWaits: 3, maxWaitHours: 6, help: false };
   const problems = [];
   for (let at = 0; at < argv.length; at += 1) {
     const flag = argv[at];
@@ -45,6 +45,16 @@ export function parseArgs(argv) {
     else if (flag === '--model') options.model = value() ?? '';
     else if (flag === '--prompt') options.prompt = value() ?? '';
     else if (flag === '--claude') options.claude = value() ?? '';
+    else if (flag === '--no-wait') options.wait = false;
+    else if (flag === '--max-waits') {
+      const times = Number(value());
+      if (!Number.isInteger(times) || times < 0) problems.push('--max-waits needs a whole number of 0 or more.');
+      else options.maxWaits = times;
+    } else if (flag === '--max-wait-hours') {
+      const hours = Number(value());
+      if (!(hours > 0)) problems.push('--max-wait-hours needs a number of hours above 0.');
+      else options.maxWaitHours = hours;
+    }
     else if (flag === '--prefix') {
       options.prefix = value() ?? '';
       if (!/^[a-z0-9][a-z0-9-]*$/.test(options.prefix)) problems.push('--prefix needs lower-case letters, digits and dashes (the branches are named factory/<prefix>-<bucket>-<name>).');
@@ -157,11 +167,42 @@ export async function runManager(options, { spawnFn = spawn, out = (text) => con
   return { ...summary, exit: summary.status === 'finished' ? 0 : summary.status === 'usage-limit' ? 2 : 1, stream: streamFile };
 }
 
-const HELP = `Starts the AI manager (/wk-run-factory) as one headless session, clean and without permission prompts.
+/**
+ * Runs the manager, and after a usage limit of the account waits for the reset (the time is in the limit's own words) and runs it
+ * again: the state is on disk, so the new session continues where the old one stopped. At most `maxWaits` times, and never for a
+ * reset more than `maxWaitHours` away (a weekly limit is days away: the owner starts it again then). `--no-wait` turns it off.
+ * Everything else a session can end with is returned as it is.
+ */
+export async function runUntilDone(options, { run = runManager, now = () => new Date(), sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms)), out = (text) => console.log(text) } = {}) {
+  let result = await run(options);
+  for (let waits = 0; result.exit === 2 && options.wait && waits < options.maxWaits; waits += 1) {
+    const limit = usageLimitIn(result.text);
+    const at = limit?.resets ? resetInstant(limit.resets, now()) : null;
+    if (!at) {
+      out('The usage limit has no reset time I can read: start this script again after the reset (the state is on disk).');
+      break;
+    }
+    const wait = at.getTime() - now().getTime() + 60_000;
+    if (wait > options.maxWaitHours * 3_600_000) {
+      out(`The ${limit.kind} limit resets at ${at.toISOString()}, more than --max-wait-hours (${options.maxWaitHours}) away: start this script again then (the state is on disk).`);
+      break;
+    }
+    out(`Waiting for the ${limit.kind} limit to reset (${at.toISOString()}, plus a minute), then the manager continues from the saved state (wait ${waits + 1} of ${options.maxWaits}).`);
+    await sleep(Math.max(wait, 0));
+    result = await run(options);
+  }
+  return result;
+}
+
+const HELP =`Starts the AI manager (/wk-run-factory) as one headless session, clean and without permission prompts.
 
   node scripts/factory-manager.mjs [--budget 15] [--model sonnet] [--prompt "..."] [--root <dir>] [--claude <program>]
 
-Exit code: 0 finished, 2 usage limit of the account (start again after the reset), 1 error.`;
+  --no-wait            do not wait for a usage limit to reset and resume (the default waits)
+  --max-waits <n>      how many times to wait and resume (default 3)
+  --max-wait-hours <h> never wait for a reset further away than this (default 6; a weekly limit is longer)
+
+Exit code: 0 finished, 2 usage limit of the account that was not waited for (start again after the reset), 1 error.`;
 
 if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) {
   const { options, problems } = parseArgs(process.argv.slice(2));
@@ -169,6 +210,6 @@ if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.m
     console.log(problems.length ? `${problems.join('\n')}\n\n${HELP}` : HELP);
     process.exit(problems.length ? 1 : 0);
   }
-  const result = await runManager(options);
+  const result = await runUntilDone(options);
   process.exit(result.exit);
 }

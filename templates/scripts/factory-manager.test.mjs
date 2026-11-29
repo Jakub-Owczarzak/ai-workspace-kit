@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { DEFAULT_BUDGET, DEFAULT_PROMPT, MANAGER_TOOLS, managerArgs, moveStaleReport, parseArgs, runManager, summarize } from './factory-manager.mjs';
+import { DEFAULT_BUDGET, DEFAULT_PROMPT, MANAGER_TOOLS, managerArgs, moveStaleReport, parseArgs, runManager, runUntilDone, summarize } from './factory-manager.mjs';
 import { MANAGER_DENY } from './autonomy.mjs';
 
 const roots = [];
@@ -103,6 +103,78 @@ describe('summarize', () => {
     assert.equal(summarize(line({ ...RESULT, is_error: true, result: 'boom' })).status, 'error');
     assert.equal(summarize('not json\n').status, 'no-result');
     assert.equal(summarize('').status, 'no-result');
+  });
+});
+
+describe('runUntilDone: waiting out a usage limit', () => {
+  const LIMITED = { exit: 2, status: 'usage-limit', text: "You've hit your 5-hour limit · resets 8:10pm (Europe/Warsaw)" };
+  const WEEKLY = { exit: 2, status: 'usage-limit', text: "You've hit your weekly limit · resets Nov 30, 6pm (Europe/Warsaw)" };
+  const FINISHED = { exit: 0, status: 'finished', text: 'All nine buckets are built.' };
+  const NOW = new Date('2026-11-28T18:39:48Z');
+  const harness = (results, more = {}) => {
+    const calls = { runs: 0, sleeps: [], said: [] };
+    const options = { wait: true, maxWaits: 3, maxWaitHours: 6, ...more };
+    const deps = {
+      run: async () => results[Math.min(calls.runs++, results.length - 1)],
+      now: () => NOW,
+      sleep: async (ms) => { calls.sleeps.push(ms); },
+      out: (text) => calls.said.push(text),
+    };
+    return { calls, options, deps };
+  };
+
+  it('waits until the reset time plus a minute and runs the manager again, which then finishes', async () => {
+    const { calls, options, deps } = harness([LIMITED, FINISHED]);
+    const result = await runUntilDone(options, deps);
+    assert.equal(result.status, 'finished');
+    assert.equal(calls.runs, 2);
+    assert.deepEqual(calls.sleeps, [1_872_000], '19:10 UTC is 30 min 12 s after 18:39:48, plus the minute');
+    assert.match(calls.said.join('\n'), /Waiting for the 5-hour limit to reset \(2026-11-28T19:10:00\.000Z, plus a minute\).*wait 1 of 3/);
+  });
+
+  it('does not wait for a weekly limit that is days away, and says when to start again', async () => {
+    const { calls, options, deps } = harness([WEEKLY]);
+    const result = await runUntilDone(options, deps);
+    assert.equal(result.exit, 2);
+    assert.equal(calls.runs, 1);
+    assert.deepEqual(calls.sleeps, []);
+    assert.match(calls.said.join('\n'), /The weekly limit resets at 2026-11-30T17:00:00\.000Z, more than --max-wait-hours \(6\) away: start this script again then/);
+  });
+
+  it('waits as long as --max-wait-hours allows', async () => {
+    const { calls, options, deps } = harness([WEEKLY, FINISHED], { maxWaitHours: 72 });
+    assert.equal((await runUntilDone(options, deps)).status, 'finished');
+    assert.equal(calls.sleeps.length, 1);
+  });
+
+  it('stops waiting after --max-waits and returns the last result', async () => {
+    const { calls, options, deps } = harness([LIMITED], { maxWaits: 2 });
+    const result = await runUntilDone(options, deps);
+    assert.equal(result.exit, 2);
+    assert.equal(calls.runs, 3, 'one run and two waits');
+    assert.equal(calls.sleeps.length, 2);
+  });
+
+  it('does not wait with --no-wait, for an error, or for a limit with no readable reset time', async () => {
+    const off = harness([LIMITED], { wait: false });
+    assert.equal((await runUntilDone(off.options, off.deps)).exit, 2);
+    assert.equal(off.calls.runs, 1);
+    const failed = harness([{ exit: 1, status: 'error', text: 'boom' }]);
+    assert.equal((await runUntilDone(failed.options, failed.deps)).exit, 1);
+    assert.equal(failed.calls.runs, 1);
+    const unreadable = harness([{ exit: 2, status: 'usage-limit', text: 'usage_limit_reached' }]);
+    assert.equal((await runUntilDone(unreadable.options, unreadable.deps)).exit, 2);
+    assert.equal(unreadable.calls.runs, 1);
+    assert.match(unreadable.calls.said.join('\n'), /no reset time I can read/);
+  });
+
+  it('reads --no-wait, --max-waits and --max-wait-hours, with waiting on by default', () => {
+    const defaults = parseArgs([]).options;
+    assert.deepEqual([defaults.wait, defaults.maxWaits, defaults.maxWaitHours], [true, 3, 6]);
+    const set = parseArgs(['--no-wait', '--max-waits', '1', '--max-wait-hours', '12']).options;
+    assert.deepEqual([set.wait, set.maxWaits, set.maxWaitHours], [false, 1, 12]);
+    assert.match(parseArgs(['--max-waits', 'many']).problems.join('\n'), /--max-waits needs a whole number/);
+    assert.match(parseArgs(['--max-wait-hours', '0']).problems.join('\n'), /--max-wait-hours needs a number of hours above 0/);
   });
 });
 

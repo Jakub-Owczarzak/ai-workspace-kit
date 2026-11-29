@@ -58,6 +58,11 @@ One headless Claude Code session for `/wk-run-factory`:
   `"carryLocalFiles": true` in `.claude/orchestrator.json`: it does not touch files that are not its own unless asked).
 - **Records** the stream under `.claude/factory/manager/`, the cost in `.claude/factory/usage.jsonl`, and moves an old stop report
   to `report.previous.md`.
+- **A usage limit of the account** is not a failure of the work. After one the launcher waits for the reset (the time is read from the
+  limit's own words, plus a minute) and runs the manager again, up to 3 times and never for a reset more than 6 hours away (a weekly
+  limit is days away: it says when to start again). `--no-wait`, `--max-waits` and `--max-wait-hours` change that. The script driver
+  reports a worker cut off by a limit as a limit, does not try the same call a second time, and keeps its state. (The first reports
+  of a limit blamed the design server's login, and spent the second try on the same limit.)
 - **Exit code:** 0 finished, 2 the usage limit of the account was reached (start the script again after the reset; the state is on
   disk), 1 anything else.
 
@@ -79,5 +84,8 @@ a `Decision:`. After the sources are saved, the driver also lists the icons the 
 ## What this does not do
 
 - It does not make a model's judgement right: a decision under the policy is the run's, listed for the owner, not the owner's.
-- It does not remove the account's usage limit. The run stops cleanly and resumes; it cannot spend what the account does not have.
+- It does not remove the account's usage limit. The run stops cleanly and resumes (the launcher waits for a short limit and starts again,
+  and says when to start again after a weekly one); it cannot spend what the account does not have.
+- It has no cap on the total cost of a run: each manager session has its own, and the source calls are not under it. Watch the cost
+  in `.claude/factory/usage.jsonl` (the first complete run's source step cost more than its manager).
 - OpenCode with a local model has no deny list (see above).

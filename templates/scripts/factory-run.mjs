@@ -59,7 +59,7 @@ import { borrowLocalFiles, buildReport, bucketE2e, cleanCiLog, e2eCommand, hando
 import { loadWorkflowConfig } from './workflow-config.mjs';
 import { designPairs, designWarnings, filesRead, listImages, onlyFilter, parseDesignLine, verifyReview } from './design-guard.mjs';
 import { SPEC_FILE, connectSources, saveSpec, specSummary } from './figma-spec.mjs';
-import { makeAutonomous } from './autonomy.mjs';
+import { makeAutonomous, usageLimitIn, usageLimitStop } from './autonomy.mjs';
 import { CAPTURE_DIR, MAX_DEPTH, MAX_FOLLOW_UPS, MAX_TRIES, SAVED_DIR, captureResult, childPlan, iconsInSources, iconsMissingFromPlan, isSparse, loadSources, publishCaptures, retrievalPrompt, validateCapture, writeCapture } from './mcp-capture.mjs';
 
 const FACTORY_DIR = join('.claude', 'factory');
@@ -1001,6 +1001,10 @@ async function run({ root, env, out, pushApproved, sourcesOnly = false, ghComman
       writeFileSync(logFile, result.output);
       const parsed = parseWorkerOutput(result.output);
       appendFileSync(join(root, FACTORY_DIR, 'usage.jsonl'), `${JSON.stringify({ at: new Date().toISOString(), bucket: 'sources', role: 'sources', round: attempt, tool: given.tool, side: given.side, exit: result.exit, timedOut: result.timedOut, seconds: result.seconds, promptChars: prompt.length, promptTokens: Math.ceil(prompt.length / 4), cleanStart: clean.applied, mcp: clean.mcpServers ?? [], startTokens: result.startTokens, context: contextStats(result.output), usage: parsed.usage })}\n`);
+      // A worker cut off by the usage limit of the account fails with an exit code like any other: it is not a login or a server
+      // problem, and the same call fails the same way until the reset, so it is not tried a second time.
+      const limited = usageLimitIn(result.output);
+      if (limited) return { usageLimit: limited, problem: 'the usage limit of the account was reached.' };
       if (result.timedOut) return { problem: `the worker ran past its time limit of ${given.timeoutSeconds} s and was stopped.` };
       if (result.exit !== 0) return { problem: `the worker failed (exit code ${result.exit}).` };
       const captured = captureResult(result.output, call.tool);
@@ -1022,6 +1026,7 @@ async function run({ root, env, out, pushApproved, sourcesOnly = false, ghComman
         for (let attempt = 1; attempt <= MAX_TRIES; attempt += 1) {
           outcome = await retrieve(source, call, attempt);
           if (outcome.text !== undefined) break;
+          if (outcome.usageLimit) return stop(`Sources: ${usageLimitStop(outcome.usageLimit)}`, `The call that was cut off: ${source.name} ${call.tool} (${call.file}). The calls already captured are kept.`, 'What to do next: nothing is wrong with the design server or its login. Start the script again after the reset; it continues from the calls already captured.');
           out(`Sources: ${source.name} ${call.tool} try ${attempt} of ${MAX_TRIES} failed: ${outcome.problem}`);
         }
         if (outcome.text === undefined) {
@@ -1242,6 +1247,10 @@ async function run({ root, env, out, pushApproved, sourcesOnly = false, ghComman
       }
       appendFileSync(join(root, FACTORY_DIR, 'usage.jsonl'), `${JSON.stringify({ at: new Date().toISOString(), bucket: String(id), role, round: number, tool: worker.tool, side: worker.side, exit: result.exit, timedOut: result.timedOut, seconds: result.seconds, promptChars: prompt.length, promptTokens, cleanStart: clean.applied, mcp: clean.mcpServers ?? [], startTokens: result.startTokens, context: contextStats(result.output), usage: parsed.usage })}\n`);
       if (gitState() !== gitBefore) return { hard: true, reason: `the ${role} worker changed git state (a commit, a reset or another branch: now ${gitState()}, before ${gitBefore}); only the script may do that. Look at git log and git status before running again.`, details: parsed.text || result.output };
+      // The usage limit of the account is not a failure of the work, and a second attempt meets the same limit: a hard stop with
+      // the state kept, and the bucket is built again from where it was when the script is started after the reset.
+      const limited = usageLimitIn(result.output);
+      if (limited) return { hard: true, usageLimit: true, reason: `${usageLimitStop(limited)} The ${role} worker was cut off. Start the script again after the reset: it builds this bucket again from the saved state.`, details: parsed.text || result.output };
       if (result.timedOut) return { reason: `the ${role} worker ran past its time limit of ${worker.timeoutSeconds} s and was stopped.`, details: result.output };
       if (result.exit !== 0) return { reason: `the ${role} worker failed (exit code ${result.exit}).`, details: result.output };
       if (treeBefore !== null && treeFingerprint(root) === treeBefore && handoffTime() === handoffBefore) return { reason: `the ${role} worker finished but changed no files and wrote no handoff.`, details: parsed.text || result.output };

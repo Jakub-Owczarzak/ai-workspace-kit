@@ -2255,6 +2255,20 @@ describe('MCP sources: raw results captured by the script before the first bucke
     const state = JSON.parse(readFileSync(join(project.root, '.claude', 'factory', 'driver-state.json'), 'utf8'));
     assert.deepEqual(state.mcpSources.iconsNotInPlan, ['check-thin']);
   });
+  it('reports a usage limit as one, does not try the call a second time, and does not blame the design server or its login', async () => {
+    const limitLine = JSON.stringify({ type: 'result', subtype: 'success', is_error: true, api_error_status: 429, terminal_reason: 'api_error', result: "You've hit your 5-hour limit · resets 8:10pm (Europe/Warsaw)" });
+    const project = makeProject({ names: ['Alpha'], scenario: { 'sources:sources': { stdout: [limitLine] } } });
+    withSources(project);
+    const result = await project.run();
+    assert.equal(result.status, 'stopped');
+    assert.match(result.reason, /^Sources: Usage limit: the 5-hour limit of the account was reached \(resets 8:10pm \(Europe\/Warsaw\)\)\. It is not a failure of the work and nothing is lost\./);
+    assert.equal(sourceCalls(project).length, 1, 'the same call into the same limit is not tried again');
+    const report = readFileSync(join(project.root, '.claude', 'factory', 'report.md'), 'utf8');
+    assert.match(report, /nothing is wrong with the design server or its login/);
+    assert.doesNotMatch(report, /opencode mcp auth|Authenticate|logged in/, 'the login advice is for a login problem, not for a limit');
+    assert.equal(project.calls().filter((call) => call.role !== 'sources').length, 0, 'no builder was started');
+  });
+
   it('asks once for the rows of a table that are one component, records the others as skipped and tells the builders', async () => {
     const rows = ['<frame id="72:18661" name="Table" x="0" y="0" width="336" height="427">', '  <instance id="72:18662" name="Table header / Final" x="1" y="1" width="600" height="44" />', ...[63, 64, 65, 66].map((n) => `  <instance id="72:186${n}" name="Table row / Final" x="1" y="45" width="600" height="48" />`), '</frame>'].join('\n') + OUTLINE.slice(OUTLINE.indexOf('IMPORTANT'));
     const scenario = { 'sources:sources:1': { stdout: [event(rows)] }, 'sources:sources:2': { stdout: [event('export default function Header() {}')] }, 'sources:sources:3': { stdout: [event('export default function Row() {}')] } };
@@ -2366,6 +2380,16 @@ describe('autonomous mode: "autonomy": "full" in .claude/orchestrator.json', () 
     assert.equal(loadOrchestratorConfig(project.root).carryLocalFiles, true);
     configure(project, (config) => { config.carryLocalFiles = 'yes'; });
     assert.equal(loadOrchestratorConfig(project.root).carryLocalFiles, false, 'only the value true counts');
+  });
+  it('stops at once, with the state kept, when a builder is cut off by the usage limit: no second attempt', async () => {
+    const limitLine = JSON.stringify({ type: 'result', is_error: true, api_error_status: 429, result: "You've hit your 5-hour limit · resets 8:10pm (Europe/Warsaw)" });
+    const project = makeProject({ names: ['Alpha'], scenario: { '1:builder': { stdout: [limitLine] } } });
+    configure(project, (config) => { config.limits = { maxAttempts: 3 }; });
+    const result = await project.run();
+    assert.equal(result.status, 'stopped');
+    assert.match(result.reason, /Usage limit: the 5-hour limit of the account was reached.*The builder worker was cut off\. Start the script again after the reset/s);
+    assert.equal(project.calls().filter((call) => call.role === 'builder').length, 1, 'three attempts were allowed and none was spent on the limit');
+    assert.equal(git(project.root, 'log', '--format=%s', 'main..HEAD'), '', 'nothing was committed');
   });
   it('does nothing without the setting', async () => {
     const project = makeProject({ names: ['Alpha'], worker: { tool: 'claude' } });

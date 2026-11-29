@@ -179,6 +179,17 @@ branches, or a fix that leaves a failure exactly as it was, stops the run. Each 
 Verification and Known gaps sections from what it ran and found, so none of them is dropped or invented. Worker settings and other tools:
 [other-tools-checklist.md](other-tools-checklist.md).
 
+## Unattended runs (autonomous mode)
+
+A run can go from the approved plan to the pull requests without anyone answering a question. The plan carries a
+`## Decision policy` (source order, the minor questions the run settles itself, the hard stops); a worker applies it and records
+`Decision:` on a `Notes:` line, and the pull request lists those under Known gaps. `"autonomy": "full"` in
+`.claude/orchestrator.json` (the script driver) or `node scripts/factory-manager.mjs` (the AI manager, started clean and without
+permission prompts) lets the agents work with a short deny list that nothing switches off. A usage limit of the account is
+reported as one and the run continues from its saved state after the reset (the launcher can wait for it). It is off by default:
+[autonomous-mode.md](autonomous-mode.md) has the rules, the deny lists, what was checked and what was not, and
+[design-sources.md](design-sources.md) says how the exact numbers of a design are saved before the first bucket.
+
 ## Resuming
 
 If every bucket is built and factory pull requests are open (after a CI outage, a closed session or a stop), switch to

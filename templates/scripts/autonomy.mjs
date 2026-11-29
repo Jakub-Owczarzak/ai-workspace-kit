@@ -72,3 +72,63 @@ export function makeAutonomous(command, role) {
   next = withoutFlag(next, '--dangerously-skip-permissions', false);
   return { command: [...next, ...claudeAutonomyArgs('worker')], applied: true };
 }
+
+// ---- Usage limit of the account ------------------------------------------------------------------------------
+
+/**
+ * A usage limit of the account in the output of a worker. Claude Code prints "You've hit your 5-hour limit · resets 8:10pm
+ * (Europe/Warsaw)" (or "weekly limit · resets Nov 30, 6pm (...)") and ends with HTTP 429 / usage_limit_reached. It is not a
+ * failure of the work: nothing is lost, and the same call works after the reset, so it must be reported as that (a run once
+ * told its owner to check the Figma login, and tried the same call a second time into the same limit). Returns
+ * { kind: '5-hour' | 'weekly' | ..., resets: 'resets 8:10pm (Europe/Warsaw)' | null } or null.
+ */
+export function usageLimitIn(output) {
+  const text = String(output ?? '');
+  const named = /You(?:'|’)ve hit your ([\w-]+) limit(?:\s*(?:·|\\u00b7)\s*(resets [^"\\\n\r]+))?/i.exec(text);
+  if (named) return { kind: named[1].toLowerCase(), resets: named[2] ? named[2].trim() : null };
+  if (/usage_limit_reached/.test(text) || (/"api_error_status"\s*:\s*429/.test(text) && /rate_limit/.test(text))) return { kind: 'unknown', resets: null };
+  return null;
+}
+
+const MONTHS = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
+
+/**
+ * The moment a limit resets, from its own words ("resets 8:10pm (Europe/Warsaw)": the next such wall-clock time after `now`;
+ * "resets Nov 30, 6pm (Europe/Warsaw)": that day) as a Date, or null when the words cannot be read.
+ */
+export function resetInstant(resets, now = new Date()) {
+  const match = /resets\s+(?:([A-Za-z]{3})[a-z]*\.?\s+(\d{1,2}),?\s+)?(\d{1,2})(?::(\d{2}))?\s*(am|pm)\s*\(([^)]+)\)/i.exec(String(resets ?? ''));
+  if (!match) return null;
+  const [, monthName, dayText, hourText, minuteText, meridiem, zone] = match;
+  const hour = (Number(hourText) % 12) + (meridiem.toLowerCase() === 'pm' ? 12 : 0);
+  const minute = Number(minuteText ?? 0);
+  const wall = (date) => {
+    try {
+      return Object.fromEntries(new Intl.DateTimeFormat('en-US', { timeZone: zone, hourCycle: 'h23', year: 'numeric', month: 'numeric', day: 'numeric', hour: 'numeric', minute: 'numeric', second: 'numeric' })
+        .formatToParts(date).filter((part) => part.type !== 'literal').map((part) => [part.type, Number(part.value)]));
+    } catch {
+      return null; // A zone name this system does not know.
+    }
+  };
+  const here = wall(now);
+  if (!here) return null;
+  // The instant at which the clock of the zone shows the wanted date and time (the zone's offset at that moment, found once).
+  const at = (year, month, day) => {
+    const asUtc = Date.UTC(year, month - 1, day, hour, minute);
+    const shown = wall(new Date(asUtc));
+    return new Date(asUtc - (Date.UTC(shown.year, shown.month - 1, shown.day, shown.hour, shown.minute, shown.second) - asUtc));
+  };
+  if (monthName) {
+    const month = MONTHS.indexOf(monthName.toLowerCase()) + 1;
+    if (!month) return null;
+    const first = at(here.year, month, Number(dayText));
+    return first.getTime() < now.getTime() - 86_400_000 ? at(here.year + 1, month, Number(dayText)) : first;
+  }
+  const today = at(here.year, here.month, here.day);
+  return today.getTime() > now.getTime() ? today : at(here.year, here.month, here.day + 1);
+}
+
+/** The text of a stop for a usage limit, for the driver's reports. */
+export function usageLimitStop(limit) {
+  return `Usage limit: the ${limit.kind} limit of the account was reached${limit.resets ? ` (${limit.resets})` : ''}. It is not a failure of the work and nothing is lost.`;
+}
