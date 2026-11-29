@@ -2158,6 +2158,51 @@ describe('MCP sources: raw results captured by the script before the first bucke
     });
   });
 
+  // "reuseSources": a fresh worktree copies the saved sources of another worktree when the Figma file is at the version they were
+  // captured at. The REST step has already run in these tests: its version is in the driver state.
+  describe('reuseSources', () => {
+    const KEY = 'n5iABADfx4c0Ju4OW6KcmE';
+    const setup = async ({ reuse, version = 'v7', savedVersion = 'v7' }) => {
+      const { createHash } = await import('node:crypto');
+      const project = makeProject({ names: ['Alpha'], scenario: { 'sources:sources:1': { stdout: [event(TREE)] } } });
+      const config = join(project.root, '.claude', 'orchestrator.json');
+      writeFileSync(config, JSON.stringify({ ...JSON.parse(readFileSync(config, 'utf8')), ...(reuse ? { reuseSources: true } : {}) }));
+      withSources(project);
+      const other = join(project.root, '..', 'other');
+      git(project.root, 'worktree', 'add', '-q', '-b', 'other', other);
+      const dir = join(other, 'design', 'sources', 'figma');
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, 'mobile-light.txt'), TREE);
+      writeFileSync(join(dir, 'index.json'), JSON.stringify({ source: 'figma', figma: { fileKey: KEY, version: savedVersion }, calls: [{ tool: 'get_metadata', args: SOURCE.calls[0].args, file: 'mobile-light.txt', chars: TREE.length, sha256: createHash('sha256').update(TREE).digest('hex') }] }));
+      mkdirSync(join(project.root, '.claude', 'factory'), { recursive: true });
+      writeFileSync(join(project.root, '.claude', 'factory', 'driver-state.json'), JSON.stringify({ buckets: {}, sources: { spec: 'design/figma-spec.json', fileKey: KEY, readAt: 'T', version } }));
+      return project;
+    };
+    const savedIndex = (project) => JSON.parse(readFileSync(join(project.root, 'design', 'sources', 'figma', 'index.json'), 'utf8'));
+
+    it('makes no design server call when another worktree holds the saved sources of the same Figma version', async () => {
+      const project = await setup({ reuse: true });
+      const result = await project.run();
+      assert.equal(result.status, 'done', project.output.join('\n'));
+      assert.equal(sourceCalls(project).length, 0);
+      assert.equal(readFileSync(join(project.root, 'design', 'sources', 'figma', 'mobile-light.txt'), 'utf8'), TREE);
+      assert.match(project.output.join('\n'), /reused the saved sources of .*other.* \(Figma version v7\): no design server call was made/);
+    });
+    it('captures as usual, and says why, when the Figma file has changed', async () => {
+      const project = await setup({ reuse: true, version: 'v8' });
+      assert.equal((await project.run()).status, 'done');
+      assert.equal(sourceCalls(project).length, 1);
+      assert.match(project.output.join('\n'), /"reuseSources" is on, but nothing was reused: .*of Figma version v7, the file is at v8/);
+      assert.equal(savedIndex(project).figma.version, 'v8', 'the new captures are stamped with the version they were made at');
+    });
+    it('changes nothing by default', async () => {
+      const project = await setup({ reuse: false });
+      assert.equal((await project.run()).status, 'done');
+      assert.equal(sourceCalls(project).length, 1);
+      assert.doesNotMatch(project.output.join('\n'), /reuseSources/);
+    });
+  });
+
   it('stops once, before any bucket, when a chain of outlines goes deeper than the limit', async () => {
     const chain = `<frame id="72:18550" name="Visual" x="0" y="0" width="560" height="760">\n  <frame id="72:18551" name="Phone A" x="0" y="0" width="380" height="864" />\n</frame>${OUTLINE.slice(OUTLINE.indexOf('IMPORTANT'))}`;
     const project = makeProject({ names: ['Alpha'], scenario: { 'sources:sources': { stdout: [event(chain)] } } });

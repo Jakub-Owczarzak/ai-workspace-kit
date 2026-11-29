@@ -177,7 +177,7 @@ export function buildSpec({ fileKey, nodes, answer, fetchedAt = new Date().toISO
   const styles = new Map();
   const frames = nodes.map((id) => convert(answer.nodes[id].document, null, styles));
   return {
-    source: { tool: 'figma-rest-api', fileKey, fileName: answer.name, nodes, fetchedAt },
+    source: { tool: 'figma-rest-api', fileKey, fileName: answer.name, nodes, fetchedAt, ...drop({ version: answer.version, lastModified: answer.lastModified }) },
     units: {
       length: 'px',
       letterSpacing: 'px, as Figma renders it. The Figma UI and the variables API show letter spacing as a percent of the font size; this file holds the computed pixels.',

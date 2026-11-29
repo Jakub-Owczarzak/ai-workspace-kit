@@ -12,7 +12,7 @@
 //       "calls": [ { "tool": "get_metadata", "args": { "fileKey": "...", "nodeId": "72:19984" }, "file": "mobile-light.txt" } ] } ] }
 //
 // Works with any worker that can use MCP: Claude Code (headless, stream-json) and OpenCode (run --format json).
-import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { copyFileSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { dirname, join, resolve } from 'node:path';
@@ -273,8 +273,92 @@ export function writeCapture(root, sourceName, call, text) {
   return { file: call.file, chars: text.length, sha256: sha(text) };
 }
 
+/**
+ * The Figma file version the captures were made against, for the index: `figma` = { fileKey, version, lastModified }, only when
+ * the REST answer gave a version and every call of the source asks for that file. Nothing else proves a copy is still the file.
+ */
+const figmaStamp = (source, figma) => (figma?.version && figma.fileKey && source.calls.length && source.calls.every((call) => call.args?.fileKey === figma.fileKey)
+  ? { figma: { fileKey: figma.fileKey, version: figma.version, ...(figma.lastModified ? { lastModified: figma.lastModified } : {}) } }
+  : {});
+
+/** The other worktrees of the repository `root` is in (not `root` itself); empty outside a repository. */
+function otherWorktrees(root) {
+  const listed = spawnSync('git', ['worktree', 'list', '--porcelain'], { cwd: root, encoding: 'utf8' });
+  if (listed.status !== 0) return [];
+  let here;
+  try {
+    here = realpathSync.native(root);
+  } catch {
+    return [];
+  }
+  return String(listed.stdout).split(/\r?\n/).filter((line) => line.startsWith('worktree ')).map((line) => resolve(line.slice('worktree '.length))).filter((path) => {
+    try {
+      return existsSync(path) && realpathSync.native(path) !== here;
+    } catch {
+      return false;
+    }
+  });
+}
+
+const sameCall = (entry, call) => entry.tool === call.tool && entry.file === call.file && JSON.stringify(entry.args ?? {}) === JSON.stringify(call.args ?? {});
+
+/** Why the saved sources of `other` cannot be used for `sources` at this Figma version, or null when they can. */
+function whyNotReusable(other, sources, { fileKey, version }) {
+  for (const source of sources) {
+    const dir = join(other, SAVED_DIR, source.name);
+    let index;
+    try {
+      index = JSON.parse(readFileSync(join(dir, 'index.json'), 'utf8'));
+    } catch {
+      return `no readable ${join(SAVED_DIR, source.name, 'index.json')}`;
+    }
+    if (!index.figma?.version) return `its saved ${source.name} sources carry no Figma version`;
+    if (index.figma.fileKey !== fileKey || index.figma.version !== version) return `its saved ${source.name} sources are of Figma version ${index.figma.version}, the file is at ${version}`;
+    const entries = Array.isArray(index.calls) ? index.calls : [];
+    const missing = source.calls.find((call) => !entries.some((entry) => sameCall(entry, call)));
+    if (missing) return `its saved ${source.name} sources do not hold the call ${missing.tool} (${missing.file}) this project declares`;
+    for (const entry of entries) {
+      const file = join(dir, String(entry.file));
+      if (!/^[\w.-]+$/.test(String(entry.file)) || !existsSync(file)) return `${entry.file} is missing in its saved ${source.name} sources`;
+      if (createHash('sha256').update(readFileSync(file)).digest('hex') !== entry.sha256) return `${entry.file} in its saved ${source.name} sources does not match its recorded sha256`;
+    }
+  }
+  return null;
+}
+
+/**
+ * A fresh worktree of the same repository does not need to ask the design server again for a file that has not changed: the saved
+ * sources of another worktree are copied when the Figma file version (from the REST answer, so a token is needed) is the one they
+ * were captured at, every declared call is in them, and every file still matches its recorded sha256. Without a version nothing
+ * proves the file is unchanged, so nothing is reused. Returns { reused: true, from, dirs, outlines } or { reused: false, reason }.
+ */
+export function reuseSources(root, sources, { fileKey, version }) {
+  if (!version) return { reused: false, reason: 'the Figma answer carried no version (no FIGMA_TOKEN, so nothing proves a saved copy is still the file)' };
+  if (!sources.length) return { reused: false, reason: 'no source is declared' };
+  const others = otherWorktrees(root);
+  if (!others.length) return { reused: false, reason: 'there is no other worktree of this repository' };
+  const reasons = [];
+  for (const other of others) {
+    const why = whyNotReusable(other, sources, { fileKey, version });
+    if (why) {
+      reasons.push(`${other}: ${why}`);
+      continue;
+    }
+    const dirs = [];
+    const outlines = [];
+    for (const source of sources) {
+      cpSync(join(other, SAVED_DIR, source.name), join(root, SAVED_DIR, source.name), { recursive: true });
+      dirs.push(join(SAVED_DIR, source.name));
+      const index = JSON.parse(readFileSync(join(root, SAVED_DIR, source.name, 'index.json'), 'utf8'));
+      for (const entry of index.calls) if (entry.sparse && !entry.ownValuesSaved) outlines.push(entry.file);
+    }
+    return { reused: true, from: other, dirs, outlines };
+  }
+  return { reused: false, reason: reasons[0] ?? 'no other worktree holds saved sources' };
+}
+
 /** Moves the finished captures into the project (tracked) with an index of what was asked and what came back. */
-export function publishCaptures(root, sources, records, { workerTool = 'unknown', at = new Date().toISOString() } = {}) {
+export function publishCaptures(root, sources, records, { workerTool = 'unknown', at = new Date().toISOString(), figma = null } = {}) {
   const written = [];
   for (const source of sources) {
     const dir = join(root, SAVED_DIR, source.name);
@@ -292,7 +376,7 @@ export function publishCaptures(root, sources, records, { workerTool = 'unknown'
         ...(record.skipped?.length ? { skippedParts: record.skipped } : {}),
       };
     });
-    writeFileSync(join(dir, 'index.json'), `${JSON.stringify({ source: source.name, url: source.url, capturedAt: at, capturedBy: workerTool, note: 'Raw results exactly as the MCP server returned them. Do not edit.', calls: entries }, null, 2)}\n`);
+    writeFileSync(join(dir, 'index.json'), `${JSON.stringify({ source: source.name, url: source.url, capturedAt: at, capturedBy: workerTool, ...figmaStamp(source, figma), note: 'Raw results exactly as the MCP server returned them. Do not edit.', calls: entries }, null, 2)}\n`);
     written.push(join(SAVED_DIR, source.name));
   }
   return written;

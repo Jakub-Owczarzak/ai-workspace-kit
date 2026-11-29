@@ -43,6 +43,16 @@ const answer = {
 const spec = buildSpec({ fileKey: 'K', nodes: ['1:1'], answer, fetchedAt: '2026-11-29T00:00:00.000Z' });
 const find = (id, node = spec.frames[0]) => (node.id === id ? node : (node.children ?? []).map((child) => find(id, child)).find(Boolean));
 
+describe('the version of the file in the spec source', () => {
+  it('keeps version and lastModified from the REST answer, and leaves them out when the answer has none', () => {
+    const withVersion = buildSpec({ fileKey: 'K', nodes: ['1:1'], answer: { ...answer, version: '4242', lastModified: '2026-11-28T10:00:00Z' }, fetchedAt: 'T' });
+    assert.equal(withVersion.source.version, '4242');
+    assert.equal(withVersion.source.lastModified, '2026-11-28T10:00:00Z');
+    assert.equal('version' in spec.source, false);
+    assert.equal('lastModified' in spec.source, false);
+  });
+});
+
 describe('specCovers', () => {
   it('finds the top node, a nested node and a node written with a dash, and nothing else', () => {
     assert.equal(specCovers(spec, '1:1'), true);

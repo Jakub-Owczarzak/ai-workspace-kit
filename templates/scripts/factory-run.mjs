@@ -60,7 +60,7 @@ import { loadWorkflowConfig } from './workflow-config.mjs';
 import { designPairs, designWarnings, filesRead, listImages, onlyFilter, parseDesignLine, verifyReview } from './design-guard.mjs';
 import { SPEC_FILE, connectSources, saveSpec, specSummary, whyNotCovered } from './figma-spec.mjs';
 import { makeAutonomous, usageLimitIn, usageLimitStop } from './autonomy.mjs';
-import { CAPTURE_DIR, MAX_DEPTH, MAX_FOLLOW_UPS, MAX_TRIES, SAVED_DIR, captureResult, childPlan, ensureExcluded, iconsInSources, iconsMissingFromPlan, isSparse, loadSources, publishCaptures, retrievalPrompt, validateCapture, writeCapture } from './mcp-capture.mjs';
+import { CAPTURE_DIR, MAX_DEPTH, MAX_FOLLOW_UPS, MAX_TRIES, SAVED_DIR, captureResult, childPlan, ensureExcluded, iconsInSources, iconsMissingFromPlan, isSparse, loadSources, publishCaptures, retrievalPrompt, reuseSources, validateCapture, writeCapture } from './mcp-capture.mjs';
 
 const FACTORY_DIR = join('.claude', 'factory');
 const MAX_FIX_ROUNDS = 3;
@@ -329,7 +329,7 @@ export function loadOrchestratorConfig(root) {
   // Off by default ("mcp"): the sources step is unchanged.
   const sourcesVia = data?.sourcesVia;
   if (sourcesVia !== undefined && !['rest', 'mcp'].includes(sourcesVia)) problems.push('.claude/orchestrator.json, "sourcesVia" must be "rest" or "mcp" (the default).');
-  return { workers, limits, autonomy: autonomy === 'full' ? 'full' : 'off', carryLocalFiles: data?.carryLocalFiles === true, commitDesignSources: data?.commitDesignSources === true, sourcesVia: sourcesVia === 'rest' ? 'rest' : 'mcp', budgetUsd: Number(budgetUsd) > 0 ? Number(budgetUsd) : null, problems };
+  return { workers, limits, autonomy: autonomy === 'full' ? 'full' : 'off', carryLocalFiles: data?.carryLocalFiles === true, commitDesignSources: data?.commitDesignSources === true, sourcesVia: sourcesVia === 'rest' ? 'rest' : 'mcp', reuseSources: data?.reuseSources === true, budgetUsd: Number(budgetUsd) > 0 ? Number(budgetUsd) : null, problems };
 }
 
 // ---- Clean start -----------------------------------------------------------------------------------------------
@@ -966,7 +966,8 @@ async function run({ root, env, out, pushApproved, sourcesOnly = false, ghComman
     if (connected.ok === false) return stop(connected.reason, '', `What to do next: ${connected.next}`);
     if (connected.ok) {
       const saved = saveSpec(root, connected);
-      state.sources = { spec: saved.spec, fileKey: connected.spec.source.fileKey, readAt: connected.spec.source.fetchedAt };
+      // `version` and `lastModified` come with the REST answer: they prove a saved copy of the file is still the file (reuseSources).
+      state.sources = { spec: saved.spec, fileKey: connected.spec.source.fileKey, readAt: connected.spec.source.fetchedAt, version: connected.spec.source.version, lastModified: connected.spec.source.lastModified };
       writeState(root, state);
       out(`Design values read from Figma: ${saved.spec} (${connected.spec.textStyles.length} text styles).`);
       keepOutOfGit(['design/figma-spec.json']);
@@ -979,6 +980,20 @@ async function run({ root, env, out, pushApproved, sourcesOnly = false, ghComman
   // that fails twice stops the run once, before any bucket. A project without the file skips this.
   const declared = loadSources(root);
   if (declared.problems.length) return stop(`Sources: ${declared.problems[0]}`, declared.problems.join('\n'), 'What to do next: fix .claude/sources.json, then start the script again.');
+  // `"reuseSources": true`: a fresh worktree copies the saved sources of another worktree of the repository instead of asking the
+  // design server again, when the Figma file is at the version they were captured at (the version comes with the REST answer, so
+  // this needs FIGMA_TOKEN and the Sources line of the plan). Off by default. It says why when it cannot reuse.
+  if (orchestrator.reuseSources && declared.sources.length && !state.mcpSources) {
+    const reuse = reuseSources(root, declared.sources, { fileKey: state.sources?.fileKey, version: state.sources?.version });
+    if (reuse.reused) {
+      state.mcpSources = { dirs: reuse.dirs, at: new Date().toISOString(), outlines: reuse.outlines, reusedFrom: reuse.from };
+      writeState(root, state);
+      keepOutOfGit(['design/sources/']);
+      out(`Sources: reused the saved sources of ${reuse.from} (Figma version ${state.sources.version}): no design server call was made.`);
+    } else {
+      out(`Sources: "reuseSources" is on, but nothing was reused: ${reuse.reason}. The sources are captured as usual.`);
+    }
+  }
   if (declared.sources.length && !state.mcpSources) {
     const worker = workerFor(orchestrator.workers, 'sources');
     const flavor = isClaudeWorker(worker) ? 'claude' : /opencode/i.test(`${worker.tool} ${worker.command[0]}`) ? 'opencode' : 'other';
@@ -1096,7 +1111,7 @@ async function run({ root, env, out, pushApproved, sourcesOnly = false, ghComman
         out(`Sources: ${source.name} ${call.tool} captured (${outcome.text.length} characters) as ${call.file}.`);
       }
     }
-    const published = publishCaptures(root, declared.sources, state.captures, { workerTool: worker.tool });
+    const published = publishCaptures(root, declared.sources, state.captures, { workerTool: worker.tool, figma: state.sources?.version ? { fileKey: state.sources.fileKey, version: state.sources.version, lastModified: state.sources.lastModified } : null });
     const outlines = Object.entries(state.captures).filter(([, record]) => record.sparse && !record.ownValuesSaved).map(([key]) => key.split(':').slice(1).join(':'));
     state.mcpSources = { dirs: published, at: new Date().toISOString(), outlines };
     writeState(root, state);
