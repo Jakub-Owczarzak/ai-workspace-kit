@@ -1,6 +1,6 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { buildSpec, specCovers } from './figma-spec.mjs';
+import { buildSpec, specCovers, whyNotCovered } from './figma-spec.mjs';
 
 const box = (x, y, width, height) => ({ x, y, width, height });
 const blue = { r: 36 / 255, g: 80 / 255, b: 208 / 255, a: 1 };
@@ -52,6 +52,15 @@ describe('specCovers', () => {
     assert.equal(specCovers(spec, undefined), false);
     assert.equal(specCovers(null, '1:1'), false);
     assert.equal(specCovers({}, '1:1'), false);
+  });
+  it('compares the file key when the call gives one, and names the reason', () => {
+    assert.equal(specCovers(spec, '1:2', 'K'), true);
+    assert.equal(specCovers(spec, '1:2', 'OTHER'), false);
+    assert.match(whyNotCovered(spec, '1:2', 'OTHER'), /another Figma file \(K, the call asks for OTHER\)/);
+    assert.match(whyNotCovered(spec, '9:9', 'K'), /node 9:9 is not in the saved spec/);
+    assert.match(whyNotCovered(spec, undefined, 'K'), /names no node id/);
+    assert.match(whyNotCovered({ frames: [] }, '1:1'), /holds no nodes/);
+    assert.equal(whyNotCovered(spec, '1:2'), null, 'no file key in the call: only the node id is compared');
   });
 });
 

@@ -58,7 +58,7 @@ import { fileURLToPath } from 'node:url';
 import { borrowLocalFiles, budgetProblem, buildReport, bucketE2e, cleanCiLog, e2eCommand, handoffPath, handoffProblems, isProtectedBranch, planExcerpt, preflight, projectCommands, recordBaseline, writeFactoryText, writeReport } from './factory-guard.mjs';
 import { loadWorkflowConfig } from './workflow-config.mjs';
 import { designPairs, designWarnings, filesRead, listImages, onlyFilter, parseDesignLine, verifyReview } from './design-guard.mjs';
-import { SPEC_FILE, connectSources, saveSpec, specCovers, specSummary } from './figma-spec.mjs';
+import { SPEC_FILE, connectSources, saveSpec, specSummary, whyNotCovered } from './figma-spec.mjs';
 import { makeAutonomous, usageLimitIn, usageLimitStop } from './autonomy.mjs';
 import { CAPTURE_DIR, MAX_DEPTH, MAX_FOLLOW_UPS, MAX_TRIES, SAVED_DIR, captureResult, childPlan, ensureExcluded, iconsInSources, iconsMissingFromPlan, isSparse, loadSources, publishCaptures, retrievalPrompt, validateCapture, writeCapture } from './mcp-capture.mjs';
 
@@ -1056,14 +1056,16 @@ async function run({ root, env, out, pushApproved, sourcesOnly = false, ghComman
         // A design node the server calls too large comes back as an outline without fills or text styles. It is not a source
         // of values: the script asks for each part of it on its own (one call each) and stops, once and before any bucket,
         // when that is not possible. The outline itself is kept as returned and marked in the index.
-        const restSpec = isSparse(outcome.text, call.tool) && orchestrator.sourcesVia === 'rest' && existsSync(join(root, SPEC_FILE)) ? (() => {
+        const restOn = isSparse(outcome.text, call.tool) && orchestrator.sourcesVia === 'rest';
+        const restSpec = restOn && existsSync(join(root, SPEC_FILE)) ? (() => {
           try {
             return JSON.parse(readFileSync(join(root, SPEC_FILE), 'utf8'));
           } catch {
             return null;
           }
         })() : null;
-        if (restSpec && specCovers(restSpec, call.args?.nodeId)) {
+        const notCovered = !restOn ? null : restSpec ? whyNotCovered(restSpec, call.args?.nodeId, call.args?.fileKey) : `there is no readable ${SPEC_FILE.replaceAll('\\', '/')} (FIGMA_TOKEN and the Sources line of the plan make it)`;
+        if (restOn && notCovered === null) {
           // The REST spec holds this node with every part and its own values: no part-by-part calls, and the index says where the
           // values are.
           record.sparse = true;
@@ -1072,6 +1074,7 @@ async function run({ root, env, out, pushApproved, sourcesOnly = false, ghComman
           record.ownValuesFrom = SPEC_FILE.replaceAll('\\', '/');
           out(`Sources: ${call.file} is only an outline, and ${record.ownValuesFrom} (Figma REST) holds the node with its own values: its parts are not asked for.`);
         } else if (isSparse(outcome.text, call.tool)) {
+          if (notCovered) out(`Sources: "sourcesVia" is "rest", but ${notCovered}: the parts of ${call.file} are asked for one by one through MCP.`);
           const used = (state.followUps[source.name] ?? []).length;
           const plan = (call.depth ?? 0) >= MAX_DEPTH ? { calls: [], skipped: [] } : childPlan(outcome.text, call, new Set(source.calls.map((other) => other.file)));
           const children = plan.calls;

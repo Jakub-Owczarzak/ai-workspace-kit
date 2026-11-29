@@ -72,11 +72,21 @@ const drop = (object) => Object.fromEntries(Object.entries(object).filter(([, va
  * Whether a saved spec (design/figma-spec.json, parsed) holds the node with this id, with its whole subtree: the REST answer
  * for a node always carries every descendant, so a node found in the spec has all its own values saved. The id may use a dash.
  */
-export function specCovers(spec, nodeId) {
+export function specCovers(spec, nodeId, fileKey) {
+  return whyNotCovered(spec, nodeId, fileKey) === null;
+}
+
+/**
+ * Null when the spec holds the node (and, when `fileKey` is given, is the spec of that file); otherwise a short reason a person
+ * can read: the same node id in another Figma file is not the same node.
+ */
+export function whyNotCovered(spec, nodeId, fileKey) {
   const wanted = String(nodeId ?? '').replace('-', ':');
-  if (!wanted) return false;
+  if (!wanted) return 'the call names no node id';
+  if (!Array.isArray(spec?.frames) || !spec.frames.length) return 'the saved spec holds no nodes';
+  if (fileKey && spec.source?.fileKey && spec.source.fileKey !== fileKey) return `the saved spec is of another Figma file (${spec.source.fileKey}, the call asks for ${fileKey})`;
   const seen = (node) => node.id === wanted || (node.children ?? []).some(seen);
-  return (spec?.frames ?? []).some(seen);
+  return spec.frames.some(seen) ? null : `node ${wanted} is not in the saved spec (add it to the Sources line of the plan)`;
 }
 
 const visibleOnly = (list) => (list ?? []).filter((item) => item.visible !== false);

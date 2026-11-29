@@ -2093,15 +2093,15 @@ describe('MCP sources: raw results captured by the script before the first bucke
   // sourcesVia "rest": the Figma REST spec (design/figma-spec.json) holds the own values of every node, so an outline of a node it
   // holds needs no part-by-part calls. The spec is put in place here; the REST fetch itself is tested above.
   describe('sourcesVia "rest"', () => {
-    const REST_SPEC = (id) => ({ source: { fileKey: 'K', fetchedAt: 'T' }, textStyles: [], frames: [{ id, name: 'Visual', type: 'FRAME', children: [{ id: '72:18551', name: 'Phone A', type: 'FRAME', stroke: { color: '#000000', weight: 1 } }] }] });
-    const restProject = ({ via, specId = '72:18550' }) => {
+    const REST_SPEC = (id, fileKey) => ({ source: { fileKey, fetchedAt: 'T' }, textStyles: [], frames: [{ id, name: 'Visual', type: 'FRAME', children: [{ id: '72:18551', name: 'Phone A', type: 'FRAME', stroke: { color: '#000000', weight: 1 } }] }] });
+    const restProject = ({ via, specId = '72:18550', specFile = 'n5iABADfx4c0Ju4OW6KcmE' }) => {
       const scenario = { 'sources:sources:1': { stdout: [event(OUTLINE)] }, 'sources:sources:2': { stdout: [event(PHONE_A)] }, 'sources:sources:3': { stdout: [event(PHONE_B)] } };
       const project = makeProject({ names: ['Alpha'], scenario });
       const config = join(project.root, '.claude', 'orchestrator.json');
       writeFileSync(config, JSON.stringify({ ...JSON.parse(readFileSync(config, 'utf8')), ...(via ? { sourcesVia: via } : {}) }));
       if (specId) {
         mkdirSync(join(project.root, 'design'), { recursive: true });
-        writeFileSync(join(project.root, 'design', 'figma-spec.json'), JSON.stringify(REST_SPEC(specId)));
+        writeFileSync(join(project.root, 'design', 'figma-spec.json'), JSON.stringify(REST_SPEC(specId, specFile)));
       }
       withSources(project, [CONTEXT]);
       return project;
@@ -2131,11 +2131,20 @@ describe('MCP sources: raw results captured by the script before the first bucke
       assert.equal((await project.run()).status, 'done');
       assert.equal(sourceCalls(project).length, 3);
       assert.equal(indexOf(project).calls[0].ownValuesSaved, false);
+      assert.match(project.output.join('\n'), /"sourcesVia" is "rest", but node 72:18550 is not in the saved spec .*the parts of hero-visual\.txt are asked for one by one through MCP/);
     });
-    it('still asks for the parts when there is no REST spec at all (no token)', async () => {
+    it('still asks for the parts, and says why, when there is no REST spec at all (no token)', async () => {
       const project = restProject({ via: 'rest', specId: null });
       assert.equal((await project.run()).status, 'done');
       assert.equal(sourceCalls(project).length, 3);
+      assert.match(project.output.join('\n'), /"sourcesVia" is "rest", but there is no readable design\/figma-spec\.json/);
+    });
+    it('does not take the same node id from the spec of another Figma file, and says so', async () => {
+      const project = restProject({ via: 'rest', specFile: 'OTHERFILEKEY' });
+      assert.equal((await project.run()).status, 'done');
+      assert.equal(sourceCalls(project).length, 3);
+      assert.equal(indexOf(project).calls[0].ownValuesSaved, false);
+      assert.match(project.output.join('\n'), /the saved spec is of another Figma file \(OTHERFILEKEY, the call asks for n5iABADfx4c0Ju4OW6KcmE\)/);
     });
     it('changes nothing by default, even when the REST spec holds the node', async () => {
       const project = restProject({ via: null });
