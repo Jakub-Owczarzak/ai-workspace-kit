@@ -81,11 +81,29 @@ shows its screenshots (published to the images-only branch `factory-screenshots`
 radius and border of such a node are **not** saved (`ownValuesSaved: false`); a builder records the closest value the images show as
 a `Decision:`. After the sources are saved, the driver also lists the icons the design uses that the plan does not name.
 
+## Watching and controlling a run (`factory-guard.mjs`)
+
+- **A budget for the whole run.** The cost of a run is summed from `.claude/factory/usage.jsonl` (the sources step and every worker and
+  manager session). With `"budgetUsd": 20` in `.claude/orchestrator.json` the driver starts no worker, and no source call, once the run
+  has cost that much, and says how to go on. `node scripts/factory-manager.mjs --total-budget 20` limits each session to what is left of
+  the budget and starts none when under $0.50 is left (exit code 3). Each worker and each manager session keeps its own cap too.
+- **`status [--json]`** shows where a run stands from what is on disk, with nothing started and no model: each bucket (handoff written,
+  verified), the cost so far against the budget, the manager sessions, the last activity and a stop report if there is one.
+- **`pr-check --bucket <id> --body-file <file|-> [--stack]`** checks a bucket's pull request text before it is opened: the Verification and
+  Known gaps sections (and Stack), every `Decision:` line of the handoff in the text (not a pointer to a local file), an image for each
+  screenshot of the bucket, and passing `verify` evidence. The manager is told to run it until it exits 0. Run on the pull requests of
+  the first runs it found what a person would have had to open them to see: arm 1c's last PR showed 0 of 48 screenshots and pointed to a
+  local file for its decision, and arm 1d's showed only part of each bucket's screenshots (4 of 8 in bucket 4, 12 of 48 in bucket 9).
+- **`reset-run --prefix <run> [--archive-dir <dir>] [--apply]`** starts a run over safely: the state folder moves next to the project as
+  evidence (never deleted), the done marks of the bucket map in `PLAN.md` go back to pending, and the **local** branches
+  `factory/<run>-*` are deleted. It touches no remote branch and no pull request, refuses while a tracked file has changes or a run
+  branch is checked out, and does nothing without `--apply`.
+
 ## What this does not do
 
 - It does not make a model's judgement right: a decision under the policy is the run's, listed for the owner, not the owner's.
 - It does not remove the account's usage limit. The run stops cleanly and resumes (the launcher waits for a short limit and starts again,
   and says when to start again after a weekly one); it cannot spend what the account does not have.
-- It has no cap on the total cost of a run: each manager session has its own, and the source calls are not under it. Watch the cost
-  in `.claude/factory/usage.jsonl` (the first complete run's source step cost more than its manager).
+- A manager session's own cap (`--budget`) does not cover the source calls, which are made by the driver script: set a budget for the
+  whole run (below). The first complete run's source step cost more than its manager.
 - OpenCode with a local model has no deny list (see above).

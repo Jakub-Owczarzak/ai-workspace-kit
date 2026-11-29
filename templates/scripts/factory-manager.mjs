@@ -18,11 +18,13 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renam
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { claudeAutonomyArgs, resetInstant, usageLimitIn } from './autonomy.mjs';
-import { borrowLocalFiles } from './factory-guard.mjs';
+import { borrowLocalFiles, runCost } from './factory-guard.mjs';
 
 export const MANAGER_DIR = join('.claude', 'factory', 'manager');
 export const DEFAULT_BUDGET = 15;
 export const DEFAULT_MODEL = 'sonnet';
+// A session needs at least this much of the run's budget to be worth starting.
+export const MIN_SESSION_BUDGET = 0.5;
 // The tools a manager needs; nothing else is loaded (no mail, no drive, no scheduling).
 export const MANAGER_TOOLS = 'Bash,Read,Write,Edit,MultiEdit,Glob,Grep,Task,Skill';
 export const CLEAN_ENV = { CLAUDE_CODE_DISABLE_CLAUDE_MDS: '1', CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1' };
@@ -31,11 +33,12 @@ export const DEFAULT_PROMPT = '/wk-run-factory Run PLAN.md to the END without pa
   + 'Take every design number from design/sources and design/figma-spec.json first, then the reference images, then written text; decide minor questions yourself from the plan and list each decision under Known gaps. '
   + 'Stop only for a hard stop: the budget, anything that touches the default branch, deleting files outside the run, a missing credential, a design source that could not be saved (run `node scripts/factory-run.mjs --sources-only` before the first bucket when the plan or .claude/sources.json names one; if it stops, STOP: never build without the saved design values, and never treat that as a minor question), or a check that still fails after the allowed fix rounds. '
   + 'Never merge a pull request. Publish each E2E bucket\'s screenshots with `node scripts/e2e-shots.mjs publish` (it pushes only the images-only branch factory-screenshots, which is part of the run, not another branch) and show them in the pull request: a bucket PR without its screenshots counts as failed. '
-  + 'Put every Decision: line of a bucket under Known gaps of its pull request (`node scripts/factory-guard.mjs decisions --bucket <id>`).';
+  + 'Put every Decision: line of a bucket under Known gaps of its pull request (`node scripts/factory-guard.mjs decisions --bucket <id>`). '
+  + 'Before you open or edit a pull request run `node scripts/factory-guard.mjs pr-check --bucket <id> --body-file <file> --stack`: it checks the sections, every Decision: line, an image for each screenshot and the passing verify evidence, and the text is fixed until it passes.';
 
 /** `--budget`, `--model`, `--prompt`, `--root`, `--claude` (the program) and `--help`. Returns { options, problems }. */
 export function parseArgs(argv) {
-  const options = { root: process.cwd(), budget: DEFAULT_BUDGET, model: DEFAULT_MODEL, prompt: DEFAULT_PROMPT, claude: 'claude', prefix: '', wait: true, maxWaits: 3, maxWaitHours: 6, help: false };
+  const options = { root: process.cwd(), budget: DEFAULT_BUDGET, model: DEFAULT_MODEL, prompt: DEFAULT_PROMPT, claude: 'claude', prefix: '', wait: true, maxWaits: 3, maxWaitHours: 6, totalBudget: 0, help: false };
   const problems = [];
   for (let at = 0; at < argv.length; at += 1) {
     const flag = argv[at];
@@ -46,6 +49,11 @@ export function parseArgs(argv) {
     else if (flag === '--prompt') options.prompt = value() ?? '';
     else if (flag === '--claude') options.claude = value() ?? '';
     else if (flag === '--no-wait') options.wait = false;
+    else if (flag === '--total-budget') {
+      const dollars = Number(value());
+      if (!(dollars > 0)) problems.push('--total-budget needs a number of dollars above 0.');
+      else options.totalBudget = dollars;
+    }
     else if (flag === '--max-waits') {
       const times = Number(value());
       if (!Number.isInteger(times) || times < 0) problems.push('--max-waits needs a whole number of 0 or more.');
@@ -128,6 +136,19 @@ export async function runManager(options, { spawnFn = spawn, out = (text) => con
   mkdirSync(dir, { recursive: true });
   // A fresh worktree has no git-ignored AGENTS.md (the commands and the e2e line): carry it over from another worktree.
   for (const item of borrowLocalFiles(root)) out(`Carried ${item.file} over from ${item.from} (a git-ignored local file this worktree did not have).`);
+  // The budget of the whole run (--total-budget): a session may spend what is left of it, and none starts when almost nothing is.
+  // What the run has cost is summed from .claude/factory/usage.jsonl: the sources step and the earlier sessions are in it.
+  let sessionBudget = options.budget;
+  if (options.totalBudget > 0) {
+    const spent = runCost(root).total;
+    const left = options.totalBudget - spent;
+    if (left < MIN_SESSION_BUDGET) {
+      out(`Run budget reached: $${spent.toFixed(2)} spent of $${options.totalBudget.toFixed(2)}, less than the $${MIN_SESSION_BUDGET.toFixed(2)} a session needs. Nothing was started: raise --total-budget to go on.`);
+      return { status: 'budget', exit: 3, cost: 0, turns: 0, text: '', stream: null };
+    }
+    sessionBudget = Math.min(options.budget, left);
+    out(`Run budget: $${spent.toFixed(2)} spent of $${options.totalBudget.toFixed(2)}; this session may spend $${sessionBudget.toFixed(2)}.`);
+  }
   const files = { settings: join(dir, 'settings.json'), mcp: join(dir, 'mcp.json') };
   writeFileSync(files.settings, `${JSON.stringify({ disableClaudeAiConnectors: true })}\n`);
   writeFileSync(files.mcp, `${JSON.stringify({ mcpServers: {} })}\n`);
@@ -137,8 +158,8 @@ export async function runManager(options, { spawnFn = spawn, out = (text) => con
   const streamFile = join(dir, `manager-${number}.jsonl`);
   const command = Array.isArray(options.claude) ? options.claude : [options.claude];
   const prompt = options.prefix ? `${options.prompt} Name every bucket branch factory/${options.prefix}-<bucket id>-<short name> (for example factory/${options.prefix}-1-e2e-harness), stacked on the one before.` : options.prompt;
-  const args = [...command.slice(1), ...managerArgs({ ...options, prompt }, files)];
-  out(`Manager session ${number}: ${options.model}, budget $${options.budget}, no permission prompts (deny list of scripts/autonomy.mjs), clean start. Stream: ${join(MANAGER_DIR, `manager-${number}.jsonl`)}`);
+  const args = [...command.slice(1), ...managerArgs({ ...options, budget: sessionBudget, prompt }, files)];
+  out(`Manager session ${number}: ${options.model}, budget $${sessionBudget}, no permission prompts (deny list of scripts/autonomy.mjs), clean start. Stream: ${join(MANAGER_DIR, `manager-${number}.jsonl`)}`);
   const started = Date.now();
   // The stream goes to its file as it arrives, so a session can be watched while it runs.
   writeFileSync(streamFile, '');
@@ -198,6 +219,8 @@ const HELP =`Starts the AI manager (/wk-run-factory) as one headless session, cl
 
   node scripts/factory-manager.mjs [--budget 15] [--model sonnet] [--prompt "..."] [--root <dir>] [--claude <program>]
 
+  --total-budget <usd> the budget of the whole run: a session may spend what is left of it (summed from usage.jsonl,
+                       the sources step included), and none starts when under $0.50 is left (exit code 3)
   --no-wait            do not wait for a usage limit to reset and resume (the default waits)
   --max-waits <n>      how many times to wait and resume (default 3)
   --max-wait-hours <h> never wait for a reset further away than this (default 6; a weekly limit is longer)

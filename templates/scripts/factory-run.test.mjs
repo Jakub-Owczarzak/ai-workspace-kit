@@ -2257,6 +2257,24 @@ describe('MCP sources: raw results captured by the script before the first bucke
     const state = JSON.parse(readFileSync(join(project.root, '.claude', 'factory', 'driver-state.json'), 'utf8'));
     assert.deepEqual(state.mcpSources.iconsNotInPlan, ['check-thin']);
   });
+  it('stops at the sources step, before any call, when the budget of the run is spent', async () => {
+    const project = makeProject({ names: ['Alpha'], scenario: { 'sources:sources': { stdout: [event(TREE)] } } });
+    withSources(project);
+    const file = join(project.root, '.claude', 'orchestrator.json');
+    const config = JSON.parse(readFileSync(file, 'utf8'));
+    config.budgetUsd = 1;
+    writeFileSync(file, JSON.stringify(config));
+    git(project.root, 'add', '-A');
+    git(project.root, 'commit', '-q', '-m', 'budget');
+    mkdirSync(join(project.root, '.claude', 'factory'), { recursive: true });
+    writeFileSync(join(project.root, '.claude', 'factory', 'usage.jsonl'), `${JSON.stringify({ role: 'sources', usage: { cost: 2 } })}\n`);
+    const result = await project.run();
+    assert.equal(result.status, 'stopped');
+    assert.match(result.reason, /^Sources: Budget: this run has cost \$2\.00, which reaches its budget of \$1\.00 \(budgetUsd\)/);
+    assert.equal(sourceCalls(project).length, 0, 'no call was made');
+    assert.match(readFileSync(join(project.root, '.claude', 'factory', 'report.md'), 'utf8'), /raise `budgetUsd` in \.claude\/orchestrator\.json/);
+  });
+
   it('reports a usage limit as one, does not try the call a second time, and does not blame the design server or its login', async () => {
     const limitLine = JSON.stringify({ type: 'result', subtype: 'success', is_error: true, api_error_status: 429, terminal_reason: 'api_error', result: "You've hit your 5-hour limit · resets 8:10pm (Europe/Warsaw)" });
     const project = makeProject({ names: ['Alpha'], scenario: { 'sources:sources': { stdout: [limitLine] } } });
@@ -2393,6 +2411,39 @@ describe('autonomous mode: "autonomy": "full" in .claude/orchestrator.json', () 
     assert.equal(project.calls().filter((call) => call.role === 'builder').length, 1, 'three attempts were allowed and none was spent on the limit');
     assert.equal(git(project.root, 'log', '--format=%s', 'main..HEAD'), '', 'nothing was committed');
   });
+  const spendOf = (project, cost) => {
+    mkdirSync(join(project.root, '.claude', 'factory'), { recursive: true });
+    writeFileSync(join(project.root, '.claude', 'factory', 'usage.jsonl'), `${JSON.stringify({ role: 'sources', usage: { cost } })}\n`);
+  };
+
+  it('stops before a worker starts once the run has cost its budgetUsd (summed from usage.jsonl)', async () => {
+    const project = makeProject({ names: ['Alpha'] });
+    configure(project, (config) => { config.budgetUsd = 4; });
+    spendOf(project, 5);
+    const result = await project.run();
+    assert.equal(result.status, 'stopped');
+    assert.match(result.reason, /Budget: this run has cost \$5\.00, which reaches its budget of \$4\.00 \(budgetUsd\)\. Nothing more was started\./);
+    assert.equal(project.calls().length, 0, 'no worker was started');
+  });
+
+  it('goes on while the run is under its budget, and has no limit without one', async () => {
+    const under = makeProject({ names: ['Alpha'] });
+    configure(under, (config) => { config.budgetUsd = 100; });
+    spendOf(under, 5);
+    assert.equal((await under.run()).status, 'done', under.output.join('\n'));
+    const none = makeProject({ names: ['Alpha'] });
+    spendOf(none, 5000);
+    assert.equal((await none.run()).status, 'done', none.output.join('\n'));
+  });
+
+  it('stops with the fix for a budgetUsd that is not a number of dollars', async () => {
+    const project = makeProject({ names: ['Alpha'] });
+    configure(project, (config) => { config.budgetUsd = 'plenty'; });
+    const result = await project.run();
+    assert.equal(result.status, 'not-ready');
+    assert.match(`${JSON.stringify(result)}\n${project.output.join('\n')}`, /"budgetUsd" must be a number of dollars above 0/);
+  });
+
   it('does nothing without the setting', async () => {
     const project = makeProject({ names: ['Alpha'], worker: { tool: 'claude' } });
     configure(project, (config) => config.workers.builder.command.push('--permission-mode', 'acceptEdits'));

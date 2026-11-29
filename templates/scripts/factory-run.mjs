@@ -55,7 +55,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { appendFileSync, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { basename, delimiter, dirname, isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { borrowLocalFiles, buildReport, bucketE2e, cleanCiLog, e2eCommand, handoffPath, handoffProblems, isProtectedBranch, planExcerpt, preflight, projectCommands, recordBaseline, writeFactoryText, writeReport } from './factory-guard.mjs';
+import { borrowLocalFiles, budgetProblem, buildReport, bucketE2e, cleanCiLog, e2eCommand, handoffPath, handoffProblems, isProtectedBranch, planExcerpt, preflight, projectCommands, recordBaseline, writeFactoryText, writeReport } from './factory-guard.mjs';
 import { loadWorkflowConfig } from './workflow-config.mjs';
 import { designPairs, designWarnings, filesRead, listImages, onlyFilter, parseDesignLine, verifyReview } from './design-guard.mjs';
 import { SPEC_FILE, connectSources, saveSpec, specSummary } from './figma-spec.mjs';
@@ -320,7 +320,11 @@ export function loadOrchestratorConfig(root) {
   if (autonomy !== undefined && !['full', 'off'].includes(autonomy)) problems.push('.claude/orchestrator.json, "autonomy" must be "full" or "off" (the default).');
   // `"carryLocalFiles": true`: before its preflight the driver copies a git-ignored AGENTS.md that a fresh worktree lacks from
   // another worktree of the repository. Off by default: the driver does not touch files that are not its own unless asked.
-  return { workers, limits, autonomy: autonomy === 'full' ? 'full' : 'off', carryLocalFiles: data?.carryLocalFiles === true, problems };
+  // `"budgetUsd": 20`: no worker is started once the whole run (the sources step and every worker, summed from
+  // .claude/factory/usage.jsonl) has cost that much. Each worker also has its own cap; this is the cap of the run.
+  const budgetUsd = data?.budgetUsd;
+  if (budgetUsd !== undefined && !(Number(budgetUsd) > 0)) problems.push('.claude/orchestrator.json, "budgetUsd" must be a number of dollars above 0.');
+  return { workers, limits, autonomy: autonomy === 'full' ? 'full' : 'off', carryLocalFiles: data?.carryLocalFiles === true, budgetUsd: Number(budgetUsd) > 0 ? Number(budgetUsd) : null, problems };
 }
 
 // ---- Clean start -----------------------------------------------------------------------------------------------
@@ -995,6 +999,8 @@ async function run({ root, env, out, pushApproved, sourcesOnly = false, ghComman
       const values = { '{prompt_file}': promptFile, '{handoff}': '', '{bucket}': 'sources', '{role}': 'sources', '{cwd}': root };
       const args = clean.command.map((part) => Object.entries(values).reduce((text, [key, value]) => text.replaceAll(key, value), part));
       // The whole stream is kept (not only its tail): the raw result is in it.
+      const overBudget = budgetProblem(root, orchestrator.budgetUsd);
+      if (overBudget) return { budget: overBudget, problem: overBudget };
       const result = await runWorker({ root, args, timeoutSeconds: given.timeoutSeconds, env: { ...clean.env, ...given.env }, maxOutputChars: Math.max(orchestrator.limits.maxOutputChars, 5000000) });
       const logFile = join(root, FACTORY_DIR, 'logs', `sources-${label}.log`);
       mkdirSync(dirname(logFile), { recursive: true });
@@ -1026,6 +1032,7 @@ async function run({ root, env, out, pushApproved, sourcesOnly = false, ghComman
         for (let attempt = 1; attempt <= MAX_TRIES; attempt += 1) {
           outcome = await retrieve(source, call, attempt);
           if (outcome.text !== undefined) break;
+          if (outcome.budget) return stop(`Sources: ${outcome.budget}`, 'The calls already captured are kept.', 'What to do next: raise `budgetUsd` in .claude/orchestrator.json (or remove it) if the run should go on, then start the script again.');
           if (outcome.usageLimit) return stop(`Sources: ${usageLimitStop(outcome.usageLimit)}`, `The call that was cut off: ${source.name} ${call.tool} (${call.file}). The calls already captured are kept.`, 'What to do next: nothing is wrong with the design server or its login. Start the script again after the reset; it continues from the calls already captured.');
           out(`Sources: ${source.name} ${call.tool} try ${attempt} of ${MAX_TRIES} failed: ${outcome.problem}`);
         }
@@ -1235,6 +1242,9 @@ async function run({ root, env, out, pushApproved, sourcesOnly = false, ghComman
       // A worker must not commit, reset or switch branches: the script owns git. Checked around every call.
       const gitState = () => `${git(root, ['rev-parse', 'HEAD']).stdout.trim()} ${git(root, ['branch', '--show-current']).stdout.trim()}`;
       const gitBefore = gitState();
+      // The budget of the whole run is checked before every worker starts: a run stops at its cap, not after it.
+      const overBudget = budgetProblem(root, orchestrator.budgetUsd);
+      if (overBudget) return { hard: true, reason: overBudget, details: '' };
       const result = await runWorker({ root, args, timeoutSeconds: worker.timeoutSeconds, env: { ...clean.env, ...worker.env }, maxOutputChars: orchestrator.limits.maxOutputChars });
       const logFile = join(root, FACTORY_DIR, 'logs', `${String(id).replace(/[^\w.-]+/g, '-')}-${role}-${number}.log`);
       mkdirSync(dirname(logFile), { recursive: true });

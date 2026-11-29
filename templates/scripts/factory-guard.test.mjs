@@ -809,6 +809,279 @@ describe('borrowLocalFiles: a git-ignored local file a fresh worktree does not h
   });
 });
 
+describe('runCost, budgetProblem and status: the cost of a run and where it stands', () => {
+  const usageFile = (records, extra = '') => ({ '.claude/factory/usage.jsonl': `${records.map((record) => JSON.stringify(record)).join('\n')}\n${extra}` });
+
+  it('sums usage.cost over every record, by role, and skips a line that was cut off', async () => {
+    const { runCost } = await import('./factory-guard.mjs');
+    const files = usageFile([{ role: 'sources', usage: { cost: 1.5 } }, { role: 'manager', usage: { cost: 0.25 } }, { role: 'sources', usage: { cost: 0.5 } }, { role: 'builder' }], '{"role":"sourc');
+    withProject((root) => {
+      const cost = runCost(root);
+      assert.equal(cost.total, 2.25);
+      assert.equal(cost.records, 4);
+      assert.deepEqual(cost.byRole, { sources: 2, manager: 0.25, builder: 0 });
+    }, { files });
+  });
+
+  it('is zero without a usage file', async () => {
+    const { runCost } = await import('./factory-guard.mjs');
+    withProject((root) => assert.deepEqual(runCost(root), { total: 0, records: 0, byRole: {} }));
+  });
+
+  it('stops a run that has cost its budget, and has no limit without one', async () => {
+    const { budgetProblem } = await import('./factory-guard.mjs');
+    withProject((root) => {
+      assert.equal(budgetProblem(root, undefined), '');
+      assert.equal(budgetProblem(root, 0), '');
+      assert.equal(budgetProblem(root, 'many'), '');
+      assert.equal(budgetProblem(root, 5), '', 'below the budget');
+      assert.match(budgetProblem(root, 2.25), /^Budget: this run has cost \$2\.25, which reaches its budget of \$2\.25 \(budgetUsd\)\. Nothing more was started\.$/);
+      assert.match(budgetProblem(root, 2), /cost \$2\.25, which reaches its budget of \$2\.00/);
+    }, { files: usageFile([{ role: 'sources', usage: { cost: 2 } }, { role: 'manager', usage: { cost: 0.25 } }]) });
+  });
+
+  it('says which buckets have a handoff and passing evidence, what the run cost against its budget, and what it did last', async () => {
+    const { runStatus, explainStatus } = await import('./factory-guard.mjs');
+    const files = {
+      ...usageFile([{ role: 'sources', usage: { cost: 1.25 } }, { role: 'manager', usage: { cost: 0.25 } }]),
+      '.claude/factory/handoff/1.md': 'Status: done\n',
+      '.claude/factory/handoff/2.md': 'Status: done\n',
+      '.claude/factory/evidence/1.md': 'Recorded now. Result: all passed.\n',
+      '.claude/factory/evidence/2.md': 'Recorded now. Result: NOT passed.\n',
+      '.claude/factory/manager/manager-1.jsonl': '{}\n',
+      '.claude/factory/report.md': '# Factory stopped\n\nTime: now\nReason: Usage limit: the 5-hour limit of the account was reached.\n',
+      '.claude/orchestrator.json': JSON.stringify({ budgetUsd: 20, workers: {} }),
+    };
+    withProject((root) => {
+      const status = runStatus(root, { now: Date.now() + 10_000, run: () => ({ stdout: 'exp/arm1d-manager\n' }) });
+      assert.equal(status.branch, 'exp/arm1d-manager');
+      assert.deepEqual(status.buckets.map((bucket) => [bucket.id, bucket.planDone, bucket.handoff, bucket.verified]), [['1', true, true, true], ['2', false, true, false], ['3a', false, false, false], ['3b', false, false, false]]);
+      assert.equal(status.cost.total, 1.5);
+      assert.equal(status.budgetUsd, 20);
+      assert.equal(status.sessions, 1);
+      assert.match(status.stop.reason, /^Usage limit: the 5-hour limit/);
+      assert.ok(status.latest.file.length > 0 && status.latest.secondsAgo >= 0);
+      const text = explainStatus(status);
+      assert.match(text, /run status \(on branch exp\/arm1d-manager\)/);
+      assert.match(text, /buckets: 1 of 4 verified, 2 with a handoff, 1 marked done in PLAN\.md/);
+      assert.match(text, /cost so far: \$1\.50 \(sources \$1\.25, manager \$0\.25\) of a budget of \$20\.00/);
+      assert.match(text, /manager sessions: 1/);
+      assert.match(text, /a stop report is there, written .*: Usage limit/);
+    }, { files });
+  });
+
+  it('is a command of the guard (status and status --json), with no budget and nothing on disk', async () => {
+    const { spawnSync } = await import('node:child_process');
+    const guard = fileURLToPath(new URL('./factory-guard.mjs', import.meta.url));
+    withProject((root) => {
+      const text = spawnSync('node', [guard, 'status', '--root', root], { encoding: 'utf8' });
+      assert.equal(text.status, 0, text.stderr);
+      assert.match(text.stdout, /buckets: 0 of 4 verified/);
+      assert.match(text.stdout, /cost so far: \$0\.00 \(no budget set\)/);
+      assert.match(text.stdout, /last activity: none/);
+      const json = JSON.parse(spawnSync('node', [guard, 'status', '--json', '--root', root], { encoding: 'utf8' }).stdout);
+      assert.equal(json.buckets.length, 4);
+      assert.equal(json.stop, null);
+    });
+  });
+});
+
+describe('prCheck: a bucket\'s pull request text before it is opened', () => {
+  const HANDOFF = 'Changed: a\nRan: x\nDone when:\n- a: done\nNotes: Decision: breakpoint -> 768 (rule: not in any source)\n- Decision: thin check icon -> created from the design pack (rule: asset the plan forgot)\n\nStatus: done\n';
+  const GOOD = ['## Title', '', 'What changed.', '', '### Verification', '- typecheck passes', '', '### Known gaps', '- Decided by the run, not by the owner: breakpoint -> 768 (rule: not in any source)', '- Decided by the run, not by the owner: thin check icon -> created from the design pack (rule: asset the plan forgot)', '', '### Screenshots', '', '![home web 1440 light](https://x/a.png)', '', '![home web 1440 dark](https://x/b.png)', ''].join('\n');
+  const files = (more = {}) => ({
+    '.claude/factory/handoff/1.md': HANDOFF,
+    '.claude/factory/evidence/1.md': 'Recorded. Result: all passed.\n',
+    '.claude/factory/shots/1/a.png': 'x',
+    '.claude/factory/shots/1/b.png': 'x',
+    ...more,
+  });
+
+  it('passes a text with its sections, every decision, its images and passing evidence', async () => {
+    const { prCheck } = await import('./factory-guard.mjs');
+    withProject((root) => {
+      const result = prCheck(root, { bucket: '1', body: GOOD });
+      assert.deepEqual(result, { ok: true, problems: [], images: 2, screenshots: 2, decisions: 2 });
+    }, { files: files() });
+  });
+
+  it('names a missing Verification, Known gaps or Stack section, and an empty text', async () => {
+    const { prCheck } = await import('./factory-guard.mjs');
+    withProject((root) => {
+      const bare = prCheck(root, { bucket: '1', body: '## Title\n\nOnly prose.\n', requireEvidence: false });
+      assert.match(bare.problems.join('\n'), /no Verification section/);
+      assert.match(bare.problems.join('\n'), /no Known gaps section/);
+      assert.doesNotMatch(bare.problems.join('\n'), /Stack/, 'a Stack section is asked for only with stack');
+      assert.match(prCheck(root, { bucket: '1', body: GOOD, stack: true }).problems.join('\n'), /no Stack section/);
+      assert.equal(prCheck(root, { bucket: '1', body: `${GOOD}\n## Stack\n\nlayer 1 of 9\n`, stack: true }).ok, true);
+      assert.equal(prCheck(root, { bucket: '1', body: `${GOOD}\n<!-- factory-stack:start -->\n<!-- factory-stack:end -->\n`, stack: true }).ok, true, 'the marker the driver writes counts');
+      assert.deepEqual(prCheck(root, { bucket: '1', body: '  \n' }).problems, ['the pull request text is empty.']);
+    }, { files: files() });
+  });
+
+  it('names a Decision: line of the handoff that is missing from the text, not only a pointer to a local file', async () => {
+    const { prCheck } = await import('./factory-guard.mjs');
+    withProject((root) => {
+      const pointer = GOOD.replace(/- Decided by the run.*\n/g, '').concat('\n- Decisions made by the run are listed in `.claude/factory/handoff/1.md`.\n');
+      const result = prCheck(root, { bucket: '1', body: pointer });
+      assert.equal(result.ok, false);
+      assert.match(result.problems.join('\n'), /2 of 2 Decision: line\(s\) of the handoff are not in the text \(the owner reads the pull request, not a local file\)/);
+      assert.match(result.problems.join('\n'), /"breakpoint -> 768/);
+      const half = prCheck(root, { bucket: '1', body: GOOD.replace(/- Decided by the run.*thin check icon.*\n/, '') });
+      assert.match(half.problems.join('\n'), /1 of 2 Decision: line\(s\)/);
+      assert.match(half.problems.join('\n'), /thin check icon/);
+    }, { files: files() });
+  });
+
+  it('wants as many images as the bucket has screenshots (a published link or an img tag), and none when it has none', async () => {
+    const { prCheck } = await import('./factory-guard.mjs');
+    withProject((root) => {
+      const without = GOOD.replace(/### Screenshots[\s\S]*$/, 'The screenshots were saved locally and not published.\n');
+      assert.match(prCheck(root, { bucket: '1', body: without }).problems.join('\n'), /the bucket has 2 screenshot\(s\) but the text shows 0 image\(s\): publish them with node scripts\/e2e-shots\.mjs publish/);
+      const one = without.concat('\n![a](https://x/a.png)\n');
+      assert.match(prCheck(root, { bucket: '1', body: one }).problems.join('\n'), /2 screenshot\(s\) but the text shows 1 image\(s\)/);
+      assert.equal(prCheck(root, { bucket: '1', body: without.concat('\n<img src="https://x/a.png">\n<img src="https://x/b.png">\n') }).ok, true);
+    }, { files: files() });
+    withProject((root) => {
+      assert.equal(prCheck(root, { bucket: '1', body: GOOD.replace(/### Screenshots[\s\S]*$/, '') }).ok, true, 'no screenshots, no images asked for');
+    }, { files: { '.claude/factory/handoff/1.md': HANDOFF, '.claude/factory/evidence/1.md': 'Result: all passed.\n' } });
+  });
+
+  it('wants passing verification evidence, unless the caller says otherwise', async () => {
+    const { prCheck } = await import('./factory-guard.mjs');
+    withProject((root) => {
+      assert.match(prCheck(root, { bucket: '1', body: GOOD }).problems.join('\n'), /no passing verification evidence for the bucket .*run node scripts\/factory-guard\.mjs verify --bucket 1 first/);
+      assert.equal(prCheck(root, { bucket: '1', body: GOOD, requireEvidence: false }).ok, true);
+    }, { files: files({ '.claude/factory/evidence/1.md': 'Recorded. Result: NOT passed.\n' }) });
+  });
+
+  it('is a command of the guard: 0 for a good text on standard input or a file, 1 with the problems, 2 without its arguments', async () => {
+    const { spawnSync } = await import('node:child_process');
+    const guard = fileURLToPath(new URL('./factory-guard.mjs', import.meta.url));
+    withProject((root) => {
+      const good = spawnSync('node', [guard, 'pr-check', '--bucket', '1', '--body-file', '-', '--root', root], { input: GOOD, encoding: 'utf8' });
+      assert.equal(good.status, 0, good.stdout + good.stderr);
+      assert.match(good.stdout, /^ok: the text has its sections, 2 decision\(s\) and 2 image\(s\) for 2 screenshot\(s\)/);
+      const bad = spawnSync('node', [guard, 'pr-check', '--bucket', '1', '--body-file', '-', '--root', root], { input: '## Title\n', encoding: 'utf8' });
+      assert.equal(bad.status, 1);
+      assert.match(bad.stdout, /problem: the text has no Verification section\./);
+      assert.equal(spawnSync('node', [guard, 'pr-check', '--root', root], { encoding: 'utf8' }).status, 2);
+      assert.equal(spawnSync('node', [guard, 'pr-check', '--bucket', '1', '--body-file', join(root, 'missing.md'), '--root', root], { encoding: 'utf8' }).status, 2);
+    }, { files: files() });
+  });
+});
+
+describe('markBucketsPending and resetRun: starting a run over safely', () => {
+  const PLAN = '# Plan\n\n## Intent Anchor\n\n**Goal:** G.\n\n## Bucket map\n\n| # | Bucket | Output | Status |\n|---|---|---|---|\n| 1 | A | a | done: built by the driver, 3 files |\n| 2 | B | b | done: x |\n| 3 | C | c | pending |\n| 4 | D | d | todo |\n\n## Current bucket\n\n**Bucket 3: C**\nDone when: c works\n';
+
+  it('sets every done mark of the bucket map back to pending and touches nothing else, line endings included', async () => {
+    const { markBucketsPending } = await import('./factory-guard.mjs');
+    const { text, reset } = markBucketsPending(PLAN);
+    assert.deepEqual(reset, ['1', '2']);
+    assert.equal(text, PLAN.replace('| done: built by the driver, 3 files |', '| pending |').replace('| done: x |', '| pending |'));
+    const windows = markBucketsPending(PLAN.replaceAll('\n', '\r\n'));
+    assert.equal(windows.text, text.replaceAll('\n', '\r\n'));
+    assert.deepEqual(markBucketsPending('# Plan\n\nDone when: x\n').reset, []);
+  });
+
+  // A real repository: PLAN.md and a .gitignore tracked, a run's state folder ignored, three run branches and one of another run.
+  const makeRepo = async () => {
+    const { spawnSync } = await import('node:child_process');
+    const base = mkdtempSync(join(tmpdir(), 'factory-reset-'));
+    const root = join(base, 'project');
+    mkdirSync(root);
+    const git = (...args) => spawnSync('git', args, { cwd: root, encoding: 'utf8' });
+    git('init', '-q', '-b', 'main');
+    git('config', 'user.email', 'test@example.com');
+    git('config', 'user.name', 'Test');
+    writeFileSync(join(root, '.gitignore'), '.claude/factory/\n');
+    writeFileSync(join(root, 'PLAN.md'), PLAN);
+    git('add', '.gitignore', 'PLAN.md');
+    git('commit', '-q', '-m', 'first');
+    for (const branch of ['factory/r1-1-a', 'factory/r1-2-b', 'factory/r2-1-a']) git('branch', branch);
+    mkdirSync(join(root, '.claude', 'factory', 'handoff'), { recursive: true });
+    writeFileSync(join(root, '.claude', 'factory', 'handoff', '1.md'), 'Status: done\n');
+    return { base, root, git, branches: () => git('branch', '--format=%(refname:short)').stdout.split(/\r?\n/).filter(Boolean).sort() };
+  };
+
+  it('says what it would do and changes nothing without --apply', async () => {
+    const { resetRun } = await import('./factory-guard.mjs');
+    const { base, root, branches } = await makeRepo();
+    try {
+      const result = resetRun(root, { prefix: 'r1' });
+      assert.equal(result.ok, true);
+      assert.equal(result.applied, false);
+      assert.match(result.actions.join('\n'), /move .*\.claude.factory to .*-run-evidence-/);
+      assert.match(result.actions.join('\n'), /set buckets 1, 2 of the bucket map in PLAN\.md back to pending/);
+      assert.match(result.actions.join('\n'), /delete the local branch factory\/r1-1-a \(remote branches and pull requests are left alone\)/);
+      assert.equal(existsSync(join(root, '.claude', 'factory', 'handoff', '1.md')), true);
+      assert.equal(readFileSync(join(root, 'PLAN.md'), 'utf8'), PLAN);
+      assert.deepEqual(branches(), ['factory/r1-1-a', 'factory/r1-2-b', 'factory/r2-1-a', 'main']);
+    } finally {
+      rmSync(base, { recursive: true, force: true });
+    }
+  });
+
+  it('with --apply moves the state aside as evidence, resets the marks and deletes only the branches of its prefix', async () => {
+    const { resetRun } = await import('./factory-guard.mjs');
+    const { base, root, branches } = await makeRepo();
+    try {
+      const archive = join(base, 'evidence');
+      const result = resetRun(root, { prefix: 'r1', apply: true, archiveDir: archive });
+      assert.deepEqual(result.problems, []);
+      assert.equal(result.applied, true);
+      assert.equal(existsSync(join(root, '.claude', 'factory')), false);
+      assert.equal(readFileSync(join(archive, 'handoff', '1.md'), 'utf8'), 'Status: done\n', 'the state was moved, not deleted');
+      assert.equal(readFileSync(join(root, 'PLAN.md'), 'utf8'), PLAN.replace('| done: built by the driver, 3 files |', '| pending |').replace('| done: x |', '| pending |'));
+      assert.deepEqual(branches(), ['factory/r2-1-a', 'main'], 'the other run\'s branch and main stay');
+    } finally {
+      rmSync(base, { recursive: true, force: true });
+    }
+  });
+
+  it('refuses without a usable prefix, while a run branch is checked out, with a tracked change, or over an existing archive', async () => {
+    const { resetRun } = await import('./factory-guard.mjs');
+    const { base, root, git, branches } = await makeRepo();
+    try {
+      assert.match(resetRun(root, { apply: true }).problems.join('\n'), /needs --prefix <run prefix>/);
+      assert.match(resetRun(root, { prefix: 'R 1', apply: true }).problems.join('\n'), /needs --prefix/);
+      writeFileSync(join(root, 'PLAN.md'), `${PLAN}\nedited\n`);
+      assert.match(resetRun(root, { prefix: 'r1', apply: true }).problems.join('\n'), /a tracked file has changes \(PLAN\.md\)/);
+      git('checkout', '--', 'PLAN.md');
+      git('switch', '-q', 'factory/r1-1-a');
+      assert.match(resetRun(root, { prefix: 'r1', apply: true }).problems.join('\n'), /branch factory\/r1-1-a is one of the run's branches and is checked out/);
+      git('switch', '-q', 'main');
+      const taken = join(base, 'taken');
+      mkdirSync(taken);
+      assert.match(resetRun(root, { prefix: 'r1', apply: true, archiveDir: taken }).problems.join('\n'), /already exists: the run's state is not moved over it/);
+      assert.equal(existsSync(join(root, '.claude', 'factory', 'handoff', '1.md')), true, 'every refusal left the run as it was');
+      assert.equal(branches().length, 4);
+    } finally {
+      rmSync(base, { recursive: true, force: true });
+    }
+  });
+
+  it('is a command of the guard: a dry run says so, --apply does it', async () => {
+    const { spawnSync } = await import('node:child_process');
+    const guard = fileURLToPath(new URL('./factory-guard.mjs', import.meta.url));
+    const { base, root, branches } = await makeRepo();
+    try {
+      const dry = spawnSync('node', [guard, 'reset-run', '--prefix', 'r1', '--root', root], { encoding: 'utf8' });
+      assert.equal(dry.status, 0, dry.stdout + dry.stderr);
+      assert.match(dry.stdout, /would: delete the local branch factory\/r1-1-a/);
+      assert.match(dry.stdout, /Nothing was changed: add --apply to do it\./);
+      assert.equal(branches().length, 4);
+      const done = spawnSync('node', [guard, 'reset-run', '--prefix', 'r1', '--apply', '--archive-dir', join(base, 'archive'), '--root', root], { encoding: 'utf8' });
+      assert.equal(done.status, 0, done.stdout + done.stderr);
+      assert.match(done.stdout, /done: delete the local branch factory\/r1-2-b/);
+      assert.deepEqual(branches(), ['factory/r2-1-a', 'main']);
+      assert.equal(spawnSync('node', [guard, 'reset-run', '--root', root], { encoding: 'utf8' }).status, 1, 'no prefix is a refusal');
+    } finally {
+      rmSync(base, { recursive: true, force: true });
+    }
+  });
+});
+
 describe('preflight', () => {
   const pr = { FACTORY_MODE: 'pr' };
 

@@ -2,8 +2,10 @@ name: ci
 
 on:
   push:
-    branches: [main]
+    # Feature branches too, so a bug that only shows on Linux, macOS or Windows is found before the pull request is opened.
+    branches: [main, 'feat/**', 'fix/**', 'docs/**', 'release/**']
   pull_request:
+  workflow_dispatch:
 
 jobs:
   portability:

@@ -168,6 +168,19 @@ describe('runUntilDone: waiting out a usage limit', () => {
     assert.match(unreadable.calls.said.join('\n'), /no reset time I can read/);
   });
 
+  it('does not wait for a run that has reached its budget (exit 3 is not a limit that resets)', async () => {
+    const { calls, options, deps } = harness([{ exit: 3, status: 'budget', text: '' }]);
+    assert.equal((await runUntilDone(options, deps)).exit, 3);
+    assert.equal(calls.runs, 1);
+    assert.deepEqual(calls.sleeps, []);
+  });
+
+  it('reads --total-budget and names a wrong one', () => {
+    assert.equal(parseArgs([]).options.totalBudget, 0);
+    assert.equal(parseArgs(['--total-budget', '25']).options.totalBudget, 25);
+    assert.match(parseArgs(['--total-budget', 'free']).problems.join('\n'), /--total-budget needs a number of dollars above 0/);
+  });
+
   it('reads --no-wait, --max-waits and --max-wait-hours, with waiting on by default', () => {
     const defaults = parseArgs([]).options;
     assert.deepEqual([defaults.wait, defaults.maxWaits, defaults.maxWaitHours], [true, 3, 6]);
@@ -245,6 +258,44 @@ describe('runManager', () => {
     assert.equal(result.exit, 1);
     assert.match(t.said.join('\n'), /left no result.*manager-1\.jsonl/s);
   });
+  const spend = (root, ...costs) => {
+    mkdirSync(join(root, '.claude', 'factory'), { recursive: true });
+    writeFileSync(join(root, '.claude', 'factory', 'usage.jsonl'), costs.map((cost, at) => JSON.stringify({ role: at === 0 ? 'sources' : 'manager', usage: { cost } })).join('\n') + '\n');
+  };
+
+  it('limits a session to what is left of the run budget (the sources step included), and says so', async () => {
+    const t = setup([RESULT]);
+    spend(t.root, 3, 1.5);
+    const result = await t.run({ totalBudget: 6, budget: 12 });
+    assert.equal(result.status, 'finished');
+    const argv = t.record().argv;
+    assert.equal(argv[argv.indexOf('--max-budget-usd') + 1], '1.5', 'the session budget is what is left, not the 12 that was asked for');
+    assert.match(t.said.join('\n'), /Run budget: \$4\.50 spent of \$6\.00; this session may spend \$1\.50\./);
+    assert.match(t.said.join('\n'), /Manager session 1: sonnet, budget \$1\.5,/);
+  });
+
+  it('keeps the session budget it was given when the run has money left, and when there is no run budget', async () => {
+    const rich = setup([RESULT]);
+    spend(rich.root, 1);
+    await rich.run({ totalBudget: 100, budget: 12 });
+    assert.equal(rich.record().argv[rich.record().argv.indexOf('--max-budget-usd') + 1], '12');
+    const none = setup([RESULT]);
+    spend(none.root, 50);
+    await none.run({ budget: 12 });
+    assert.equal(none.record().argv[none.record().argv.indexOf('--max-budget-usd') + 1], '12', 'no --total-budget: no run limit');
+    assert.doesNotMatch(none.said.join('\n'), /Run budget/);
+  });
+
+  it('starts no session when under $0.50 of the run budget is left, and exits 3', async () => {
+    const t = setup([RESULT]);
+    spend(t.root, 4.75);
+    const result = await t.run({ totalBudget: 5 });
+    assert.equal(result.exit, 3);
+    assert.equal(result.status, 'budget');
+    assert.equal(existsSync(join(t.root, 'record.json')), false, 'claude was not started');
+    assert.match(t.said.join('\n'), /Run budget reached: \$4\.75 spent of \$5\.00, less than the \$0\.50 a session needs\. Nothing was started: raise --total-budget to go on\./);
+  });
+
   it('tells the manager the branch prefix of the run, when there is one, and names a prefix that cannot be a branch name', async () => {
     assert.equal(parseArgs(['--prefix', 'r4-arm1c']).options.prefix, 'r4-arm1c');
     assert.equal(parseArgs([]).options.prefix, '');

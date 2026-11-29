@@ -28,7 +28,16 @@
 //                                                         the screenshots to .claude/factory/shots/<id>/. 0 all pass, 1 not
 //   node scripts/factory-guard.mjs decisions [--bucket <id>]   The Decision: lines of a handoff (or of all) as lines for Known gaps
 //                                                         of a pull request: the questions the run settled in the owner's place
-//   node scripts/factory-guard.mjs borrow-local-files    Copy a git-ignored local file (AGENTS.md) that a fresh worktree does
+//   node scripts/factory-guard.mjs status [--json]        Where a run stands, from what is on disk: buckets (handoff, verified),
+//                                                         the cost so far against `budgetUsd`, manager sessions, last activity
+//   node scripts/factory-guard.mjs pr-check --bucket <id> --body-file <file|-> [--stack] [--shots <dir>] [--handoff <file>]
+//                                [--evidence <file>] [--no-evidence]   Check a bucket's pull request text before it is opened:
+//                                Verification and Known gaps (and Stack) sections, every Decision: line of the handoff, as many
+//                                images as the bucket has screenshots, passing verify evidence. 0 ok, 1 problems
+//   node scripts/factory-guard.mjs reset-run --prefix <run> [--archive-dir <dir>] [--apply]   Start a run over safely: move
+//                                .claude/factory next to the project as evidence, set done marks of the bucket map back to
+//                                pending, delete the LOCAL branches factory/<run>-*. Dry run unless --apply; no remote touched
+//   node scripts/factory-guard.mjs borrow-local-files   Copy a git-ignored local file (AGENTS.md) that a fresh worktree does
 //                                                         not have from another worktree of the same repository
 //   node scripts/factory-guard.mjs report --reason <text> [--details-file <file>]   Write .claude/factory/report.md
 //   node scripts/factory-guard.mjs reset                  Forget the attempt counts
@@ -43,8 +52,8 @@
 // command that cannot run is reported as a problem.
 
 import { spawnSync } from 'node:child_process';
-import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { copyFileSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { loadWorkflowConfig } from './workflow-config.mjs';
 import { parseDesignLine } from './design-guard.mjs';
@@ -754,6 +763,15 @@ function parseArguments(argv) {
     else if (argv[index] === '--lines' && next) options.lines = Number(argv[(index += 1)]);
     else if (argv[index] === '--bucket' && next) options.bucket = argv[(index += 1)];
     else if (argv[index] === '--e2e') options.e2e = true;
+    else if (argv[index] === '--stack') options.stack = true;
+    else if (argv[index] === '--no-evidence') options.noEvidence = true;
+    else if (argv[index] === '--apply') options.apply = true;
+    else if (argv[index] === '--body-file' && next) options.bodyFile = argv[(index += 1)];
+    else if (argv[index] === '--shots' && next) options.shots = argv[(index += 1)];
+    else if (argv[index] === '--handoff' && next) options.handoff = argv[(index += 1)];
+    else if (argv[index] === '--evidence' && next) options.evidence = argv[(index += 1)];
+    else if (argv[index] === '--prefix' && next) options.prefix = argv[(index += 1)];
+    else if (argv[index] === '--archive-dir' && next) options.archiveDir = argv[(index += 1)];
     else if (argv[index] === '--message-file' && next) options.messageFile = argv[(index += 1)];
     else if (argv[index] === '--entry' && next) options.entry = argv[(index += 1)];
     else if (argv[index] === '--bump' && next) options.bump = argv[(index += 1)];
@@ -815,6 +833,204 @@ export function decisionLines(handoffText) {
     .map((line) => line.trim().replace(/^Notes:\s*/i, '').replace(/^[-*]\s*/, ''))
     .filter((line) => /^Decision:/i.test(line))
     .map((line) => `- Decided by the run, not by the owner: ${line.replace(/^Decision:\s*/i, '')}`);
+}
+
+const readSafe = (path) => {
+  try {
+    return readFileSync(path, 'utf8');
+  } catch {
+    return '';
+  }
+};
+
+// ---- The cost of a run, its status, the check of a pull request text, and starting over --------------------------------
+
+/**
+ * What a run has cost so far: the sum of usage.cost over .claude/factory/usage.jsonl, which holds the driver's workers (the
+ * sources step included) and the manager's sessions. { total, records, byRole: { sources: 7.4, manager: 5.6 } }.
+ */
+export function runCost(root) {
+  const byRole = {};
+  let total = 0;
+  let records = 0;
+  for (const line of readSafe(join(root, FACTORY_DIR, 'usage.jsonl')).split(/\r?\n/)) {
+    if (!line.trim()) continue;
+    let record;
+    try {
+      record = JSON.parse(line);
+    } catch {
+      continue; // A line that was cut off is not a record.
+    }
+    const cost = Number(record?.usage?.cost ?? 0);
+    if (!Number.isFinite(cost)) continue;
+    const role = String(record?.role ?? 'other');
+    byRole[role] = (byRole[role] ?? 0) + cost;
+    total += cost;
+    records += 1;
+  }
+  return { total, records, byRole };
+}
+
+/** The stop text when the run has already cost its budget (a number of dollars), or '' (no budget means no limit). */
+export function budgetProblem(root, budgetUsd) {
+  const budget = Number(budgetUsd);
+  if (!(budget > 0)) return '';
+  const { total } = runCost(root);
+  return total >= budget ? `Budget: this run has cost $${total.toFixed(2)}, which reaches its budget of $${budget.toFixed(2)} (budgetUsd). Nothing more was started.` : '';
+}
+
+/**
+ * Where a run stands, from what is on disk (no model, nothing started): the buckets with the state of their handoff and their
+ * verification evidence, the cost so far against the budget, the manager's sessions, the last activity and a stop report.
+ */
+export function runStatus(root, { now = Date.now(), run = spawnSync } = {}) {
+  const dir = join(root, FACTORY_DIR);
+  const idsIn = (sub) => (existsSync(join(dir, sub)) ? readdirSync(join(dir, sub)).filter((file) => file.endsWith('.md')).map((file) => file.slice(0, -3)) : []);
+  const handoffs = new Set(idsIn('handoff'));
+  const verified = new Set(idsIn('evidence').filter((id) => /Result: all passed/.test(readSafe(join(dir, 'evidence', `${id}.md`)))));
+  const buckets = parseBucketMap(readSafe(join(root, 'PLAN.md'))).map((bucket) => ({ id: bucket.id, name: bucket.name, planDone: !bucket.pending, handoff: handoffs.has(safeId(bucket.id)), verified: verified.has(safeId(bucket.id)) }));
+  let latest = null;
+  const walk = (folder, depth) => {
+    for (const entry of readdirSync(folder, { withFileTypes: true })) {
+      const path = join(folder, entry.name);
+      if (entry.isDirectory()) {
+        if (depth < 2) walk(path, depth + 1);
+      } else {
+        const at = statSync(path).mtimeMs;
+        if (!latest || at > latest.at) latest = { at, file: path.slice(dir.length + 1).replaceAll('\\', '/') };
+      }
+    }
+  };
+  if (existsSync(dir)) walk(dir, 0);
+  let stop = null;
+  const reportPath = join(dir, 'report.md');
+  if (existsSync(reportPath)) {
+    const text = readSafe(reportPath);
+    stop = { reason: (/^Reason:\s*(.+)$/m.exec(text)?.[1] ?? text.split(/\r?\n/)[0]).slice(0, 300), secondsAgo: Math.round((now - statSync(reportPath).mtimeMs) / 1000) };
+  }
+  let budgetUsd = null;
+  try {
+    const config = JSON.parse(readSafe(join(root, '.claude', 'orchestrator.json')));
+    budgetUsd = Number(config?.budgetUsd) > 0 ? Number(config.budgetUsd) : null;
+  } catch {
+    // No worker file, or one that is not JSON: no budget.
+  }
+  const sessions = existsSync(join(dir, 'manager')) ? readdirSync(join(dir, 'manager')).filter((file) => /^manager-\d+\.jsonl$/.test(file)).length : 0;
+  const branch = (run('git', ['branch', '--show-current'], { cwd: root, encoding: 'utf8' }).stdout ?? '').trim();
+  return { branch, buckets, cost: runCost(root), budgetUsd, sessions, latest: latest ? { file: latest.file, secondsAgo: Math.round((now - latest.at) / 1000) } : null, stop };
+}
+
+const ago = (seconds) => (seconds < 90 ? `${seconds} s` : seconds < 5400 ? `${Math.round(seconds / 60)} min` : `${(seconds / 3600).toFixed(1)} h`);
+
+/** The text of runStatus, for a person. */
+export function explainStatus(status) {
+  const done = status.buckets.filter((bucket) => bucket.verified).length;
+  const lines = [`run status${status.branch ? ` (on branch ${status.branch})` : ''}`];
+  if (status.buckets.length) {
+    lines.push(`  buckets: ${done} of ${status.buckets.length} verified, ${status.buckets.filter((bucket) => bucket.handoff).length} with a handoff, ${status.buckets.filter((bucket) => bucket.planDone).length} marked done in PLAN.md`);
+    for (const bucket of status.buckets) lines.push(`    ${bucket.id}  ${bucket.name}: handoff ${bucket.handoff ? 'yes' : 'no'}, verified ${bucket.verified ? 'yes' : 'no'}`);
+  } else {
+    lines.push('  buckets: none found (no PLAN.md bucket map)');
+  }
+  const parts = Object.entries(status.cost.byRole).map(([role, cost]) => `${role} $${cost.toFixed(2)}`).join(', ');
+  lines.push(`  cost so far: $${status.cost.total.toFixed(2)}${parts ? ` (${parts})` : ''}${status.budgetUsd ? ` of a budget of $${status.budgetUsd.toFixed(2)}` : ' (no budget set)'}`);
+  lines.push(`  manager sessions: ${status.sessions}`);
+  lines.push(`  last activity: ${status.latest ? `${ago(status.latest.secondsAgo)} ago (${status.latest.file})` : 'none'}`);
+  if (status.stop) lines.push(`  a stop report is there, written ${ago(status.stop.secondsAgo)} ago: ${status.stop.reason}`);
+  return lines.join('\n');
+}
+
+const norm = (text) => String(text).replace(/\s+/g, ' ').trim().toLowerCase();
+
+/**
+ * The check of a bucket's pull request text before it is opened: a Verification and a Known gaps section (and a Stack section
+ * when `stack`), every `Decision:` line of the handoff in the text (the owner reads the pull request, not a local file), as many
+ * images as the bucket has screenshots, and passing verification evidence. Returns { ok, problems, images, screenshots, decisions }.
+ */
+export function prCheck(root, { bucket, body, stack = false, handoffFile, shotsDir, evidenceFile, requireEvidence = true } = {}) {
+  const text = String(body ?? '');
+  const problems = [];
+  if (!text.trim()) return { ok: false, problems: ['the pull request text is empty.'], images: 0, screenshots: 0, decisions: 0 };
+  if (!/^#{1,6}\s+.*\bverification\b/im.test(text)) problems.push('the text has no Verification section.');
+  if (!/^#{1,6}\s+.*\bknown gaps\b/im.test(text)) problems.push('the text has no Known gaps section.');
+  if (stack && !/^#{1,6}\s+Stack\b/im.test(text) && !text.includes('<!-- factory-stack')) problems.push('the text has no Stack section (the pull requests of a run are one stack).');
+  const decisions = decisionLines(readSafe(handoffFile ?? handoffPath(root, bucket))).map((line) => line.replace(/^- Decided by the run, not by the owner:\s*/, ''));
+  const haystack = norm(text);
+  const missing = decisions.filter((decision) => !haystack.includes(norm(decision).slice(0, 60)));
+  if (missing.length) problems.push(`${missing.length} of ${decisions.length} Decision: line(s) of the handoff are not in the text (the owner reads the pull request, not a local file): ${missing.map((decision) => `"${decision.slice(0, 70)}"`).join('; ')}. node scripts/factory-guard.mjs decisions --bucket ${bucket} prints them as lines for Known gaps.`);
+  const dir = shotsDir ?? join(root, FACTORY_DIR, 'shots', safeId(bucket));
+  const screenshots = existsSync(dir) ? readdirSync(dir).filter((file) => /\.png$/i.test(file)).length : 0;
+  const images = (text.match(/!\[[^\]]*\]\([^)]+\)/g) ?? []).length + (text.match(/<img\b/gi) ?? []).length;
+  if (screenshots > 0 && images < screenshots) problems.push(`the bucket has ${screenshots} screenshot(s) but the text shows ${images} image(s): publish them with node scripts/e2e-shots.mjs publish (the push of the images-only factory-screenshots branch is part of the run) and put its Markdown in the text.`);
+  if (requireEvidence) {
+    const file = evidenceFile ?? join(root, FACTORY_DIR, 'evidence', `${safeId(bucket)}.md`);
+    if (!/Result: all passed/.test(readSafe(file))) problems.push(`there is no passing verification evidence for the bucket (${file}): run node scripts/factory-guard.mjs verify --bucket ${bucket} first.`);
+  }
+  return { ok: problems.length === 0, problems, images, screenshots, decisions: decisions.length };
+}
+
+/** PLAN.md with every bucket of the map whose status starts with "done" set back to "pending"; `reset` lists their ids. */
+export function markBucketsPending(planText) {
+  const parts = String(planText).split(/(\r?\n)/);
+  const reset = [];
+  let inMap = false;
+  for (let index = 0; index < parts.length; index += 2) {
+    const line = parts[index];
+    if (/^##\s+Bucket map\s*$/i.test(line.trim())) inMap = true;
+    else if (inMap && /^#{1,6}\s/.test(line.trim())) inMap = false;
+    if (!inMap || !line.trim().startsWith('|')) continue;
+    const cells = line.trim().replace(/^\||\|$/g, '').split('|').map((cell) => cell.trim());
+    if (cells.length < 4 || cells[0] === '#' || /^:?-+:?$/.test(cells[0]) || cells[1].startsWith('<')) continue;
+    if (!/^done\b/i.test(cells[cells.length - 1])) continue;
+    parts[index] = line.replace(/\|[^|]*\|(\s*)$/, '| pending |$1');
+    reset.push(cells[0]);
+  }
+  return { text: parts.join(''), reset };
+}
+
+/**
+ * Starts a run over, safely: the run's state folder (.claude/factory) is moved next to the project as evidence (never deleted),
+ * the done marks of the bucket map in PLAN.md go back to pending, and the LOCAL branches factory/<prefix>-* are deleted. It
+ * touches no remote branch and no pull request, refuses while a tracked file has changes or while one of those branches is
+ * checked out, and without `apply` only says what it would do. Returns { ok, problems, actions, applied }.
+ */
+export function resetRun(root, { prefix, apply = false, archiveDir, now = new Date(), run = spawnSync } = {}) {
+  const git = (args) => run('git', args, { cwd: root, encoding: 'utf8' });
+  const problems = [];
+  const actions = [];
+  if (!prefix || !/^[a-z0-9][a-z0-9-]*$/.test(prefix)) return { ok: false, problems: ['reset-run needs --prefix <run prefix>: lower-case letters, digits and dashes (the branches are factory/<prefix>-<bucket>-<name>).'], actions, applied: false };
+  const dirty = (git(['status', '--porcelain']).stdout ?? '').split(/\r?\n/).filter((line) => line && !line.startsWith('??') && !line.slice(3).replaceAll('\\', '/').startsWith('.claude/factory/'));
+  if (dirty.length) problems.push(`a tracked file has changes (${dirty.slice(0, 3).map((line) => line.slice(3)).join(', ')}): commit or restore them first.`);
+  const current = (git(['branch', '--show-current']).stdout ?? '').trim();
+  const branches = (git(['for-each-ref', '--format=%(refname:short)', `refs/heads/factory/${prefix}-*`]).stdout ?? '').split(/\r?\n/).filter(Boolean);
+  if (current && branches.includes(current)) problems.push(`branch ${current} is one of the run's branches and is checked out: switch to the start branch first.`);
+  const factory = join(root, FACTORY_DIR);
+  const stamp = now.toISOString().replace(/[:.]/g, '-');
+  const target = archiveDir ?? join(dirname(root), `${basename(root)}-run-evidence-${stamp}`);
+  if (existsSync(factory)) {
+    if (existsSync(target)) problems.push(`${target} already exists: the run's state is not moved over it.`);
+    actions.push(`move ${factory} to ${target} (the state of the run stays as evidence)`);
+  }
+  const planPath = join(root, 'PLAN.md');
+  const marked = existsSync(planPath) ? markBucketsPending(readSafe(planPath)) : { text: '', reset: [] };
+  if (marked.reset.length) actions.push(`set buckets ${marked.reset.join(', ')} of the bucket map in PLAN.md back to pending`);
+  for (const branch of branches) actions.push(`delete the local branch ${branch} (remote branches and pull requests are left alone)`);
+  if (!actions.length) actions.push('nothing to do');
+  if (problems.length || !apply) return { ok: problems.length === 0, problems, actions, applied: false };
+  if (existsSync(factory)) {
+    try {
+      renameSync(factory, target);
+    } catch {
+      cpSync(factory, target, { recursive: true });
+      rmSync(factory, { recursive: true, force: true });
+    }
+  }
+  if (marked.reset.length) writeFileSync(planPath, marked.text);
+  for (const branch of branches) {
+    const result = git(['branch', '-D', branch]);
+    if (result.status !== 0) problems.push(`could not delete ${branch}: ${(result.stderr ?? '').trim()}`);
+  }
+  return { ok: problems.length === 0, problems, actions, applied: true };
 }
 
 const safeId = (id) => String(id).replace(/[^\w.-]+/g, '-');
@@ -915,6 +1131,38 @@ function main(argv) {
     case 'preflight': {
       const result = preflight(options.root);
       console.log(options.json ? JSON.stringify(result, null, 2) : explainPreflight(result));
+      return result.ok ? 0 : 1;
+    }
+    case 'status': {
+      const status = runStatus(options.root);
+      console.log(options.json ? JSON.stringify(status, null, 2) : explainStatus(status));
+      return 0;
+    }
+    case 'pr-check': {
+      if (!options.bucket || !options.bodyFile) {
+        console.error('pr-check needs --bucket <id> and --body-file <file|->');
+        return 2;
+      }
+      let body = '';
+      try {
+        body = options.bodyFile === '-' ? readFileSync(0, 'utf8') : readFileSync(options.bodyFile, 'utf8');
+      } catch {
+        console.error(`pr-check cannot read ${options.bodyFile}`);
+        return 2;
+      }
+      const result = prCheck(options.root, { bucket: options.bucket, body, stack: options.stack === true, handoffFile: options.handoff, shotsDir: options.shots, evidenceFile: options.evidence, requireEvidence: options.noEvidence !== true });
+      if (result.ok) {
+        console.log(`ok: the text has its sections, ${result.decisions} decision(s) and ${result.images} image(s) for ${result.screenshots} screenshot(s)`);
+        return 0;
+      }
+      for (const problem of result.problems) console.log(`problem: ${problem}`);
+      return 1;
+    }
+    case 'reset-run': {
+      const result = resetRun(options.root, { prefix: options.prefix, apply: options.apply === true, archiveDir: options.archiveDir });
+      for (const problem of result.problems) console.log(`problem: ${problem}`);
+      for (const action of result.actions) console.log(`${result.applied ? 'done' : 'would'}: ${action}`);
+      if (!result.applied && result.ok) console.log('Nothing was changed: add --apply to do it.');
       return result.ok ? 0 : 1;
     }
     case 'verify': {
@@ -1099,7 +1347,7 @@ function main(argv) {
       return 0;
     }
     default:
-      console.error('usage: factory-guard.mjs preflight | baseline | fast-check | plan-excerpt [--bucket <id>] | handoff-check --bucket <id> | verify --bucket <id> [--e2e] | decisions [--bucket <id>] | borrow-local-files | handoff-write --bucket <id> < text | pr-write --branch <id> < text | attempt --key <name> | push-check --branch <name> | commit --message-file <file|-> --entry <text> [--bump <kind>] | report --reason <text> | reset | clean-log [--lines <n>] < log  [--root <dir>]');
+      console.error('usage: factory-guard.mjs preflight | baseline | fast-check | plan-excerpt [--bucket <id>] | handoff-check --bucket <id> | verify --bucket <id> [--e2e] | decisions [--bucket <id>] | status [--json] | pr-check --bucket <id> --body-file <file|-> [--stack] | reset-run --prefix <run> [--apply] | borrow-local-files | handoff-write --bucket <id> < text | pr-write --branch <id> < text | attempt --key <name> | push-check --branch <name> | commit --message-file <file|-> --entry <text> [--bump <kind>] | report --reason <text> | reset | clean-log [--lines <n>] < log  [--root <dir>]');
       return 2;
   }
 }
