@@ -136,7 +136,7 @@ const SUPERVISOR_MAX_CALLS = 2;
 const SUPERVISOR_BUDGET_USD = 1.5;
 // What is the owner's, never the supervisor's: the budget, the default branch, merges, a login or credential, a question about what
 // to build (the builder's own question goes to the plan's Decision policy), and a conflict between the plan and the design.
-const OWNERS_STOP = /budget|protected branch|default branch|force-?push|merge|token|credential|log ?in\b|logged in|needs-auth|usage limit|the builder is blocked|spec conflict|conflict between the written spec|only you|no Intent Anchor|has no plan|PLAN\.md/i;
+const OWNERS_STOP = /budget|protected branch|default branch|force-?push|merge|token|credential|log ?in\b|logged in|needs-auth|usage limit|the builder is blocked|still finds problems|still failing after|the fix did not change the failure|spec conflict|conflict between the written spec|only you|no Intent Anchor|has no plan|PLAN\.md/i;
 
 /** Whether a stop is the owner's to decide: the supervisor leaves it alone. */
 export const isOwnersStop = (reason) => OWNERS_STOP.test(String(reason ?? ''));
@@ -465,7 +465,8 @@ export function prFacts({ root, state, ids, baseline = {}, agentsText = '', e2eO
     gaps.push(...review.split(/\r?\n/).filter((line) => /^\s*(?:\d+\.|[-*])\s*\[nit\]/i.test(line)).map((line) => `${label}${line.trim().replace(/^(?:\d+\.|[-*])\s*/, '')}`));
     const notChecked = review.match(/^Not checked:?[ \t]*([\s\S]*?)(?=^\s*Blocking:|$(?![\s\S]))/im)?.[1] ?? '';
     gaps.push(...notChecked.split(/\r?\n/).map((line) => line.trim().replace(/^[-*]\s*/, '')).filter(Boolean).map((line) => `${label}Not checked by the reviewer: ${line}`));
-    gaps.push(...(bucket.preExisting ?? []).map((line) => `${label}In code this change did not touch (not fixed): ${line.replace(/^(?:\d+\.|[-*])\s*/, '')}`));
+    gaps.push(...(bucket.leftBugs ?? []).map((line) => `${label}Left after ${MAX_FIX_ROUNDS} fix rounds (not blocking, not fixed): ${line}`));
+  gaps.push(...(bucket.preExisting ?? []).map((line) => `${label}In code this change did not touch (not fixed): ${line.replace(/^(?:\d+\.|[-*])\s*/, '')}`));
     gaps.push(...handoffSection(handoff, 'Notes').filter((line) => /instruction|untrusted/i.test(line)).map((line) => `${label}Text that tried to give orders: ${line}`));
     // A question the plan's Decision policy settled (autonomous run): the owner did not decide it, so the owner reads it here.
     gaps.push(...handoffSection(handoff, 'Notes').map((line) => line.trim().replace(/^[-*]\s*/, '')).filter((line) => /^Decision:/i.test(line)).map((line) => `${label}Decided by the run, not by the owner: ${line.replace(/^Decision:\s*/i, '')}`));
@@ -960,7 +961,8 @@ export function parseReview(text, scope = null) {
     .filter((line, index, all) => outside(line) && all.indexOf(line) === index).map((line) => line.trim());
   const said = matches.length ? Number(matches.at(-1)[1]) : null;
   const blocking = said === null ? null : Math.max(0, said - blockingItems.filter(outside).length);
-  return { blocking, bugs: bugItems.filter((line) => !outside(line)).length, preExisting };
+  const bugLines = bugItems.filter((line) => !outside(line)).map((line) => line.trim());
+  return { blocking, bugs: bugLines.length, bugLines, preExisting };
 }
 
 const EQUIVALENT = { cacheWrite: 1.25, cacheRead: 0.1, output: 5 };
@@ -1783,7 +1785,14 @@ async function run({ root, env, out, pushApproved, sourcesOnly = false, ghComman
       // The latest review's list stands (old code is never fixed here, and each round words the same finding anew).
       if (review.preExisting.length) entry.preExisting = review.preExisting.map((line) => line.replace(/^(?:\d+\.|[-*])\s*/, ''));
       if (review.preExisting.length) out(`Bucket ${id}: ${review.preExisting.length} finding(s) in code this bucket did not change; listed for you, not fixed.`);
-      if (review.blocking > 0 || review.bugs > 0) {
+      // After the fix rounds, [bug] findings that are not blocking do not end the run: the change is committed and they are listed under
+    // Known gaps of the pull request, for the owner to read at the merge. A blocking finding still stops it.
+    const leftOver = review.blocking === 0 && review.bugs > 0 && entry.reviewRounds >= MAX_FIX_ROUNDS;
+    if (leftOver) {
+      entry.leftBugs = review.bugLines.map((line) => line.replace(/^(?:\d+\.|[-*])\s*/, ''));
+      out(`Bucket ${id}: ${review.bugs} [bug] finding(s) are not blocking and stay after ${MAX_FIX_ROUNDS} fix rounds: they go to Known gaps of the pull request.`);
+    }
+    if ((review.blocking > 0 || review.bugs > 0) && !leftOver) {
         entry.lastReview = findings;
         if (entry.reviewRounds >= MAX_FIX_ROUNDS) return stopAndRestart(`Bucket ${id}: the review still finds problems after ${MAX_FIX_ROUNDS} fix rounds (${review.blocking} blocking, ${review.bugs} [bug]).`, lastText);
         entry.reviewRounds += 1;

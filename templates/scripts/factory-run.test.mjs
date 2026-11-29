@@ -1853,6 +1853,18 @@ describe('the review', () => {
     assert.equal(git(project.root, 'show', 'HEAD:1.txt'), 'fixed again', 'the committed content is the reviewed content');
   });
 
+  it('commits after three fix rounds when only non-blocking [bug] findings remain, and lists them under Known gaps', async () => {
+    const report = 'Other findings\n1. [bug] The chip row sits 1 px higher than the reference.\n\nBlocking: 0';
+    const project = makeProject({ names: ['Alpha'], review: {}, scenario: { '1:reviewer': { say: report } } });
+    const result = await project.run({ env: REVIEW_ENV });
+    assert.equal(result.status, 'done', project.output.join('\n'));
+    assert.equal(project.calls().filter((call) => call.role === 'reviewer').length, 4, 'the review ran after each of three fix rounds');
+    assert.equal(project.calls().filter((call) => call.role === 'fixer').length, 3);
+    assert.match(project.output.join('\n'), /1 \[bug\] finding\(s\) are not blocking and stay after 3 fix rounds/);
+    assert.notEqual(git(project.root, 'log', '--format=%s', 'main..HEAD'), '', 'the bucket is committed');
+    const prText = readFileSync(join(project.root, '.claude', 'factory', 'pr-1.md'), 'utf8');
+    assert.match(prText, /Known gaps[\s\S]*Left after 3 fix rounds \(not blocking, not fixed\): \[bug\] The chip row sits 1 px higher than the reference\./);
+  });
   it('stops after three fix rounds when the review never comes clean, and commits nothing', async () => {
     const project = makeProject({ names: ['Alpha'], review: {}, scenario: { '1:reviewer': { say: 'Blocking: 2' } } });
     const result = await project.run({ env: REVIEW_ENV });
@@ -1913,14 +1925,14 @@ describe('the review', () => {
   });
 
   it('reads the Blocking line and the [bug] findings of a report', () => {
-    assert.deepEqual(parseReview('x\n1. [bug] a\n2. [nit] b\n- [bug] c\n\nBlocking: 3\n'), { blocking: 3, bugs: 2, preExisting: [] });
+    assert.deepEqual(parseReview('x\n1. [bug] a\n2. [nit] b\n- [bug] c\n\nBlocking: 3\n'), { blocking: 3, bugs: 2, bugLines: ['1. [bug] a', '- [bug] c'], preExisting: [] });
     assert.equal(parseReview('no count here').blocking, null);
     assert.equal(parseReview('Blocking: 1\nthen\nBlocking: 0').blocking, 0, 'the last line counts');
   });
 
   it('does not count a [bug] repeated in an "Earlier findings" check or under "Not checked" (seen live: a fixed bug kept the loop going)', () => {
     const report = '**Earlier findings**\n1. [bug] Accents dropped: still fixed.\n\nBlocking findings\nNone.\n\nOther findings\n1. [nit] naming.\n\nNot checked:\n- [bug] could not run the tests\n\nBlocking: 0';
-    assert.deepEqual(parseReview(report), { blocking: 0, bugs: 0, preExisting: [] });
+    assert.deepEqual(parseReview(report), { blocking: 0, bugs: 0, bugLines: [], preExisting: [] });
     assert.equal(parseReview('Earlier findings\n- not fixed: x\n\nOther findings\n1. [bug] `a.js:1` still wrong.\n\nBlocking: 0').bugs, 1, 'a finding repeated under Other findings counts');
   });
 

@@ -96,6 +96,10 @@ unless `"supervisor": false` is set. When its fix is something a script could re
 `.claude/factory/supervisor/proposals.md`: that is how the table grows. The manager (`/wk-run-factory`) follows the same
 procedure, written in section 4 of its skill. A stop report of an earlier start is moved to `report.stale.md` when the run finishes.
 
+**Findings that are not blocking do not end a run.** After the 3 fix rounds, a review that reports `Blocking: 0` and leaves only `[bug]`
+findings no longer stops the bucket: it is committed, and those findings are listed under Known gaps of its pull request ("Left after 3
+fix rounds (not blocking, not fixed)") for the owner to read at the merge. A blocking finding after 3 rounds still stops the run.
+
 Four repairs at most in one run. When a repair fails, or the same stop comes back after its repair, the run stops with the reason
 it stopped for the first time. A question about what to build ("which colour", "modal or page") is never answered here: it needs a
 person or the plan's Decision policy. The scripts also turn `--root` into the canonical spelling of the folder, because on Windows
