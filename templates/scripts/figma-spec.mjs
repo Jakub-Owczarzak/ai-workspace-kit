@@ -89,6 +89,66 @@ export function whyNotCovered(spec, nodeId, fileKey) {
   return spec.frames.some(seen) ? null : `node ${wanted} is not in the saved spec (add it to the Sources line of the plan)`;
 }
 
+/**
+ * The `- Design nodes: 72:18550, 72:19001` line of a bucket block: the node ids of the design this bucket uses (ids of the Sources
+ * line of the plan, or below them). Null when the block has no such line, or says `all`: the bucket then gets the whole design.
+ */
+export function parseNodesLine(blockText) {
+  const line = String(blockText ?? '').split(/\r?\n/).find((item) => /^\s*-\s*Design nodes:/i.test(item));
+  if (!line) return null;
+  const body = line.replace(/^\s*-\s*Design nodes:\s*/i, '');
+  if (/^\W*all\b/i.test(body)) return null;
+  const ids = [...body.matchAll(/\d+[:-]\d+/g)].map((found) => found[0].replace('-', ':'));
+  return ids.length ? [...new Set(ids)] : null;
+}
+
+const styleKey = (text) => [text.fontFamily, text.fontWeight, text.fontSize, text.lineHeightPx, text.letterSpacingPx, text.textCase ?? ''].join('|');
+const findNode = (nodes, id) => {
+  for (const node of nodes ?? []) {
+    if (node.id === id) return node;
+    const inner = findNode(node.children, id);
+    if (inner) return inner;
+  }
+  return null;
+};
+const idsUnder = (node, into) => {
+  into.add(node.id);
+  for (const child of node.children ?? []) idsUnder(child, into);
+  return into;
+};
+
+/**
+ * The saved spec (parsed) cut down to the nodes `wanted` (each with everything below it): the text styles are those used inside
+ * them, counted inside them. Returns { spec, ids, found, missing }: `ids` is every node id inside the cut, `missing` the wanted
+ * ids the spec does not hold. The file on disk is not touched.
+ */
+export function scopeSpec(spec, wanted) {
+  const found = [];
+  const missing = [];
+  for (const id of wanted) {
+    const node = findNode(spec?.frames, id);
+    if (node) found.push(node);
+    else missing.push(id);
+  }
+  const ids = new Set();
+  const used = new Map();
+  const walk = (node) => {
+    if (node.text) {
+      const entry = used.get(styleKey(node.text)) ?? { uses: 0, nodes: [] };
+      entry.uses += 1;
+      if (entry.nodes.length < 5) entry.nodes.push(node.id);
+      used.set(styleKey(node.text), entry);
+    }
+    for (const child of node.children ?? []) walk(child);
+  };
+  for (const node of found) {
+    idsUnder(node, ids);
+    walk(node);
+  }
+  const textStyles = (spec?.textStyles ?? []).filter((style) => used.has(styleKey(style))).map((style) => ({ ...style, ...used.get(styleKey(style)) })).sort((a, b) => b.uses - a.uses);
+  return { spec: { ...spec, frames: found, textStyles }, ids, found: found.map((node) => node.id), missing };
+}
+
 const visibleOnly = (list) => (list ?? []).filter((item) => item.visible !== false);
 
 /** The first visible fill that is not a plain colour: a gradient with its stops, or an image (only that it is one), else undefined. */

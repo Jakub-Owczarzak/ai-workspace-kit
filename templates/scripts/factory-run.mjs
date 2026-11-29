@@ -58,7 +58,7 @@ import { fileURLToPath } from 'node:url';
 import { borrowLocalFiles, budgetProblem, buildReport, bucketE2e, cleanCiLog, e2eCommand, handoffPath, handoffProblems, isProtectedBranch, planExcerpt, preflight, projectCommands, recordBaseline, writeFactoryText, writeReport } from './factory-guard.mjs';
 import { loadWorkflowConfig } from './workflow-config.mjs';
 import { designPairs, designWarnings, filesRead, listImages, onlyFilter, parseDesignLine, verifyReview } from './design-guard.mjs';
-import { SPEC_FILE, connectSources, saveSpec, specSummary, whyNotCovered } from './figma-spec.mjs';
+import { SPEC_FILE, connectSources, parseNodesLine, saveSpec, scopeSpec, specSummary, whyNotCovered } from './figma-spec.mjs';
 import { makeAutonomous, usageLimitIn, usageLimitStop } from './autonomy.mjs';
 import { CAPTURE_DIR, MAX_DEPTH, MAX_FOLLOW_UPS, MAX_TRIES, SAVED_DIR, captureResult, childPlan, ensureExcluded, iconsInSources, iconsMissingFromPlan, isSparse, loadSources, publishCaptures, retrievalPrompt, reuseSources, validateCapture, writeCapture } from './mcp-capture.mjs';
 
@@ -471,17 +471,71 @@ function programProblems(workers, root) {
 // MCP sources (scripts/mcp-capture.mjs) to the builder.
 const workerFor = (workers, role) => workers[role] ?? (role === 'fixer' || role === 'sources' ? workers.builder : role === 'writer' ? (workers.reviewer ?? workers.builder) : undefined);
 
+const scopeNotes = new Set();
+const nodeOfCall = (call) => (call.args?.nodeId ? String(call.args.nodeId).replace('-', ':') : null);
+
+/**
+ * The saved design cut to the nodes a bucket lists (`- Design nodes:`): the spec under them, and the ids that decide which saved
+ * calls are listed. Null (the whole design is listed) when none of the ids is in the saved design. A listed id that is not
+ * there is reported through `note`.
+ */
+function designScope(root, nodes, note) {
+  let spec = null;
+  try {
+    spec = JSON.parse(readFileSync(join(root, SPEC_FILE), 'utf8'));
+  } catch {
+    // No readable spec: only the saved calls are scoped.
+  }
+  const scoped = spec ? scopeSpec(spec, nodes) : null;
+  const callNodes = new Set();
+  const dir = join(root, SAVED_DIR);
+  if (existsSync(dir)) {
+    for (const name of readdirSync(dir)) {
+      try {
+        for (const call of JSON.parse(readFileSync(join(dir, name, 'index.json'), 'utf8')).calls) if (nodeOfCall(call)) callNodes.add(nodeOfCall(call));
+      } catch {
+        // An unreadable index is reported where it is listed.
+      }
+    }
+  }
+  const missing = nodes.filter((id) => !scoped?.found.includes(id) && !callNodes.has(id));
+  if (missing.length === nodes.length) {
+    note(`"Design nodes" lists ${nodes.join(', ')}, and none of them is in the saved design: this bucket gets all the saved values.`);
+    return null;
+  }
+  if (missing.length) note(`"Design nodes" lists ${missing.join(', ')}, which ${missing.length === 1 ? 'is' : 'are'} not in the saved design: check the node ids of this bucket.`);
+  note(`The prompts of this bucket carry only the saved design under ${nodes.join(', ')}; the rest stays on disk.`);
+  return { nodes, scoped, ids: new Set([...(scoped?.ids ?? []), ...nodes]) };
+}
+
+/** The saved calls a scoped bucket is shown: those of its nodes, those that name no node (variables and the like), and the parts of a kept outline. */
+function callsInScope(calls, ids) {
+  const kept = new Set(calls.filter((call) => nodeOfCall(call) === null || ids.has(nodeOfCall(call))).map((call) => call.file));
+  for (let grew = true; grew;) {
+    grew = false;
+    for (const call of calls) {
+      if (!kept.has(call.file) && call.parent && kept.has(call.parent)) {
+        kept.add(call.file);
+        grew = true;
+      }
+    }
+  }
+  return calls.filter((call) => kept.has(call.file));
+}
+
 /**
  * What the script saved from the design tool before the run (scripts/figma-spec.mjs: design/figma-spec.json, and
  * scripts/mcp-capture.mjs: design/sources/<server>/), as the text of a worker's prompt, or '' when nothing was saved.
  * The prompt names the files and lists every text style with its exact numbers; the raw results stay in their files.
  */
-export function savedSourcesText(root) {
+export function savedSourcesText(root, { nodes = null, note = () => {} } = {}) {
+  // `- Design nodes:` of the bucket: only the design under those nodes is listed. Nothing is deleted: the rest stays on disk.
+  const scope = nodes?.length ? designScope(root, nodes, note) : null;
   const lines = [];
   const specPath = join(root, SPEC_FILE);
   if (existsSync(specPath)) {
     try {
-      lines.push(`- ${SPEC_FILE.replaceAll('\\', '/')} holds the exact values of the design: every node's size and position (relative to its parent) and every text style.`, specSummary(JSON.parse(readFileSync(specPath, 'utf8'))));
+      lines.push(`- ${SPEC_FILE.replaceAll('\\', '/')} holds the exact values of the design: every node's size and position (relative to its parent) and every text style.${scope?.scoped ? ` This prompt lists only the text styles used under the nodes of this bucket (${scope.nodes.join(', ')}); the file holds the whole design, find any other node there by its id.` : ''}`, specSummary(scope?.scoped ? scope.scoped.spec : JSON.parse(readFileSync(specPath, 'utf8'))));
     } catch {
       lines.push(`- ${SPEC_FILE.replaceAll('\\', '/')} could not be read: say so on a \`Notes:\` line of your handoff.`);
     }
@@ -493,7 +547,9 @@ export function savedSourcesText(root) {
       if (!existsSync(indexPath)) continue;
       try {
         const index = JSON.parse(readFileSync(indexPath, 'utf8'));
-        lines.push(`- ${SAVED_DIR.replaceAll('\\', '/')}/${name}/ holds the raw results of the ${name} server, exactly as it returned them (search them with Grep, do not read a whole file unless you need it):`, ...index.calls.map((call) => `  - ${call.file} (${call.chars} characters): ${call.tool} ${JSON.stringify(call.args)}${call.sparse ? ` — ONLY AN OUTLINE (positions and sizes, no fills or text styles): ${call.ownValuesSaved ? `the values of the node and every part of it (fill, stroke, effects, radius, padding, text styles) are in ${call.ownValuesFrom ?? 'design/figma-spec.json'}, read that node there` : `the values of its parts are in ${(call.children ?? []).join(', ') || 'no file'}; this node's own fill, padding, radius and border are NOT saved, so never guess them`}: put the missing value on a \`Notes:\` line of your handoff` : ''}${call.skippedParts?.length ? ` Of its repeated parts only the first of each name was asked for (${[...new Set(call.skippedParts.map((part) => part.name))].join(', ')}); the others have the same structure and values, and their text is in the reference images.` : ''}`));
+          const shown = scope ? callsInScope(index.calls, scope.ids) : index.calls;
+          const left = index.calls.filter((call) => !shown.includes(call));
+        lines.push(`- ${SAVED_DIR.replaceAll('\\', '/')}/${name}/ holds the raw results of the ${name} server, exactly as it returned them (search them with Grep, do not read a whole file unless you need it)${left.length ? `. ${left.length} saved file(s) are not listed because they belong to other nodes of the design than this bucket's (${left.map((call) => call.file).join(', ')}); read one only if this bucket really needs it` : ''}:`, ...shown.map((call) => `  - ${call.file} (${call.chars} characters): ${call.tool} ${JSON.stringify(call.args)}${call.sparse ? ` — ONLY AN OUTLINE (positions and sizes, no fills or text styles): ${call.ownValuesSaved ? `the values of the node and every part of it (fill, stroke, effects, radius, padding, text styles) are in ${call.ownValuesFrom ?? 'design/figma-spec.json'}, read that node there` : `the values of its parts are in ${(call.children ?? []).join(', ') || 'no file'}; this node's own fill, padding, radius and border are NOT saved, so never guess them`}: put the missing value on a \`Notes:\` line of your handoff` : ''}${call.skippedParts?.length ? ` Of its repeated parts only the first of each name was asked for (${[...new Set(call.skippedParts.map((part) => part.name))].join(', ')}); the others have the same structure and values, and their text is in the reference images.` : ''}`));
       } catch {
         lines.push(`- ${SAVED_DIR.replaceAll('\\', '/')}/${name}/index.json could not be read: say so on a \`Notes:\` line of your handoff.`);
       }
@@ -1225,7 +1281,15 @@ async function run({ root, env, out, pushApproved, sourcesOnly = false, ghComman
       // What the user answered to an earlier "blocked" question of this bucket (a plain text file the user writes).
       const answerFile = join(root, FACTORY_DIR, 'answers', `${String(id).replace(/[^\w.-]+/g, '-')}.md`);
       const answers = !READ_ONLY_ROLES.has(role) && existsSync(answerFile) ? readFileSync(answerFile, 'utf8').trim() : '';
-      const savedSources = savedSourcesText(root);
+      const savedSources = savedSourcesText(root, {
+        nodes: parseNodesLine(planExcerpt(planText, id)),
+        note: (text) => {
+          // Said once per bucket, not once per worker call.
+          if (scopeNotes.has(`${root}|${id}|${text}`)) return;
+          scopeNotes.add(`${root}|${id}|${text}`);
+          out(`Bucket ${id}: ${text}`);
+        },
+      });
       const prompt = [
         `# Factory worker task: ${task.split('\n')[0]}`,
         '',

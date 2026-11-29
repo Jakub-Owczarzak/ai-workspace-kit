@@ -78,6 +78,7 @@ factory refuses a bucket that has none. Blocks start with `**Bucket <id>: <name>
 - TDD: <yes | no> (yes when the acceptance criteria are fixed here and a mistake is costly)
 - E2E: <yes | no> (yes when the bucket changes what a user sees or does and `tests.e2e` is not off; the factory runs e2e tests and takes screenshots only for `yes`)
 - Design: <optional: the folder of the reference images when the bucket implements a design, one image per viewport and theme named like `web-1440-light.png`; add `(screenshots: home-*, hero-*)` to limit which e2e screenshots count. Needs `E2E: yes`. The factory pairs every screenshot with its reference and the review must compare each pair>
+- Design nodes: <optional: the Figma node ids this bucket builds (ids from the Sources line, or below them), separated by commas, so its prompts carry only that part of the saved design and not the whole page. Leave the line out, or write `all`, to give the bucket everything. List a shared node (tokens, a common component) in every bucket that uses it. Nothing is deleted: the rest stays on disk>
 - Review focus: <optional: failure modes this plan implies that no step tests>
 - Consumes / Produces: <optional: what this bucket needs from earlier buckets and hands to later ones>
 - Risks and open questions: <bullets>

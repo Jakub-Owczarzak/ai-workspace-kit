@@ -79,6 +79,15 @@ capture when the REST answer had a version and every call of the source asks for
 the run says why. `design/figma-spec.json` is not copied: the REST read that gives the version also gives a fresh spec at no model
 cost. Not measured on a real run.
 
+**Only the design a bucket uses (`Design nodes:`).** By default every worker prompt of every bucket lists all of
+`design/figma-spec.json` (every text style) and every saved file. A bucket block can say which parts of the design it builds:
+`- Design nodes: <id>, <id>` (ids from the plan's `Sources:` line, or below them; the plan template and the planner skill have the
+line). That bucket's prompts then carry only the text styles used under those nodes (counted under them) and the saved files of
+those nodes, with the parts of a listed outline and the calls that name no node (variables). They also name the files left out and
+say they are on disk. Nothing is deleted, so `verify`, other buckets and reuse are not affected. A bucket without the line, or
+with `all`, gets everything, as before. A listed id the saved design does not hold is reported in the run output once per bucket;
+when none of them is saved, the bucket gets everything. List a node that two buckets share in both. Not measured on a real run.
+
 How the server reaches the worker, and where the raw result is read:
 
 | Worker | The server is given through | The raw result is read from |

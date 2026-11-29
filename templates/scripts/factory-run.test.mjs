@@ -2216,6 +2216,49 @@ describe('MCP sources: raw results captured by the script before the first bucke
     });
   });
 
+  // `- Design nodes:` of a bucket block: its prompts carry only the saved design under those nodes; nothing is deleted.
+  describe('"Design nodes" in a bucket block', () => {
+    const entry = (id, size) => ({ id, name: `t${id}`, type: 'TEXT', text: { characters: 'x', fontFamily: `Font${id.replace(':', '_')}`, fontWeight: 700, fontSize: size, lineHeightPx: size, letterSpacingPx: 0 } });
+    const SPEC = { source: { fileKey: 'FILE', fetchedAt: 'T' }, textStyles: [{ fontFamily: 'Font1_2', fontWeight: 700, fontSize: 64, lineHeightPx: 64, letterSpacingPx: 0, uses: 1, nodes: ['1:2'] }, { fontFamily: 'Font2_2', fontWeight: 700, fontSize: 28, lineHeightPx: 28, letterSpacingPx: 0, uses: 1, nodes: ['2:2'] }], frames: [{ id: '1:1', name: 'Hero', type: 'FRAME', children: [entry('1:2', 64)] }, { id: '2:1', name: 'Pricing', type: 'FRAME', children: [entry('2:2', 28)] }] };
+    const call = (file, nodeId) => ({ tool: 'get_design_context', args: { fileKey: 'FILE', nodeId }, file, chars: 10 });
+    const projectWith = (designLine) => {
+      const project = makeProject({ names: ['Alpha'] });
+      mkdirSync(join(project.root, 'design', 'sources', 'figma'), { recursive: true });
+      writeFileSync(join(project.root, 'design', 'figma-spec.json'), JSON.stringify(SPEC));
+      writeFileSync(join(project.root, 'design', 'sources', 'figma', 'index.json'), JSON.stringify({ source: 'figma', calls: [call('hero.txt', '1:1'), call('pricing.txt', '2:1')] }));
+      if (designLine) {
+        const plan = join(project.root, 'PLAN.md');
+        writeFileSync(plan, readFileSync(plan, 'utf8').replace('- TDD: no', `- TDD: no\n${designLine}`));
+      }
+      git(project.root, 'add', '-A');
+      git(project.root, 'commit', '-q', '-m', 'design');
+      return project;
+    };
+
+    it('gives the builder only the design under its nodes, says so once, and leaves every file in place', async () => {
+      const project = projectWith('- Design nodes: 2:1');
+      const result = await project.run();
+      assert.equal(result.status, 'done', project.output.join('\n'));
+      const prompt = project.calls().find((item) => item.role === 'builder').prompt;
+      assert.match(prompt, /pricing\.txt \(/);
+      assert.match(prompt, /Font2_2/);
+      assert.doesNotMatch(prompt, /hero\.txt \(/);
+      assert.doesNotMatch(prompt, /Font1_2/);
+      assert.match(prompt, /1 saved file\(s\) are not listed because they belong to other nodes of the design than this bucket's \(hero\.txt\)/);
+      assert.equal(project.output.filter((line) => /Bucket 1: The prompts of this bucket carry only the saved design under 2:1/.test(line)).length, 1);
+      assert.ok(existsSync(join(project.root, 'design', 'sources', 'figma', 'index.json')), 'nothing is deleted');
+      assert.ok(existsSync(join(project.root, 'design', 'figma-spec.json')));
+    });
+    it('gives the builder the whole design when the bucket lists no nodes', async () => {
+      const project = projectWith(null);
+      assert.equal((await project.run()).status, 'done');
+      const prompt = project.calls().find((item) => item.role === 'builder').prompt;
+      assert.match(prompt, /hero\.txt \(/);
+      assert.match(prompt, /pricing\.txt \(/);
+      assert.doesNotMatch(prompt, /not listed because/);
+    });
+  });
+
   it('stops once, before any bucket, when a chain of outlines goes deeper than the limit', async () => {
     const chain = `<frame id="72:18550" name="Visual" x="0" y="0" width="560" height="760">\n  <frame id="72:18551" name="Phone A" x="0" y="0" width="380" height="864" />\n</frame>${OUTLINE.slice(OUTLINE.indexOf('IMPORTANT'))}`;
     const project = makeProject({ names: ['Alpha'], scenario: { 'sources:sources': { stdout: [event(chain)] } } });
