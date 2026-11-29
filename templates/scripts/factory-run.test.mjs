@@ -1060,6 +1060,33 @@ describe('what stops the run, with a report and nothing committed', () => {
     assert.equal(project.allCalls().filter((call) => call.role === 'builder').length, 3);
     assert.match(project.output.join('\n'), /The supervisor was already called 2 times in this run: the run stays stopped\./);
   });
+  it('takes its limits from the controls: the number of calls, no limit, the cost cap, and off', async () => {
+    const scenario = { '1:builder': { exit: 3 }, 'supervisor:supervisor:1': FIXED, 'supervisor:supervisor:2': FIXED, 'supervisor:supervisor:3': FIXED };
+    const one = makeProject({ names: ['Alpha'], scenario });
+    withSupervisor(one);
+    assert.equal((await one.run({ env: { ...ENV, FACTORY_SUPERVISOR_CALLS: '1' } })).status, 'stopped');
+    assert.equal(supervisorCalls(one).length, 1, 'factory.supervisorCalls = 1');
+    assert.match(one.output.join('\n'), /Supervisor 1 of 1: looking into/);
+
+    // No limit (0): it is still never called a third time for the same blocker, so a run cannot loop on one problem.
+    const free = makeProject({ names: ['Alpha'], scenario });
+    withSupervisor(free);
+    assert.equal((await free.run({ env: { ...ENV, FACTORY_SUPERVISOR_CALLS: '0', FACTORY_SUPERVISOR_BUDGET_USD: '0' } })).status, 'stopped');
+    assert.equal(supervisorCalls(free).length, 2);
+    assert.match(free.output.join('\n'), /Supervisor 1 of any number: looking into .* \(no cap of its own\)/);
+    assert.match(free.output.join('\n'), /The supervisor already tried this blocker 2 times and it came back: the run stays stopped\./);
+    assert.doesNotMatch(free.output.join('\n'), /was already called/);
+
+    const off = makeProject({ names: ['Alpha'], scenario });
+    withSupervisor(off);
+    assert.equal((await off.run({ env: { ...ENV, FACTORY_SUPERVISOR: 'off' } })).status, 'stopped');
+    assert.equal(supervisorCalls(off).length, 0, 'factory.supervisor = off');
+
+    const dollars = makeProject({ names: ['Alpha'], scenario });
+    withSupervisor(dollars);
+    await dollars.run({ env: { ...ENV, FACTORY_SUPERVISOR_CALLS: '1' } });
+    assert.match(dollars.output.join('\n'), /\(at most 1\.5 dollars\)/, 'the default cost cap');
+  });
   it('moves the stop report of an earlier start aside when the run finishes', async () => {
     const project = makeProject({ names: ['Alpha'], scenario: { '1:builder:1': { handoff: 'blocked', question: 'which colour should the CTA be?' } } });
     assert.equal((await project.run()).status, 'stopped');

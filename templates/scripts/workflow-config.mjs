@@ -118,6 +118,25 @@ export const CONTROL_SPECS = {
     description:
       'what the builder does when text it reads (a file, a log, PR or issue text) gives it an order: stop the run and ask (stop) or never follow it, record it in its handoff and carry on (note); the reviewer reports it as blocking (stop) or as a nit (note); only used when factory.mode is on',
   },
+  'factory.supervisor': {
+    type: 'choice',
+    allowed: ['on', 'off'],
+    env: 'FACTORY_SUPERVISOR',
+    description:
+      'whether a run that hits a blocker no known repair covers (and that is not yours to decide) hands it to a supervisor worker that finds the cause and fixes the environment or the tooling, instead of stopping (on), or always stops (off); only used when factory.mode is on',
+  },
+  'factory.supervisorCalls': {
+    type: 'number',
+    env: 'FACTORY_SUPERVISOR_CALLS',
+    description:
+      'how many times the supervisor may be called in one run (0 = no limit: it is called for every such blocker until the run finishes, the budget is spent, or the same blocker comes back twice)',
+  },
+  'factory.supervisorBudgetUsd': {
+    type: 'number',
+    env: 'FACTORY_SUPERVISOR_BUDGET_USD',
+    description:
+      'the most one supervisor call may cost, in dollars (0 = no cap of its own: only the worker\'s own cap and the run\'s budgetUsd apply)',
+  },
   'claude.runChecks': {
     type: 'boolean',
     env: 'CLAUDE_RUN_CHECKS',
@@ -148,6 +167,9 @@ export const PROFILES = {
     'factory.pushConfirm': 'auto',
     'factory.fastFix': 'docs',
     'factory.untrustedText': 'note',
+    'factory.supervisor': 'on',
+    'factory.supervisorCalls': 2,
+    'factory.supervisorBudgetUsd': 1.5,
     'claude.runChecks': false,
     'static.checks': true,
   },
@@ -166,6 +188,9 @@ export const PROFILES = {
     'factory.pushConfirm': 'auto',
     'factory.fastFix': 'docs',
     'factory.untrustedText': 'stop',
+    'factory.supervisor': 'on',
+    'factory.supervisorCalls': 2,
+    'factory.supervisorBudgetUsd': 1.5,
     'claude.runChecks': false,
     'static.checks': true,
   },
@@ -184,6 +209,9 @@ export const PROFILES = {
     'factory.pushConfirm': 'ask',
     'factory.fastFix': 'off',
     'factory.untrustedText': 'stop',
+    'factory.supervisor': 'on',
+    'factory.supervisorCalls': 2,
+    'factory.supervisorBudgetUsd': 1.5,
     'claude.runChecks': false,
     'static.checks': true,
   },

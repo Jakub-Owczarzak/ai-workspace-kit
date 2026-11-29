@@ -132,8 +132,10 @@ export const RECOVERIES = [
 // cannot go on, and to put right what is broken in the environment or the tooling. It has to show evidence (the failing command, the
 // same command working after the change). It may not change product code, tests, the plan or git history, raise the budget, or
 // answer a question about what to build. At most two calls per run, each capped at 1.5 dollars, counted in the run's cost.
-const SUPERVISOR_MAX_CALLS = 2;
-const SUPERVISOR_BUDGET_USD = 1.5;
+// The calls per run and the cost of a call are controls of .claude/workflow.json (factory.supervisor, factory.supervisorCalls, factory.supervisorBudgetUsd; 0 = no limit
+// and no cap of its own). The same blocker is never handed to the supervisor more than twice, whatever the limit, so that a run with no limit
+// cannot loop on one problem.
+const SUPERVISOR_SAME_BLOCKER = 2;
 // What is the owner's, never the supervisor's: the budget, the default branch, merges, a login or credential, a question about what
 // to build (the builder's own question goes to the plan's Decision policy), and a conflict between the plan and the design.
 const OWNERS_STOP = /budget|protected branch|default branch|force-?push|merge|token|credential|log ?in\b|logged in|needs-auth|usage limit|the builder is blocked|still finds problems|still failing after|the fix did not change the failure|spec conflict|conflict between the written spec|only you|no Intent Anchor|has no plan|PLAN\.md/i;
@@ -207,13 +209,23 @@ export function supervisorPrompt({ reason, report, root }) {
  * Hands a stop that no repair knows to the supervisor worker. Returns true when it says the cause is fixed and the run should start
  * again; false leaves the run stopped, with the supervisor's diagnosis in .claude/factory/supervisor/. `use` counts the calls.
  */
-export async function superviseStop({ root, out, result, use }) {
+export async function superviseStop({ root, env = process.env, out, result, use }) {
   if (isOwnersStop(result.reason)) return false;
   const orchestrator = loadOrchestratorConfig(root);
-  if (orchestrator.supervisor === false) return false;
+  const settings = loadWorkflowConfig(root, env);
+  const control = (name) => settings.controls[name].value;
+  // "supervisor": false in orchestrator.json is the older switch and still turns it off.
+  if (orchestrator.supervisor === false || control('factory.supervisor') === 'off') return false;
+  const limit = Math.max(0, Number(control('factory.supervisorCalls')) || 0);
+  const cap = Math.max(0, Number(control('factory.supervisorBudgetUsd')) || 0);
   const times = use.get('supervisor') ?? 0;
-  if (times >= SUPERVISOR_MAX_CALLS) {
-    out(`The supervisor was already called ${times} times in this run: the run stays stopped.`);
+  if (limit > 0 && times >= limit) {
+    out(`The supervisor was already called ${times} times in this run: the run stays stopped. (factory.supervisorCalls sets the limit; 0 means no limit.)`);
+    return false;
+  }
+  const blocker = `supervisor-blocker:${String(result.reason).slice(0, 160)}`;
+  if ((use.get(blocker) ?? 0) >= SUPERVISOR_SAME_BLOCKER) {
+    out(`The supervisor already tried this blocker ${SUPERVISOR_SAME_BLOCKER} times and it came back: the run stays stopped.`);
     return false;
   }
   const worker = workerFor(orchestrator.workers, 'supervisor');
@@ -224,6 +236,7 @@ export async function superviseStop({ root, out, result, use }) {
     return false;
   }
   use.set('supervisor', times + 1);
+  use.set(blocker, (use.get(blocker) ?? 0) + 1);
   const number = times + 1;
   const dir = join(root, FACTORY_DIR, 'supervisor');
   let report = '';
@@ -232,9 +245,9 @@ export async function superviseStop({ root, out, result, use }) {
   } catch {
     // The stop may have left no report.
   }
-  out(`Supervisor ${number} of ${SUPERVISOR_MAX_CALLS}: looking into "${String(result.reason).slice(0, 160)}" (at most ${SUPERVISOR_BUDGET_USD} dollars).`);
+  out(`Supervisor ${number} of ${limit > 0 ? limit : 'any number'}: looking into "${String(result.reason).slice(0, 160)}" (${cap > 0 ? `at most ${cap} dollars` : 'no cap of its own'}).`);
   const promptFile = writeFactoryText(join(dir, `prompt-${number}.md`), supervisorPrompt({ reason: result.reason, report, root }));
-  const given = { ...worker, command: withBudgetCap(worker.command, SUPERVISOR_BUDGET_USD) };
+  const given = { ...worker, command: cap > 0 ? withBudgetCap(worker.command, cap) : worker.command };
   const cleanPaths = { mcp: join(root, FACTORY_DIR, 'clean', 'mcp-supervisor.json'), settings: join(root, FACTORY_DIR, 'clean', 'settings.json') };
   const clean = cleanStartFor(given, 'fixer', cleanPaths);
   for (const [key, text] of Object.entries(clean.files)) writeFactoryText(cleanPaths[key], text);
@@ -272,7 +285,8 @@ export async function recoverFromStop({ root, out, result, use, run = spawnSync 
   const fix = recoveryFor(result.reason);
   if (!fix) return false;
   const times = use.get(fix.name) ?? 0;
-  const total = [...use.values()].reduce((sum, count) => sum + count, 0);
+  // The supervisor counts its own calls (and blockers) under keys of its own: they are not repairs of the table.
+  const total = [...use].filter(([key]) => !key.startsWith('supervisor')).reduce((sum, [, count]) => sum + count, 0);
   if (times >= fix.limit || total >= MAX_RECOVERIES) {
     out(`No further recovery: "${fix.name}" was already tried ${times} time(s) and the run stopped for the same kind of reason again.`);
     return false;
@@ -1149,7 +1163,7 @@ export async function runFactory({ root, env = process.env, out = console.log, p
     for (;;) {
       const result = await run({ root, env, out, pushApproved: approved, sourcesOnly, ghCommand, ciWaitMs, ciTimeoutMs });
       if (result.status === 'stopped' && await recoverFromStop({ root, out, result, use: recoveriesUsed, run: recoveryRun })) continue;
-      if (result.status === 'stopped' && await superviseStop({ root, out, result, use: recoveriesUsed })) continue;
+      if (result.status === 'stopped' && await superviseStop({ root, env, out, result, use: recoveriesUsed })) continue;
       // A stop report of an earlier start of this run is not true of a run that finished.
       if (result.status === 'done') moveStopReport(root, 'report.stale.md');
       if (result.status !== 'ci-fix') return result;

@@ -40,6 +40,12 @@ the piece that makes it work is not installed). Use the catalog's `title` text a
 
 1. **Round 1: what.** The profile, features, a single control, or nothing. If the user says "you decide", change
    nothing and say so.
+   **The supervisor's limits** are three controls (`config list --group factory` shows `factory.supervisor`,
+   `factory.supervisorCalls` and `factory.supervisorBudgetUsd`). When the user asks to give it more room, or to turn it off, read out what each does first: it is a
+   short worker that fixes blockers no known repair covers, and it costs money on every call. `config set factory.supervisorCalls 6`
+   allows six calls per run; `0` means no limit (it is still never called a third time for the same blocker, and only the run's
+   `budgetUsd` in `.claude/orchestrator.json` bounds the cost, so offer to set that too); `config set factory.supervisorBudgetUsd 3`
+   raises the cost of one call, `0` leaves it no cap of its own; `config set factory.supervisor off` makes such a blocker stop the run.
 2. **Features.** One group per message: list `name: title (state)` and ask which to turn on or off. For a feature to
    turn on that has levels (`node <KIT>/bin/cli.mjs config feature factory` shows them), ask which level, and read out
    what each level sets. **Read the note out before asking** for the risky ones: `factory` at `pr` or `pr-watch` pushes
