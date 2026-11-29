@@ -50,6 +50,9 @@ export function loadSources(root) {
     if (seen.has(source?.name)) problems.push(`${label}: the name "${source.name}" is used twice.`);
     seen.add(source?.name);
     if (!/^https?:\/\//.test(source?.url ?? '')) problems.push(`${label} (${source?.name}) needs an "url" of the MCP server (https://...).`);
+    // `server`: the name the MCP server is known by (its login is kept under that name). Optional: it is the source's name unless given,
+    // so captures can be saved in a folder of their own while a server that is already logged in keeps its name.
+    if (source?.server !== undefined && !NAME.test(source.server)) problems.push(`${label} (${source?.name}): "server" must be lower-case letters, digits and dashes (the name the MCP server is logged in under).`);
     const calls = Array.isArray(source?.calls) ? source.calls : [];
     if (!calls.length) problems.push(`${label} (${source?.name}) needs at least one call.`);
     const files = new Set();
@@ -62,7 +65,7 @@ export function loadSources(root) {
       files.add(file);
       return { tool: call?.tool, args: call?.args ?? {}, file };
     });
-    return { name: source?.name, url: source?.url, instructions: source?.instructions ?? '', calls: normalized };
+    return { name: source?.name, ...(source?.server ? { server: source.server } : {}), url: source?.url, instructions: source?.instructions ?? '', calls: normalized };
   });
   return { sources, problems };
 }
@@ -70,18 +73,19 @@ export function loadSources(root) {
 /** The prompt of one retrieval worker: one call, and only the raw result matters. `flavor` is 'claude', 'opencode' or 'other'. */
 export function retrievalPrompt({ source, call, flavor }) {
   const args = JSON.stringify(call.args);
+  const server = source.server ?? source.name;
   const notes = source.instructions ? `Server note: ${source.instructions}\n` : '';
   const tail = 'Do not summarise, trim, rewrite or explain the result: the script saves exactly what the server returns. When the call is done, reply with only the word DONE.';
   if (flavor === 'opencode') {
     return [
-      `Read data from the MCP server "${source.name}". Use ONE execute call.`,
-      notes + `Inside it, call tools.${source.name}.${call.tool}(${args}) (after any setup the server note asks for) and finish the code with: return { result };`,
+      `Read data from the MCP server "${server}". Use ONE execute call.`,
+      notes + `Inside it, call tools.${server}.${call.tool}(${args}) (after any setup the server note asks for) and finish the code with: return { result };`,
       'where result is the unmodified return value of that call. Do not print or change anything else.',
       tail,
     ].join('\n');
   }
   return [
-    `Read data from the MCP server "${source.name}". Call its tool ${call.tool} exactly once with these arguments: ${args}.`,
+    `Read data from the MCP server "${server}". Call its tool ${call.tool} exactly once with these arguments: ${args}.`,
     notes.trimEnd(),
     tail,
   ].filter(Boolean).join('\n');

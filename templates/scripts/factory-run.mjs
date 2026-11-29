@@ -1059,7 +1059,7 @@ async function run({ root, env, out, pushApproved, sourcesOnly = false, ghComman
     const withServer = (source) => {
       if (flavor === 'claude' && worker.cleanStart !== false) {
         const options = worker.cleanStart && typeof worker.cleanStart === 'object' ? worker.cleanStart : {};
-        return { ...worker, cleanStart: { ...options, mcp: { ...(options.mcp ?? {}), [source.name]: { type: 'http', url: source.url } } } };
+        return { ...worker, cleanStart: { ...options, mcp: { ...(options.mcp ?? {}), [source.server ?? source.name]: { type: 'http', url: source.url } } } };
       }
       if (flavor === 'opencode') {
         let content = {};
@@ -1068,7 +1068,7 @@ async function run({ root, env, out, pushApproved, sourcesOnly = false, ghComman
         } catch {
           // An unreadable setting is replaced: the call needs the server.
         }
-        content.mcp = { ...(content.mcp ?? {}), servers: { ...(content.mcp?.servers ?? {}), [source.name]: { type: 'remote', url: source.url } } };
+        content.mcp = { ...(content.mcp ?? {}), servers: { ...(content.mcp?.servers ?? {}), [source.server ?? source.name]: { type: 'remote', url: source.url } } };
         return { ...worker, env: { ...worker.env, OPENCODE_CONFIG_CONTENT: JSON.stringify(content) } };
       }
       return worker;
@@ -1122,7 +1122,7 @@ async function run({ root, env, out, pushApproved, sourcesOnly = false, ghComman
           out(`Sources: ${source.name} ${call.tool} try ${attempt} of ${MAX_TRIES} failed: ${outcome.problem}`);
         }
         if (outcome.text === undefined) {
-          return stop(`Sources: ${source.name} ${call.tool} (${call.file}) failed ${MAX_TRIES} times: ${outcome.problem}`, `Worker logs: ${join(FACTORY_DIR, 'logs')} (sources-${source.name}-*).`, `What to do next: check that the ${source.name} server is reachable and logged in for the ${worker.tool} worker (Claude Code: run claude, /mcp, Authenticate; OpenCode: opencode mcp auth ${source.name}), then start the script again. The calls already captured are kept.`);
+          return stop(`Sources: ${source.name} ${call.tool} (${call.file}) failed ${MAX_TRIES} times: ${outcome.problem}`, `Worker logs: ${join(FACTORY_DIR, 'logs')} (sources-${source.name}-*).`, `What to do next: check that the ${source.server ?? source.name} server is reachable and logged in for the ${worker.tool} worker (Claude Code: run claude, /mcp, Authenticate; OpenCode: opencode mcp auth ${source.server ?? source.name}), then start the script again. The calls already captured are kept.`);
         }
         const record = writeCapture(root, source.name, call, outcome.text);
         // A design node the server calls too large comes back as an outline without fills or text styles. It is not a source

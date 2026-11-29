@@ -99,6 +99,13 @@ file key or a folder outside the project stops the run with the fix; the images 
 files of the bucket, so they are committed with it, like a hand-made design pack. Checked against the real Figma API for the
 frame sizes (360x844, 740x360, 1440x1000); not yet used in a full run.
 
+**A source saved under another name than its server (`server`).** An MCP server's login is kept under the name the server is known
+by, and a headless worker cannot log in on its own. A source in `.claude/sources.json` is saved in `design/sources/<name>/`, and
+until now `name` was also the server's name, so a new source for the same Figma server was a server with no login and every call
+failed with "needs-auth". The optional `"server": "figma"` field names the server the worker uses (in its config and in its
+prompt), while `name` stays the folder: `{ "name": "figma-main-view", "server": "figma", "url": "https://mcp.figma.com/mcp", ... }`
+saves into `design/sources/figma-main-view/` and uses the server already logged in as `figma`. Without the field nothing changes.
+
 How the server reaches the worker, and where the raw result is read:
 
 | Worker | The server is given through | The raw result is read from |
