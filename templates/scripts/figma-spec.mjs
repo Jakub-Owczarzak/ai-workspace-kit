@@ -10,9 +10,12 @@
 // A plan without that line is untouched.
 //
 // Usage: node scripts/figma-spec.mjs [project root]     (needs the FIGMA_TOKEN environment variable)
+//        node scripts/figma-spec.mjs design-images --bucket <id> [--root <dir>]   export the `Design images:` of a bucket
 import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { parseDesignLine } from './design-guard.mjs';
+import { planExcerpt } from './factory-guard.mjs';
 
 export const SPEC_FILE = join('design', 'figma-spec.json');
 export const RAW_FILE = join('.claude', 'factory', 'figma-raw.json');
@@ -427,7 +430,48 @@ export function specSummary(spec) {
   return lines.join('\n');
 }
 
+/**
+ * `node scripts/figma-spec.mjs design-images --bucket <id> [--root <dir>]`: the export of the `Design images:` line of one bucket
+ * (exportDesignReferences), for a manager that does not run the driver's bucket loop. Exit 0: the images are there (or the bucket
+ * asks for none); 1: they could not be exported (the reason and the fix are printed); 2: no bucket given.
+ */
+export async function designImagesCommand(argv, env = process.env) {
+  const value = (flag) => (argv.includes(flag) ? argv[argv.indexOf(flag) + 1] : undefined);
+  const root = resolve(value('--root') ?? '.');
+  const bucket = value('--bucket');
+  if (!bucket) {
+    console.error('design-images needs --bucket <id>');
+    return 2;
+  }
+  let planText;
+  try {
+    planText = readFileSync(join(root, 'PLAN.md'), 'utf8');
+  } catch {
+    console.error(`There is no PLAN.md in ${root}.`);
+    return 1;
+  }
+  const block = planExcerpt(planText, bucket);
+  let fileKey = parseSourcesLine(planText)?.fileKey;
+  try {
+    fileKey = JSON.parse(readFileSync(join(root, '.claude', 'factory', 'driver-state.json'), 'utf8')).sources?.fileKey ?? fileKey;
+  } catch {
+    // No run state yet: the plan's Sources line names the file.
+  }
+  const dir = parseDesignLine(block)?.dir;
+  const result = await exportDesignReferences({ root, dir, blockText: block, fileKey, env, apiBase: env.FIGMA_API_BASE });
+  if (!result.ok) {
+    console.error(`${result.reason}\nWhat to do next: ${result.next}`);
+    return 1;
+  }
+  console.log(result.created.length ? `Exported ${result.created.length} reference image(s) from Figma into ${dir}: ${result.created.join(', ')}.` : 'Nothing to export: the bucket has no "Design images:" line, or its images are already in the folder.');
+  return 0;
+}
+
 async function main() {
+  if (process.argv[2] === 'design-images') {
+    process.exitCode = await designImagesCommand(process.argv.slice(3));
+    return;
+  }
   const root = resolve(process.argv[2] ?? '.');
   const planText = readFileSync(join(root, 'PLAN.md'), 'utf8');
   const result = await connectSources({ planText });

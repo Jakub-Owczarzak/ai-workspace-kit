@@ -123,7 +123,11 @@ The preflight lists the buckets still to build. For each one:
      is missing; never go on without it. A bucket that is not marked `E2E: yes` runs no e2e tests and takes no screenshots.
    - **A bucket with a `Design: <folder>` line** implements a design. Every screenshot must be checked against the
      reference of its own viewport and theme (`web-1440-light.png` with `home-web-1440-light.png`): see the design check
-     in step 5. If the folder has no reference images, or the bucket made no screenshots, stop (section 4).
+     in step 5. If the bucket has a `Design images: <node> = <name>, ...` line, run
+     `node scripts/figma-spec.mjs design-images --bucket <id>` first, before you look at the folder: it exports the reference
+     images from Figma with no model in the loop (needs `FIGMA_TOKEN`; an image already there is kept) and the pull request
+     of the bucket carries them. If that command exits 1, or the folder has no reference images and the bucket has no such line,
+     or the bucket made no screenshots, stop (section 4).
    - **A plan with `- Sources: figma <fileKey> nodes <ids>`, or a project with `.claude/sources.json`,** names a design the
      numbers of which must not pass through anyone's words, yours included. Before the first bucket run
      `node scripts/factory-run.mjs --sources-only`. It reads the sources with no model in the loop (the Figma REST API with

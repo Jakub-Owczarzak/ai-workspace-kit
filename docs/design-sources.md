@@ -97,7 +97,9 @@ design guard's rule (`<device>-<width>-<theme>`, device one of web, desktop, pho
 as `sort-`); another name is refused, because the guard would silently ignore it. A node Figma cannot render, a missing token, a
 file key or a folder outside the project stops the run with the fix; the images that worked are saved. The exported files are new
 files of the bucket, so they are committed with it, like a hand-made design pack. Checked against the real Figma API for the
-frame sizes (360x844, 740x360, 1440x1000); not yet used in a full run.
+frame sizes (360x844, 740x360, 1440x1000); not yet used in a full run. A manager that does not run the driver's bucket loop (the
+`/wk-run-factory` skill) runs the same export with `node scripts/figma-spec.mjs design-images --bucket <id>`; the skill says to
+do that before it treats an empty `Design:` folder as a stop.
 
 **A source saved under another name than its server (`server`).** An MCP server's login is kept under the name the server is known
 by, and a headless worker cannot log in on its own. A source in `.claude/sources.json` is saved in `design/sources/<name>/`, and
