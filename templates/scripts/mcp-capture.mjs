@@ -333,10 +333,11 @@ function whyNotReusable(other, sources, { fileKey, version }) {
  * proves the file is unchanged, so nothing is reused. Returns { reused: true, from, dirs, outlines } or { reused: false, reason }.
  */
 export function reuseSources(root, sources, { fileKey, version }) {
-  if (!version) return { reused: false, reason: 'the Figma answer carried no version (no FIGMA_TOKEN, so nothing proves a saved copy is still the file)' };
-  if (!sources.length) return { reused: false, reason: 'no source is declared' };
+  // `quiet`: reuse was never possible here (the usual first run), so the caller has nothing worth saying.
+  if (!version) return { reused: false, quiet: true, reason: 'the Figma answer carried no version (no FIGMA_TOKEN, so nothing proves a saved copy is still the file)' };
+  if (!sources.length) return { reused: false, quiet: true, reason: 'no source is declared' };
   const others = otherWorktrees(root);
-  if (!others.length) return { reused: false, reason: 'there is no other worktree of this repository' };
+  if (!others.length) return { reused: false, quiet: true, reason: 'there is no other worktree of this repository' };
   const reasons = [];
   for (const other of others) {
     const why = whyNotReusable(other, sources, { fileKey, version });

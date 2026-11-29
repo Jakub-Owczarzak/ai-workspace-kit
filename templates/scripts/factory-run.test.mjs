@@ -2166,7 +2166,7 @@ describe('MCP sources: raw results captured by the script before the first bucke
       const { createHash } = await import('node:crypto');
       const project = makeProject({ names: ['Alpha'], scenario: { 'sources:sources:1': { stdout: [event(TREE)] } } });
       const config = join(project.root, '.claude', 'orchestrator.json');
-      writeFileSync(config, JSON.stringify({ ...JSON.parse(readFileSync(config, 'utf8')), ...(reuse ? { reuseSources: true } : {}) }));
+      writeFileSync(config, JSON.stringify({ ...JSON.parse(readFileSync(config, 'utf8')), ...(reuse === undefined ? {} : { reuseSources: reuse }) }));
       withSources(project);
       const other = join(project.root, '..', 'other');
       git(project.root, 'worktree', 'add', '-q', '-b', 'other', other);
@@ -2192,14 +2192,27 @@ describe('MCP sources: raw results captured by the script before the first bucke
       const project = await setup({ reuse: true, version: 'v8' });
       assert.equal((await project.run()).status, 'done');
       assert.equal(sourceCalls(project).length, 1);
-      assert.match(project.output.join('\n'), /"reuseSources" is on, but nothing was reused: .*of Figma version v7, the file is at v8/);
+      assert.match(project.output.join('\n'), /another worktree could have been reused, but nothing was: .*of Figma version v7, the file is at v8/);
       assert.equal(savedIndex(project).figma.version, 'v8', 'the new captures are stamped with the version they were made at');
     });
-    it('changes nothing by default', async () => {
+    it('is on when the setting is not there at all', async () => {
+      const project = await setup({});
+      assert.equal((await project.run()).status, 'done');
+      assert.equal(sourceCalls(project).length, 0);
+      assert.match(project.output.join('\n'), /reused the saved sources of/);
+    });
+    it('does nothing when it is switched off with "reuseSources": false', async () => {
       const project = await setup({ reuse: false });
       assert.equal((await project.run()).status, 'done');
       assert.equal(sourceCalls(project).length, 1);
-      assert.doesNotMatch(project.output.join('\n'), /reuseSources/);
+      assert.doesNotMatch(project.output.join('\n'), /reused|could have been reused/);
+    });
+    it('says nothing on a first run where reuse was never possible (no version, no other worktree)', async () => {
+      const project = makeProject({ names: ['Alpha'], scenario: { 'sources:sources:1': { stdout: [event(TREE)] } } });
+      withSources(project);
+      assert.equal((await project.run()).status, 'done');
+      assert.equal(sourceCalls(project).length, 1);
+      assert.doesNotMatch(project.output.join('\n'), /reused|could have been reused/);
     });
   });
 

@@ -329,7 +329,7 @@ export function loadOrchestratorConfig(root) {
   // Off by default ("mcp"): the sources step is unchanged.
   const sourcesVia = data?.sourcesVia;
   if (sourcesVia !== undefined && !['rest', 'mcp'].includes(sourcesVia)) problems.push('.claude/orchestrator.json, "sourcesVia" must be "rest" or "mcp" (the default).');
-  return { workers, limits, autonomy: autonomy === 'full' ? 'full' : 'off', carryLocalFiles: data?.carryLocalFiles === true, commitDesignSources: data?.commitDesignSources === true, sourcesVia: sourcesVia === 'rest' ? 'rest' : 'mcp', reuseSources: data?.reuseSources === true, budgetUsd: Number(budgetUsd) > 0 ? Number(budgetUsd) : null, problems };
+  return { workers, limits, autonomy: autonomy === 'full' ? 'full' : 'off', carryLocalFiles: data?.carryLocalFiles === true, commitDesignSources: data?.commitDesignSources === true, sourcesVia: sourcesVia === 'rest' ? 'rest' : 'mcp', reuseSources: data?.reuseSources !== false, budgetUsd: Number(budgetUsd) > 0 ? Number(budgetUsd) : null, problems };
 }
 
 // ---- Clean start -----------------------------------------------------------------------------------------------
@@ -980,9 +980,10 @@ async function run({ root, env, out, pushApproved, sourcesOnly = false, ghComman
   // that fails twice stops the run once, before any bucket. A project without the file skips this.
   const declared = loadSources(root);
   if (declared.problems.length) return stop(`Sources: ${declared.problems[0]}`, declared.problems.join('\n'), 'What to do next: fix .claude/sources.json, then start the script again.');
-  // `"reuseSources": true`: a fresh worktree copies the saved sources of another worktree of the repository instead of asking the
-  // design server again, when the Figma file is at the version they were captured at (the version comes with the REST answer, so
-  // this needs FIGMA_TOKEN and the Sources line of the plan). Off by default. It says why when it cannot reuse.
+  // `reuseSources` (on unless `"reuseSources": false`): a fresh worktree copies the saved sources of another worktree of the
+  // repository instead of asking the design server again, when the Figma file is at the version they were captured at (the version
+  // comes with the REST answer, so this needs FIGMA_TOKEN and the Sources line of the plan: without them nothing is copied). It
+  // says why when it cannot reuse.
   if (orchestrator.reuseSources && declared.sources.length && !state.mcpSources) {
     const reuse = reuseSources(root, declared.sources, { fileKey: state.sources?.fileKey, version: state.sources?.version });
     if (reuse.reused) {
@@ -990,8 +991,8 @@ async function run({ root, env, out, pushApproved, sourcesOnly = false, ghComman
       writeState(root, state);
       keepOutOfGit(['design/sources/']);
       out(`Sources: reused the saved sources of ${reuse.from} (Figma version ${state.sources.version}): no design server call was made.`);
-    } else {
-      out(`Sources: "reuseSources" is on, but nothing was reused: ${reuse.reason}. The sources are captured as usual.`);
+    } else if (!reuse.quiet) {
+      out(`Sources: another worktree could have been reused, but nothing was: ${reuse.reason}. The sources are captured as usual.`);
     }
   }
   if (declared.sources.length && !state.mcpSources) {

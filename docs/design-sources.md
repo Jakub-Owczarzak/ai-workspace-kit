@@ -69,8 +69,8 @@ part and its own values (fill, stroke, effects, radius, padding). The index then
 before. The default is `"mcp"`: nothing changes. Not measured on a real run: the saving is the follow-up calls that are no longer
 made (126 calls, about $7.4, in one earlier run).
 
-**Reusing saved sources in a fresh worktree (opt-in).** With `"reuseSources": true` in `.claude/orchestrator.json`, a worktree
-that has no saved sources copies `design/sources/<name>/` from another worktree of the same repository instead of asking the
+**Reusing saved sources in a fresh worktree (on by default; `"reuseSources": false` in `.claude/orchestrator.json` turns it
+off).** A worktree that has no saved sources copies `design/sources/<name>/` from another worktree of the same repository instead of asking the
 design server again. It does so only when all of this holds: the REST answer gave the file's `version` (so `FIGMA_TOKEN` and the
 plan's `Sources:` line are needed; without them nothing proves the file is unchanged and nothing is reused), the saved
 `index.json` records the same `figma.fileKey` and `figma.version`, it holds every call `.claude/sources.json` declares, and every
