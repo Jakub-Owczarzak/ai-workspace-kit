@@ -775,7 +775,8 @@ describe('borrowLocalFiles: a git-ignored local file a fresh worktree does not h
       const copied = borrowLocalFiles(other);
       assert.equal(copied.length, 1);
       assert.equal(copied[0].file, 'AGENTS.md');
-      assert.equal(realpathSync(copied[0].from), realpathSync(main));
+      // `.native` expands the 8.3 short names of a Windows temp folder (RUNNER~1), which git reports in full.
+      assert.equal(realpathSync.native(copied[0].from), realpathSync.native(main));
       assert.equal(readFileSync(join(other, 'AGENTS.md'), 'utf8'), readFileSync(join(main, 'AGENTS.md'), 'utf8'));
       assert.deepEqual(borrowLocalFiles(other), [], 'nothing to copy the second time');
       assert.deepEqual(borrowLocalFiles(main), [], 'the worktree that has the file copies nothing');

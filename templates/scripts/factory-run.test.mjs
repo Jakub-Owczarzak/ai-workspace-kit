@@ -787,7 +787,9 @@ describe('a run with fake workers', () => {
     const project = makeProject();
     await project.run();
     const [first, second] = project.calls();
-    assert.equal(first.cwd.replace(/\\/g, '/').toLowerCase(), project.root.replace(/\\/g, '/').toLowerCase());
+    // On macOS the temp folder is a symlink (/var is /private/var) and the worker sees the real path: compare without that prefix.
+    const plain = (path) => path.replace(/\\/g, '/').replace(/^\/private(?=\/var\/)/, '').toLowerCase();
+    assert.equal(plain(first.cwd), plain(project.root));
     assert.match(first.prompt, /Done when: file 1\.txt exists/);
     assert.doesNotMatch(first.prompt, /file 2\.txt exists/);
     assert.match(second.prompt, /Done when: file 2\.txt exists/);

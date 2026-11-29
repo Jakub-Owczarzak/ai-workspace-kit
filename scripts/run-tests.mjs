@@ -10,7 +10,7 @@ const SKIP = new Set(['node_modules', '.git']);
 const FILE_TIMEOUT_MS = Number(process.env.TEST_FILE_TIMEOUT_MS ?? 120000);
 // Files that start many real git repositories and child processes on purpose get more time (measured on Windows:
 // the driver tests take about three and a half minutes); a hang there is still named, just later.
-const SLOW_FILES = { 'templates/scripts/factory-run.test.mjs': 420000 };
+const SLOW_FILES = { 'templates/scripts/factory-run.test.mjs': 720000 };
 
 function* findTests(dir) {
   for (const entry of readdirSync(dir, { withFileTypes: true })) {

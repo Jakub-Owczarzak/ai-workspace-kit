@@ -17,12 +17,15 @@ import { fileURLToPath } from 'node:url';
 const IMAGE = /\.(?:png|jpe?g|webp)$/i;
 const VARIANT = /(?:^|[-_.])(web|desktop|phone|mobile|tablet)[-_]?(\d{3,4})[-_](light|dark)\.(?:png|jpe?g|webp)$/i;
 const IMAGE_NAME = /[\w.\-\\/]+\.(?:png|jpe?g|webp)/gi;
+// The file name of a path written either way: a review may quote a Windows path (C:\p\e2e-out\home.png), and on Linux and macOS
+// node's basename does not treat a backslash as a separator.
+const base = (file) => basename(String(file).replaceAll('\\', '/'));
 // A line that says an image was not looked at (or could not be judged) does not count as a comparison.
 const NEGATED = /\b(?:not|never|unopened|unverified|skipped|couldn't|cannot|can't|didn't)\b|n't\b/i;
 
 /** The viewport and theme named in an image file name, or null: `home-web-1440-dark.png` is { viewport: 'web-1440', theme: 'dark' }. */
 export function parseVariant(file) {
-  const match = basename(String(file)).match(VARIANT);
+  const match = base(file).match(VARIANT);
   return match ? { viewport: `${match[1].toLowerCase()}-${match[2]}`, theme: match[3].toLowerCase() } : null;
 }
 
@@ -37,7 +40,7 @@ export function onlyFilter(patterns) {
   const list = (Array.isArray(patterns) ? patterns : String(patterns ?? '').split(',')).map((item) => item.trim()).filter(Boolean);
   if (!list.length) return () => true;
   const tests = list.map((item) => new RegExp(`^${item.replace(/[.+?^${}()|[\]\\]/g, '\\$&').replaceAll('*', '.*')}`, 'i'));
-  return (file) => tests.some((test) => test.test(basename(file)));
+  return (file) => tests.some((test) => test.test(base(file)));
 }
 
 /** The `Design:` line of a bucket block: `- Design: design/home (screenshots: home-*, hero-*)` gives { dir, only }. */
@@ -123,10 +126,10 @@ function comparisonLines(reviewText) {
 
 /** The variants of `pairs.compare` that the review did not compare: no usable line names a screenshot AND a reference of that variant. */
 export function missingComparisons(reviewText, pairs) {
-  const lines = comparisonLines(reviewText).map((line) => (line.match(IMAGE_NAME) ?? []).map((name) => basename(name).toLowerCase()));
+  const lines = comparisonLines(reviewText).map((line) => (line.match(IMAGE_NAME) ?? []).map((name) => base(name).toLowerCase()));
   return pairs.compare.filter((item) => {
-    const shots = item.shots.map((file) => basename(file).toLowerCase());
-    const refs = item.refs.map((file) => basename(file).toLowerCase());
+    const shots = item.shots.map((file) => base(file).toLowerCase());
+    const refs = item.refs.map((file) => base(file).toLowerCase());
     return !lines.some((names) => names.some((name) => shots.includes(name)) && names.some((name) => refs.includes(name)));
   });
 }

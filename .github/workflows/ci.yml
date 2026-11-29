@@ -10,7 +10,7 @@ jobs:
     name: ${{ matrix.os }} / node ${{ matrix.node }}
     runs-on: ${{ matrix.os }}
     # A hang must fail fast with a log, not run until it is cancelled.
-    timeout-minutes: 12
+    timeout-minutes: 35
     strategy:
       fail-fast: false
       matrix:
@@ -22,7 +22,9 @@ jobs:
         with:
           node-version: ${{ matrix.node }}
       - name: Kit tests
-        timeout-minutes: 6
+        # The driver tests start hundreds of real git repositories and child processes: about four minutes on a fast machine and
+        # more on a Windows runner, so the suite as a whole needs far more than the 6 minutes it once had.
+        timeout-minutes: 20
         run: npm test
       - name: Install smoke test (pack, npx init, apply, apply again)
         timeout-minutes: 5
