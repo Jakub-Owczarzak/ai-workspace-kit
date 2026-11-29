@@ -1939,14 +1939,30 @@ export function pushAndOpen({ root, state, pre, control, pushApproved, host, out
   for (const item of plan) {
     if (isProtectedBranch(item.branch, pre.defaultBranch)) return { stop: { reason: `Push refused: ${item.branch} is a protected branch.`, details: '' } };
   }
+  // The branch the run started on is the base of the first pull request. When it is not on the remote, the run pushes it itself, like the
+  // bucket branches, if that is allowed: it is not a protected branch (never the default branch), and factory.pushConfirm is auto or the owner
+  // already said yes. With `ask` and no yes, or for a protected branch, it stops and says what to do.
+  const mayPushStart = !isProtectedBranch(start, pre.defaultBranch) && (control('factory.pushConfirm') !== 'ask' || pushApproved);
   if (git(root, ['ls-remote', '--exit-code', '--heads', 'origin', start]).status !== 0) {
-    return { stop: { reason: `The base branch ${start} is not on the remote, so the first pull request has nothing to target.`, details: '', next: `What to do next: push ${start} yourself (the script never pushes the branch you started on), then start the script again.` } };
+    const pushedStart = mayPushStart ? git(root, ['push', '-u', 'origin', start]) : null;
+    if (pushedStart?.status !== 0) {
+      const why = isProtectedBranch(start, pre.defaultBranch) ? `${start} is a protected branch, so the run does not push it` : control('factory.pushConfirm') === 'ask' && !pushApproved ? 'factory.pushConfirm is ask' : 'the push failed';
+      return { stop: { reason: `The base branch ${start} is not on the remote, so the first pull request has nothing to target.`, details: pushedStart?.stderr ?? '', next: `What to do next: push ${start} yourself (${why}), then start the script again.` } };
+    }
+    out(`The branch this run started on (${start}) was not on the remote: pushed it, as the base of the first pull request.`);
   }
   // The commit the run started from must be on the remote base, or the first pull request would carry commits that are
   // not this plan's (local commits on the start branch that were never pushed).
   if (state.startCommit) {
-    const fetched = git(root, ['fetch', '--quiet', 'origin', start]);
-    if (fetched.status !== 0 || git(root, ['merge-base', '--is-ancestor', state.startCommit, 'FETCH_HEAD']).status !== 0) {
+    let fetched = git(root, ['fetch', '--quiet', 'origin', start]);
+    let contains = fetched.status === 0 && git(root, ['merge-base', '--is-ancestor', state.startCommit, 'FETCH_HEAD']).status === 0;
+    // Local commits of the start branch that were never pushed: pushed too, when pushing the start branch is allowed (a plain push, never forced).
+    if (!contains && mayPushStart && fetched.status === 0 && git(root, ['push', 'origin', start]).status === 0) {
+      out(`${start} on the remote was behind the commit this run started from: pushed it, as the base of the first pull request.`);
+      fetched = git(root, ['fetch', '--quiet', 'origin', start]);
+      contains = fetched.status === 0 && git(root, ['merge-base', '--is-ancestor', state.startCommit, 'FETCH_HEAD']).status === 0;
+    }
+    if (!contains) {
       return { stop: { reason: `${start} on the remote does not contain the commit this run started from (${state.startCommit.slice(0, 7)}), so the first pull request would carry commits that are not this plan's.`, details: `${fetched.stderr ?? ''}`, next: `What to do next: push ${start} yourself (the script never pushes the branch you started on), then start the script again.` } };
     }
   }

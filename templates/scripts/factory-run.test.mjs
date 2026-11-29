@@ -375,13 +375,27 @@ process.exit(code);
     assert.match(replaced, /^Body\n/);
   });
 
-  it('refuses when the base branch is not on the remote, and pushes nothing', async () => {
+  it('pushes the branch the run started on by itself when it is not on the remote and pushConfirm is auto (arm 2 of the main-view experiment stopped here)', async () => {
     const project = prProject();
     git(project.root, 'switch', '-q', '-c', 'feature/start');
     const result = await project.runPr();
-    assert.equal(result.status, 'stopped');
-    assert.match(readFileSync(join(project.root, '.claude', 'factory', 'report.md'), 'utf8'), /The base branch feature\/start is not on the remote/);
+    assert.equal(result.status, 'done', project.output.join('\n'));
+    assert.ok(remoteHas(project, 'feature/start'), 'the start branch is on the remote');
+    assert.equal(project.gh().prs.length, 2);
+    assert.match(project.output.join('\n'), /The branch this run started on \(feature\/start\) was not on the remote: pushed it, as the base of the first pull request\./);
+  });
+
+  it('with pushConfirm ask it does not push the start branch without a yes, says why, and pushes it after --push-approved', async () => {
+    const project = prProject();
+    git(project.root, 'switch', '-q', '-c', 'feature/start');
+    const first = await project.runPr({}, { FACTORY_PUSH_CONFIRM: 'ask' });
+    assert.equal(first.status, 'stopped');
+    assert.match(readFileSync(join(project.root, '.claude', 'factory', 'report.md'), 'utf8'), /The base branch feature\/start is not on the remote[\s\S]*factory\.pushConfirm is ask/);
     assert.equal(project.gh().prs.length, 0);
+    assert.notEqual(spawnSync('git', ['--git-dir', project.remote, 'rev-parse', '--verify', 'feature/start']).status, 0, 'nothing pushed');
+    const second = await project.runPr({ pushApproved: true }, { FACTORY_PUSH_CONFIRM: 'ask' });
+    assert.equal(second.status, 'done', JSON.stringify(second));
+    assert.ok(remoteHas(project, 'feature/start'));
   });
 
   it('stops when the start branch has local commits that were never pushed (seen live: they leaked into the first PR)', async () => {
@@ -2154,8 +2168,20 @@ describe('the command line and the source', () => {
   it('pushes only in the pull request step, and never skips a hook, forces, merges or deploys', () => {
     const source = readFileSync(DRIVER, 'utf8');
     const pushes = source.split('\n').filter((line) => /\[['"]push['"]/.test(line));
-    assert.equal(pushes.length, 1, 'one git push call');
-    assert.match(pushes[0], /git\(root, \['push', '-u', 'origin', item\.branch\]\)/);
+    // Three pushes, all inside pushAndOpen (the pull request step): the bucket branch, the branch the run started on when it is not on
+    // the remote, and that branch again when the remote one lacks the commit the run started from. Never forced, never a protected branch.
+    assert.equal(pushes.length, 3, 'three git push calls');
+    const sourceLines = source.split('\n');
+    const first = sourceLines.findIndex((line) => line.startsWith('export function pushAndOpen('));
+    const last = sourceLines.findIndex((line, index) => index > first && /^(export )?(async )?function /.test(line));
+    for (const line of pushes) {
+      const at = sourceLines.indexOf(line);
+      assert.ok(at > first && at < last, `a git push outside pushAndOpen: ${line.trim()}`);
+    }
+    const forms = [/git\(root, \['push', '-u', 'origin', start\]\)/, /git\(root, \['push', 'origin', start\]\)/, /git\(root, \['push', '-u', 'origin', item\.branch\]\)/];
+    for (const form of forms) assert.equal(pushes.filter((line) => form.test(line)).length, 1, String(form));
+    assert.match(source, /isProtectedBranch\(start, pre\.defaultBranch\)/, 'the start branch is only pushed when it is not protected');
+    assert.doesNotMatch(source, /\['push'[^\]]*--force/);
     assert.doesNotMatch(source, /--no-verify|--force|-f['"]/);
     assert.doesNotMatch(source, /['"]pr['"],\s*['"]merge['"]/, 'never merges a pull request');
     // The only git merges: the restack of a feature branch on the one below it, and the abort of a conflicting one.
