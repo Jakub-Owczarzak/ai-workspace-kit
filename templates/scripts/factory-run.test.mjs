@@ -15,7 +15,7 @@ describe('command line', () => {
   it('--local runs in local mode this once, without changing the caller environment', () => {
     const env = { FACTORY_MODE: 'pr', OTHER: 'x' };
     const parsed = parseArgs(['--root', 'some/dir', '--local'], env);
-    assert.equal(parsed.root, 'some/dir');
+    assert.equal(parsed.root, canonicalRoot('some/dir'), 'the folder is spelled the way the file system spells it');
     assert.deepEqual(parsed.env, { FACTORY_MODE: 'local', OTHER: 'x' });
     assert.equal(env.FACTORY_MODE, 'pr', 'the given environment is not changed');
   });
@@ -24,7 +24,7 @@ describe('command line', () => {
     const env = { FACTORY_MODE: 'pr' };
     const parsed = parseArgs([], env);
     assert.equal(parsed.env, env);
-    assert.equal(parsed.root, process.cwd());
+    assert.equal(parsed.root, canonicalRoot(process.cwd()));
   });
 });
 
@@ -64,6 +64,7 @@ describe('MCP servers for a clean-start worker', () => {
 });
 
 import { stackSection, withStackSection } from './factory-run.mjs';
+import { canonicalRoot } from './factory-guard.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const DRIVER = join(HERE, 'factory-run.mjs');
@@ -101,7 +102,7 @@ const kind = step.handoff ?? (role === 'reviewer' || role === 'sources' ? 'none'
 if (kind !== 'none') {
   const lines = ['Changed: ' + (changed.join(', ') || 'nothing'), 'Ran: node check.mjs: exit 0'];
   if (kind !== 'incomplete') lines.push('Done when:', '- done: done (checked)');
-  lines.push('Notes: none', '', kind === 'blocked' ? 'Status: blocked: which format do you want?' : 'Status: done');
+  lines.push('Notes: none', '', kind === 'blocked' ? 'Status: blocked: ' + (step.question ?? 'which format do you want?') : 'Status: done');
   fs.mkdirSync(path.dirname(handoff), { recursive: true });
   fs.writeFileSync(handoff, lines.join('\\n') + '\\n');
 }
@@ -944,6 +945,64 @@ describe('a run with fake workers', () => {
 describe('what stops the run, with a report and nothing committed', () => {
   const reportOf = (project) => readFileSync(join(project.root, '.claude', 'factory', 'report.md'), 'utf8');
 
+  // Recovery: a stop a script can repair is repaired and the run goes on (RECOVERIES in factory-run.mjs).
+  const REINSTALL = 'npm test cannot run because node_modules is broken; may I reinstall dependencies (npm install)?';
+  const withLockfile = (project) => {
+    writeFileSync(join(project.root, 'package-lock.json'), '{}');
+    git(project.root, 'add', '-A');
+    git(project.root, 'commit', '-q', '--amend', '--no-edit');
+  };
+  const fakeRestore = () => {
+    const calls = [];
+    return { calls, run: (program, args, options) => { calls.push({ program, args, cwd: options.cwd }); return { status: 0, stderr: '' }; } };
+  };
+
+  it('repairs a builder that asks to reinstall the dependencies and finishes without the owner', async () => {
+    const project = makeProject({ names: ['Alpha'], scenario: { '1:builder:1': { handoff: 'blocked', question: REINSTALL } } });
+    withLockfile(project);
+    const restore = fakeRestore();
+    const result = await project.run({ recoveryRun: restore.run });
+    assert.equal(result.status, 'done', project.output.join('\n'));
+    assert.deepEqual(restore.calls.map((call) => [call.program, call.args]), [['npm', ['ci']]]);
+    const prompts = project.calls().filter((call) => call.role === 'builder').map((call) => call.prompt);
+    assert.equal(prompts.length, 2, 'the builder was run again once');
+    assert.match(prompts[1], /The user's answers to your earlier questions[\s\S]*restored from package-lock\.json[\s\S]*Do not install or upgrade packages yourself/);
+    assert.match(project.output.join('\n'), /Recovered \(dependencies\): the dependencies were restored from package-lock\.json/);
+    assert.equal(existsSync(join(project.root, '.claude', 'factory', 'report.md')), false, 'the stop report was moved aside');
+    assert.match(readFileSync(join(project.root, '.claude', 'factory', 'recoveries.jsonl'), 'utf8'), /"fix":"dependencies"/);
+  });
+  it('answers a builder that only asks whether it may run a command, and installs nothing', async () => {
+    const project = makeProject({ names: ['Alpha'], scenario: { '1:builder:1': { handoff: 'blocked', question: 'may I run npm test again after the change?' } } });
+    const restore = fakeRestore();
+    const result = await project.run({ recoveryRun: restore.run });
+    assert.equal(result.status, 'done', project.output.join('\n'));
+    assert.equal(restore.calls.length, 0);
+    assert.match(project.output.join('\n'), /Recovered \(command-permission\)/);
+  });
+  it('runs a worker again that finished without its handoff, once', async () => {
+    const project = makeProject({ names: ['Alpha'], scenario: { '1:builder:1': { handoff: 'none' } } });
+    const result = await project.run();
+    assert.equal(result.status, 'done', project.output.join('\n'));
+    assert.equal(project.calls().filter((call) => call.role === 'builder').length, 2);
+    assert.match(project.output.join('\n'), /Recovered \(worker-retry\)/);
+  });
+  it('does not answer a product question, and stops when the same stop comes back after its repair', async () => {
+    const product = makeProject({ names: ['Alpha'], scenario: { '1:builder:1': { handoff: 'blocked', question: 'should I use a modal or a page for the sort sheet?' } } });
+    const stopped = await product.run({ recoveryRun: fakeRestore().run });
+    assert.equal(stopped.status, 'stopped');
+    assert.equal(product.calls().filter((call) => call.role === 'builder').length, 1);
+    assert.equal(existsSync(join(product.root, '.claude', 'factory', 'recoveries.jsonl')), false);
+    const again = makeProject({ names: ['Alpha'], scenario: { '1:builder:1': { handoff: 'blocked', question: REINSTALL }, '1:builder:2': { handoff: 'blocked', question: REINSTALL } } });
+    withLockfile(again);
+    const restore = fakeRestore();
+    const result = await again.run({ recoveryRun: restore.run });
+    assert.equal(result.status, 'stopped');
+    assert.equal(restore.calls.length, 1, 'the repair is tried once');
+    assert.equal(again.calls().filter((call) => call.role === 'builder').length, 2);
+    assert.match(again.output.join('\n'), /No further recovery: "dependencies" was already tried 1 time/);
+    assert.equal(existsSync(join(again.root, '.claude', 'factory', 'report.md')), true, 'the second stop is reported');
+  });
+
   it('a builder that is blocked: its question goes into the report and nothing is committed', async () => {
     const project = makeProject({ scenario: { '1:builder:1': { handoff: 'blocked' } } });
     const result = await project.run();
@@ -957,9 +1016,11 @@ describe('what stops the run, with a report and nothing committed', () => {
     const crashed = makeProject({ scenario: { '1:builder:1': { exit: 3 } } });
     assert.equal((await crashed.run()).status, 'stopped');
     assert.match(reportOf(crashed), /exit(ed)? (code )?3/i);
-    const silent = makeProject({ scenario: { '1:builder:1': { handoff: 'none' } } });
+    // A worker that leaves no handoff once is run again (recovery); one that changes nothing and writes none twice stops the run.
+    const silent = makeProject({ scenario: { '1:builder': { handoff: 'none' } } });
     assert.equal((await silent.run()).status, 'stopped');
     assert.match(reportOf(silent), /handoff/i);
+    assert.equal(silent.calls().filter((call) => call.role === 'builder').length, 2, 'the first call and one repair: a worker that does nothing twice in a row is not run a third time');
   });
 
   it('a worker that runs past its time limit is stopped and the run stops', async () => {
@@ -1742,12 +1803,17 @@ describe('the review', () => {
     assert.equal(git(project.root, 'log', '--format=%s', 'main..HEAD'), '');
   });
 
-  it('stops when the report has no "Blocking: <number>" line, and a second run reviews again without rebuilding', async () => {
+  it('repairs a report without a "Blocking: <number>" line by reviewing again, without rebuilding', async () => {
     const project = makeProject({ names: ['Alpha'], review: {}, scenario: { '1:reviewer:1': { say: 'looks fine to me' } } });
+    assert.equal((await project.run({ env: REVIEW_ENV })).status, 'done');
+    assert.match(project.output.join('\n'), /Recovered \(worker-retry\)/);
+    assert.deepEqual(project.calls().map((call) => call.role), ['builder', 'reviewer', 'reviewer']);
+  });
+  it('stops when the reviewer never gives a "Blocking: <number>" line, after two repairs', async () => {
+    const project = makeProject({ names: ['Alpha'], review: {}, scenario: { '1:reviewer': { say: 'looks fine to me' } } });
     assert.equal((await project.run({ env: REVIEW_ENV })).status, 'stopped');
     assert.match(reportOf(project), /Blocking: <number>/);
-    assert.equal((await project.run({ env: REVIEW_ENV })).status, 'done');
-    assert.deepEqual(project.calls().map((call) => call.role), ['builder', 'reviewer', 'reviewer']);
+    assert.deepEqual(project.calls().map((call) => call.role), ['builder', 'reviewer', 'reviewer', 'reviewer']);
   });
 
   it('a failing reviewer process stops the run', async () => {

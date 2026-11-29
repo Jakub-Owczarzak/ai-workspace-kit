@@ -55,7 +55,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { appendFileSync, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { basename, delimiter, dirname, isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { borrowLocalFiles, budgetProblem, buildReport, bucketE2e, cleanCiLog, e2eCommand, handoffPath, handoffProblems, isProtectedBranch, planExcerpt, preflight, projectCommands, recordBaseline, writeFactoryText, writeReport } from './factory-guard.mjs';
+import { borrowLocalFiles, budgetProblem, buildReport, bucketE2e, canonicalRoot, cleanCiLog, e2eCommand, handoffPath, handoffProblems, isProtectedBranch, planExcerpt, preflight, projectCommands, recordBaseline, writeFactoryText, writeReport } from './factory-guard.mjs';
 import { loadWorkflowConfig } from './workflow-config.mjs';
 import { designPairs, designWarnings, filesRead, listImages, onlyFilter, parseDesignLine, verifyReview } from './design-guard.mjs';
 import { SPEC_FILE, connectSources, exportDesignReferences, parseNodesLine, parseSourcesLine, saveSpec, scopeSpec, specSummary, whyNotCovered } from './figma-spec.mjs';
@@ -63,6 +63,108 @@ import { makeAutonomous, usageLimitIn, usageLimitStop } from './autonomy.mjs';
 import { CAPTURE_DIR, MAX_DEPTH, MAX_FOLLOW_UPS, MAX_TRIES, SAVED_DIR, captureResult, childPlan, ensureExcluded, iconsInSources, iconsMissingFromPlan, isSparse, loadSources, publishCaptures, retrievalPrompt, reuseSources, validateCapture, writeCapture } from './mcp-capture.mjs';
 
 const FACTORY_DIR = join('.claude', 'factory');
+
+// ── Recovery: a run that stops for a reason a script can repair repairs it and goes on ───────────────────────────────────────────
+// A stop is for what only a person can decide (the budget, the default branch, a login, a conflict between the plan and the design).
+// A broken install, a worker that asked "may I run npm ci?" or left out its handoff is not that. When the run ends in a stop, the
+// reason is looked up here: a known one is repaired, the repair is logged (the output and .claude/factory/recoveries.jsonl), the
+// stop report is moved aside and the run starts again from its saved state. Each repair has a limit, and the run stops for good when
+// the repair fails or the same stop comes back, with the reason it first stopped for.
+const MAX_RECOVERIES = 4;
+const DEPENDENCY_LOCKS = [
+  ['package-lock.json', 'npm', ['ci']],
+  ['pnpm-lock.yaml', 'pnpm', ['install', '--frozen-lockfile']],
+  ['yarn.lock', 'yarn', ['install', '--frozen-lockfile']],
+  ['bun.lock', 'bun', ['install', '--frozen-lockfile']],
+  ['bun.lockb', 'bun', ['install', '--frozen-lockfile']],
+];
+const blockedQuestion = (reason) => String(reason ?? '').match(/^Bucket (\S+): the builder is blocked: ([\s\S]*)$/);
+
+/** Puts back what the lockfile says (never adds or upgrades a package). `run` is injectable. Returns { ok, note }. */
+export function restoreDependencies(root, { run = spawnSync } = {}) {
+  const lock = DEPENDENCY_LOCKS.find(([file]) => existsSync(join(root, file)));
+  if (!lock) return { ok: false, note: 'the project has no lockfile to restore the dependencies from' };
+  const [file, program, args] = lock;
+  const result = run(program, args, { cwd: root, encoding: 'utf8', shell: process.platform === 'win32', timeout: 15 * 60_000, windowsHide: true });
+  if (result.status !== 0) {
+    const tail = String(result.stderr ?? '').trim().split(/\r?\n/).slice(-2).join(' ').slice(0, 200);
+    return { ok: false, note: `${program} ${args.join(' ')} failed (exit ${result.status ?? 'none'})${tail ? `: ${tail}` : ''}` };
+  }
+  return { ok: true, note: `the dependencies were restored from ${file} (${program} ${args.join(' ')}).` };
+}
+
+const writeAnswer = (root, id, text) => writeFactoryText(join(root, FACTORY_DIR, 'answers', `${String(id).replace(/[^\w.-]+/g, '-')}.md`), `${text}\n`);
+const COMMANDS_ANSWER = 'Yes. You may run any command of the Commands block of AGENTS.md (checks, tests, the e2e command) as often as you need. Do not install or upgrade packages yourself, and do not use git.';
+
+/** The known repairable stops. `matches(reason)` says whether one applies; `apply({ root, reason, run })` repairs and returns { ok, note }. */
+export const RECOVERIES = [
+  {
+    name: 'dependencies',
+    limit: 1,
+    matches: (reason) => /re-?install|\bnpm (ci|install)\b|\bnode_modules\b|\bdependenc|\b(yarn|pnpm|bun) install\b/i.test(blockedQuestion(reason)?.[2] ?? ''),
+    apply: ({ root, reason, run }) => {
+      const restored = restoreDependencies(root, { run });
+      if (restored.ok) writeAnswer(root, blockedQuestion(reason)[1], `${restored.note.charAt(0).toUpperCase()}${restored.note.slice(1)} ${COMMANDS_ANSWER}`);
+      return restored;
+    },
+  },
+  {
+    name: 'command-permission',
+    limit: 2,
+    // Both a request for permission and a command in the same question: "should I use a modal or a page?" is a product question and
+    // is never answered here.
+    matches: (reason) => /\b(may i|can i|should i|am i allowed|is it (ok|okay|allowed|fine)|do you want me to|permission)\b[\s\S]*\b(run|execute|rerun|re-run|start)\b[\s\S]*\b(npm|npx|yarn|pnpm|command|tests?|lint|typecheck|e2e|build|script|playwright|vitest|server)\b/i.test(blockedQuestion(reason)?.[2] ?? ''),
+    apply: ({ root, reason }) => {
+      writeAnswer(root, blockedQuestion(reason)[1], COMMANDS_ANSWER);
+      return { ok: true, note: 'the builder asked for permission to run a project command and was told it may.' };
+    },
+  },
+  {
+    name: 'worker-retry',
+    limit: 2,
+    matches: (reason) => /finished without writing its handoff file|has no "Blocking: <number>" line|the review could not be recorded/i.test(String(reason ?? '')),
+    apply: () => ({ ok: true, note: 'a worker left out something the run needs (its handoff, or the review line) and is run again.' }),
+  },
+];
+
+/** The repair for the reason a run stopped, or null. */
+export function recoveryFor(reason) {
+  return RECOVERIES.find((recovery) => recovery.matches(reason)) ?? null;
+}
+
+/**
+ * Repairs the stop `result` when the table knows it. `use` counts the repairs of this process. Returns true when the run should start
+ * again. Anything it cannot repair, or has repaired too often, is left stopped with its report.
+ */
+export async function recoverFromStop({ root, out, result, use, run = spawnSync }) {
+  const fix = recoveryFor(result.reason);
+  if (!fix) return false;
+  const times = use.get(fix.name) ?? 0;
+  const total = [...use.values()].reduce((sum, count) => sum + count, 0);
+  if (times >= fix.limit || total >= MAX_RECOVERIES) {
+    out(`No further recovery: "${fix.name}" was already tried ${times} time(s) and the run stopped for the same kind of reason again.`);
+    return false;
+  }
+  use.set(fix.name, times + 1);
+  let done;
+  try {
+    done = await fix.apply({ root, reason: result.reason, run });
+  } catch (error) {
+    done = { ok: false, note: error.message };
+  }
+  if (!done.ok) {
+    out(`The run stays stopped: recovery "${fix.name}" did not work (${done.note}).`);
+    return false;
+  }
+  const report = join(root, FACTORY_DIR, 'report.md');
+  if (existsSync(report)) {
+    copyFileSync(report, join(root, FACTORY_DIR, 'report.recovered.md'));
+    rmSync(report);
+  }
+  appendFileSync(join(root, FACTORY_DIR, 'recoveries.jsonl'), `${JSON.stringify({ at: new Date().toISOString(), fix: fix.name, reason: String(result.reason).slice(0, 300), note: done.note })}\n`);
+  out(`Recovered (${fix.name}): ${done.note} The run starts again from its saved state.`);
+  return true;
+}
 const MAX_FIX_ROUNDS = 3;
 // In autonomous mode a builder that reports `blocked` gets this many answers from the plan's Decision policy before the owner is asked.
 const MAX_AUTO_ANSWERS = 1;
@@ -904,13 +1006,15 @@ function runWorker({ root, args, timeoutSeconds, env = {}, maxOutputChars = DEFA
  * Builds every pending bucket of PLAN.md in local mode. Returns `{ status, problems?, reason?, built? }` where status is
  * `done`, `stopped` (a report was written) or `not-ready` (nothing was changed). `out(line)` prints progress.
  */
-export async function runFactory({ root, env = process.env, out = console.log, pushApproved = false, sourcesOnly = false, ghCommand = ['gh'], ciWaitMs = 60000, ciTimeoutMs = 3600000 }) {
+export async function runFactory({ root, env = process.env, out = console.log, pushApproved = false, sourcesOnly = false, ghCommand = ['gh'], ciWaitMs = 60000, ciTimeoutMs = 3600000, recoveryRun = spawnSync }) {
   try {
     // A red CI run sends the bucket back through fix, checks, review and commit (status `ci-fix`), then the run goes on.
     // The user's yes to push covers one push: a fix needs its own when factory.pushConfirm is ask.
     let approved = pushApproved;
+    const recoveriesUsed = new Map();
     for (;;) {
       const result = await run({ root, env, out, pushApproved: approved, sourcesOnly, ghCommand, ciWaitMs, ciTimeoutMs });
+      if (result.status === 'stopped' && await recoverFromStop({ root, out, result, use: recoveriesUsed, run: recoveryRun })) continue;
       if (result.status !== 'ci-fix') return result;
       approved = false;
     }
@@ -1976,7 +2080,9 @@ function assess({ root, handoff, agentsText, baseline, planText, id, e2eOn, skip
  */
 export function parseArgs(argv, env = process.env) {
   const at = argv.indexOf('--root');
-  const root = at !== -1 && argv[at + 1] ? argv[at + 1] : process.cwd();
+  // The folder as the file system spells it: on Windows `c:/Users/x` and `C:/Users/x` are one folder, but a tool that loads a module
+  // under both spellings (vitest does) runs it twice and every test file fails to collect.
+  const root = canonicalRoot(at !== -1 && argv[at + 1] ? argv[at + 1] : process.cwd());
   return { root, env: argv.includes('--local') ? { ...env, FACTORY_MODE: 'local' } : env, pushApproved: argv.includes('--push-approved'), sourcesOnly: argv.includes('--sources-only') };
 }
 

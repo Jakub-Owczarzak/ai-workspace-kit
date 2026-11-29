@@ -15,7 +15,7 @@ import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from
 import { dirname, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseDesignLine } from './design-guard.mjs';
-import { planExcerpt } from './factory-guard.mjs';
+import { canonicalRoot, planExcerpt } from './factory-guard.mjs';
 
 export const SPEC_FILE = join('design', 'figma-spec.json');
 export const RAW_FILE = join('.claude', 'factory', 'figma-raw.json');
@@ -437,7 +437,7 @@ export function specSummary(spec) {
  */
 export async function designImagesCommand(argv, env = process.env) {
   const value = (flag) => (argv.includes(flag) ? argv[argv.indexOf(flag) + 1] : undefined);
-  const root = resolve(value('--root') ?? '.');
+  const root = canonicalRoot(value('--root') ?? '.');
   const bucket = value('--bucket');
   if (!bucket) {
     console.error('design-images needs --bucket <id>');

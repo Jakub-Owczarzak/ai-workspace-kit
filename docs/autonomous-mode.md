@@ -70,6 +70,25 @@ The manager verifies a bucket with one command, `node scripts/factory-guard.mjs 
 handoff check and the project's commands and keeps what really ran in `.claude/factory/evidence/<id>.md`: a claim that a bucket was
 verified can be checked against that file.
 
+## Recovery: a stop that a script can repair is repaired
+
+A run stops for what only a person can decide: the budget, the default branch, a login, a conflict between the plan and the design,
+a product question. It should not stop for a broken install or a worker that left something out. When the driver
+(`scripts/factory-run.mjs`) ends in a stop, it looks the reason up in a short table (`RECOVERIES`), repairs what it knows, logs the
+repair (the output and `.claude/factory/recoveries.jsonl`), moves the stop report to `report.recovered.md` and starts again from the
+saved state:
+
+| Stop | Repair | Limit |
+|---|---|---|
+| The builder asks to reinstall the dependencies (`npm install`, `node_modules` broken) | Restores them from the lockfile only (`npm ci`, or `pnpm`, `yarn`, `bun` with `--frozen-lockfile`): nothing is added or upgraded. The builder is told to go on and not to install itself | 1 |
+| The builder asks whether it may run a project command (tests, lint, the e2e command) | Answers yes for the commands of `AGENTS.md`; installing packages and git stay forbidden | 2 |
+| A worker finished without its handoff, or the reviewer left out its `Blocking:` line, or the review was not recorded | Runs the worker again | 2 |
+
+Four repairs at most in one run. When a repair fails, or the same stop comes back after its repair, the run stops with the reason
+it stopped for the first time. A question about what to build ("which colour", "modal or page") is never answered here: it needs a
+person or the plan's Decision policy. The scripts also turn `--root` into the canonical spelling of the folder, because on Windows
+`c:/Users/x` and `C:/Users/x` are one folder and a tool that loads a module under both (vitest does) fails every test file.
+
 ## Design values that arrive as an outline
 
 A design node the server calls too large comes back as an outline with no fills or text styles. The script asks for its parts

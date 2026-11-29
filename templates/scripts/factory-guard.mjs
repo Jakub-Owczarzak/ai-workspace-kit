@@ -55,12 +55,27 @@
 
 import { spawnSync } from 'node:child_process';
 import { copyFileSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { basename, dirname, join } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { loadWorkflowConfig } from './workflow-config.mjs';
 import { parseDesignLine } from './design-guard.mjs';
 
 const FACTORY_DIR = join('.claude', 'factory');
+
+/**
+ * The folder as the file system spells it. On Windows `c:/Users/x` and `C:/Users/x` are one folder, but a tool that loads a module
+ * under both spellings runs it twice: vitest then fails every test file ("failed to find the current suite") although nothing is
+ * wrong with the project. Every script that takes a project folder turns it into this spelling first. A folder that does not exist
+ * is returned resolved, as it was given.
+ */
+export function canonicalRoot(path) {
+  const resolved = resolve(path ?? '.');
+  try {
+    return realpathSync.native(resolved);
+  } catch {
+    return resolved;
+  }
+}
 
 // ---- The plan -------------------------------------------------------------------------------------------------
 
@@ -1170,6 +1185,7 @@ function explainPreflight(result) {
 
 function main(argv) {
   const options = parseArguments(argv);
+  options.root = canonicalRoot(options.root);
   switch (options.command) {
     case 'preflight': {
       const result = preflight(options.root);
