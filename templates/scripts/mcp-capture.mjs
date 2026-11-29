@@ -284,10 +284,11 @@ export function publishCaptures(root, sources, records, { workerTool = 'unknown'
       copyFileSync(join(root, CAPTURE_DIR, source.name, call.file), join(dir, call.file));
       // A sparse answer is kept as the server returned it and marked; the values of its children are in the files it lists.
       // The own fill, padding and radius of such a node are not in any file: the server only returns them with the whole node.
+      // Unless the Figma REST spec holds the node (sourcesVia "rest"): then they are in `ownValuesFrom`, and ownValuesSaved is true.
       return {
         tool: call.tool, args: call.args, file: call.file, chars: record.chars, sha256: record.sha256,
         ...(call.parent ? { parent: call.parent } : {}),
-        ...(record.sparse ? { sparse: true, children: record.children ?? [], ownValuesSaved: false } : {}),
+        ...(record.sparse ? { sparse: true, children: record.children ?? [], ownValuesSaved: record.ownValuesSaved === true, ...(record.ownValuesSaved === true && record.ownValuesFrom ? { ownValuesFrom: record.ownValuesFrom } : {}) } : {}),
         ...(record.skipped?.length ? { skippedParts: record.skipped } : {}),
       };
     });

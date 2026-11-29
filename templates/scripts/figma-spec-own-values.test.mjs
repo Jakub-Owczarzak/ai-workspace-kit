@@ -1,6 +1,6 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { buildSpec } from './figma-spec.mjs';
+import { buildSpec, specCovers } from './figma-spec.mjs';
 
 const box = (x, y, width, height) => ({ x, y, width, height });
 const blue = { r: 36 / 255, g: 80 / 255, b: 208 / 255, a: 1 };
@@ -42,6 +42,18 @@ const answer = {
 };
 const spec = buildSpec({ fileKey: 'K', nodes: ['1:1'], answer, fetchedAt: '2026-11-29T00:00:00.000Z' });
 const find = (id, node = spec.frames[0]) => (node.id === id ? node : (node.children ?? []).map((child) => find(id, child)).find(Boolean));
+
+describe('specCovers', () => {
+  it('finds the top node, a nested node and a node written with a dash, and nothing else', () => {
+    assert.equal(specCovers(spec, '1:1'), true);
+    assert.equal(specCovers(spec, '1:6'), true);
+    assert.equal(specCovers(spec, '1-3'), true);
+    assert.equal(specCovers(spec, '9:9'), false);
+    assert.equal(specCovers(spec, undefined), false);
+    assert.equal(specCovers(null, '1:1'), false);
+    assert.equal(specCovers({}, '1:1'), false);
+  });
+});
 
 describe('own values of a node in the REST spec', () => {
   it('keeps the border: colour with its alpha, weight and where it sits', () => {

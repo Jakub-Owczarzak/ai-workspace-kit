@@ -62,6 +62,12 @@ already asked for (the rows of a table, the pills of a tab bar) is asked for onc
 listed as `skippedParts` in the index, because their structure and values are the same and their text is in the reference images. Two things stay missing and the run says so: the own fill, padding,
 radius and border of an outline node (the server returns them only with the whole node; the index says `ownValuesSaved: false`).
 Builders are told not to guess those. To get them, add the node as its own, smaller call in `.claude/sources.json`.
+**Or let the REST spec carry them (opt-in).** With `FIGMA_TOKEN` set and `"sourcesVia": "rest"` in `.claude/orchestrator.json`,
+an outline whose node is in `design/figma-spec.json` is not split into part-by-part calls: the REST spec holds that node with every
+part and its own values (fill, stroke, effects, radius, padding). The index then says `ownValuesSaved: true` and
+`ownValuesFrom: "design/figma-spec.json"`, and `children` is empty. A node the spec does not hold is asked for part by part as
+before. The default is `"mcp"`: nothing changes. Not measured on a real run: the saving is the follow-up calls that are no longer
+made (126 calls, about $7.4, in one earlier run).
 
 How the server reaches the worker, and where the raw result is read:
 

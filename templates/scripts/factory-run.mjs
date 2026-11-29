@@ -58,7 +58,7 @@ import { fileURLToPath } from 'node:url';
 import { borrowLocalFiles, budgetProblem, buildReport, bucketE2e, cleanCiLog, e2eCommand, handoffPath, handoffProblems, isProtectedBranch, planExcerpt, preflight, projectCommands, recordBaseline, writeFactoryText, writeReport } from './factory-guard.mjs';
 import { loadWorkflowConfig } from './workflow-config.mjs';
 import { designPairs, designWarnings, filesRead, listImages, onlyFilter, parseDesignLine, verifyReview } from './design-guard.mjs';
-import { SPEC_FILE, connectSources, saveSpec, specSummary } from './figma-spec.mjs';
+import { SPEC_FILE, connectSources, saveSpec, specCovers, specSummary } from './figma-spec.mjs';
 import { makeAutonomous, usageLimitIn, usageLimitStop } from './autonomy.mjs';
 import { CAPTURE_DIR, MAX_DEPTH, MAX_FOLLOW_UPS, MAX_TRIES, SAVED_DIR, captureResult, childPlan, ensureExcluded, iconsInSources, iconsMissingFromPlan, isSparse, loadSources, publishCaptures, retrievalPrompt, validateCapture, writeCapture } from './mcp-capture.mjs';
 
@@ -324,7 +324,12 @@ export function loadOrchestratorConfig(root) {
   // .claude/factory/usage.jsonl) has cost that much. Each worker also has its own cap; this is the cap of the run.
   const budgetUsd = data?.budgetUsd;
   if (budgetUsd !== undefined && !(Number(budgetUsd) > 0)) problems.push('.claude/orchestrator.json, "budgetUsd" must be a number of dollars above 0.');
-  return { workers, limits, autonomy: autonomy === 'full' ? 'full' : 'off', carryLocalFiles: data?.carryLocalFiles === true, commitDesignSources: data?.commitDesignSources === true, budgetUsd: Number(budgetUsd) > 0 ? Number(budgetUsd) : null, problems };
+  // `"sourcesVia": "rest"`: a node the MCP server answers with an outline only is not asked for part by part when the Figma REST
+  // spec (design/figma-spec.json, saved when FIGMA_TOKEN is set) holds it: the REST spec carries the own values of every node.
+  // Off by default ("mcp"): the sources step is unchanged.
+  const sourcesVia = data?.sourcesVia;
+  if (sourcesVia !== undefined && !['rest', 'mcp'].includes(sourcesVia)) problems.push('.claude/orchestrator.json, "sourcesVia" must be "rest" or "mcp" (the default).');
+  return { workers, limits, autonomy: autonomy === 'full' ? 'full' : 'off', carryLocalFiles: data?.carryLocalFiles === true, commitDesignSources: data?.commitDesignSources === true, sourcesVia: sourcesVia === 'rest' ? 'rest' : 'mcp', budgetUsd: Number(budgetUsd) > 0 ? Number(budgetUsd) : null, problems };
 }
 
 // ---- Clean start -----------------------------------------------------------------------------------------------
@@ -488,7 +493,7 @@ export function savedSourcesText(root) {
       if (!existsSync(indexPath)) continue;
       try {
         const index = JSON.parse(readFileSync(indexPath, 'utf8'));
-        lines.push(`- ${SAVED_DIR.replaceAll('\\', '/')}/${name}/ holds the raw results of the ${name} server, exactly as it returned them (search them with Grep, do not read a whole file unless you need it):`, ...index.calls.map((call) => `  - ${call.file} (${call.chars} characters): ${call.tool} ${JSON.stringify(call.args)}${call.sparse ? ` — ONLY AN OUTLINE (positions and sizes, no fills or text styles): the values of its parts are in ${(call.children ?? []).join(', ') || 'no file'}; this node's own fill, padding, radius and border are NOT saved, so never guess them: put the missing value on a \`Notes:\` line of your handoff` : ''}${call.skippedParts?.length ? ` Of its repeated parts only the first of each name was asked for (${[...new Set(call.skippedParts.map((part) => part.name))].join(', ')}); the others have the same structure and values, and their text is in the reference images.` : ''}`));
+        lines.push(`- ${SAVED_DIR.replaceAll('\\', '/')}/${name}/ holds the raw results of the ${name} server, exactly as it returned them (search them with Grep, do not read a whole file unless you need it):`, ...index.calls.map((call) => `  - ${call.file} (${call.chars} characters): ${call.tool} ${JSON.stringify(call.args)}${call.sparse ? ` — ONLY AN OUTLINE (positions and sizes, no fills or text styles): ${call.ownValuesSaved ? `the values of the node and every part of it (fill, stroke, effects, radius, padding, text styles) are in ${call.ownValuesFrom ?? 'design/figma-spec.json'}, read that node there` : `the values of its parts are in ${(call.children ?? []).join(', ') || 'no file'}; this node's own fill, padding, radius and border are NOT saved, so never guess them`}: put the missing value on a \`Notes:\` line of your handoff` : ''}${call.skippedParts?.length ? ` Of its repeated parts only the first of each name was asked for (${[...new Set(call.skippedParts.map((part) => part.name))].join(', ')}); the others have the same structure and values, and their text is in the reference images.` : ''}`));
       } catch {
         lines.push(`- ${SAVED_DIR.replaceAll('\\', '/')}/${name}/index.json could not be read: say so on a \`Notes:\` line of your handoff.`);
       }
@@ -1051,7 +1056,22 @@ async function run({ root, env, out, pushApproved, sourcesOnly = false, ghComman
         // A design node the server calls too large comes back as an outline without fills or text styles. It is not a source
         // of values: the script asks for each part of it on its own (one call each) and stops, once and before any bucket,
         // when that is not possible. The outline itself is kept as returned and marked in the index.
-        if (isSparse(outcome.text, call.tool)) {
+        const restSpec = isSparse(outcome.text, call.tool) && orchestrator.sourcesVia === 'rest' && existsSync(join(root, SPEC_FILE)) ? (() => {
+          try {
+            return JSON.parse(readFileSync(join(root, SPEC_FILE), 'utf8'));
+          } catch {
+            return null;
+          }
+        })() : null;
+        if (restSpec && specCovers(restSpec, call.args?.nodeId)) {
+          // The REST spec holds this node with every part and its own values: no part-by-part calls, and the index says where the
+          // values are.
+          record.sparse = true;
+          record.children = [];
+          record.ownValuesSaved = true;
+          record.ownValuesFrom = SPEC_FILE.replaceAll('\\', '/');
+          out(`Sources: ${call.file} is only an outline, and ${record.ownValuesFrom} (Figma REST) holds the node with its own values: its parts are not asked for.`);
+        } else if (isSparse(outcome.text, call.tool)) {
           const used = (state.followUps[source.name] ?? []).length;
           const plan = (call.depth ?? 0) >= MAX_DEPTH ? { calls: [], skipped: [] } : childPlan(outcome.text, call, new Set(source.calls.map((other) => other.file)));
           const children = plan.calls;
@@ -1074,7 +1094,7 @@ async function run({ root, env, out, pushApproved, sourcesOnly = false, ghComman
       }
     }
     const published = publishCaptures(root, declared.sources, state.captures, { workerTool: worker.tool });
-    const outlines = Object.entries(state.captures).filter(([, record]) => record.sparse).map(([key]) => key.split(':').slice(1).join(':'));
+    const outlines = Object.entries(state.captures).filter(([, record]) => record.sparse && !record.ownValuesSaved).map(([key]) => key.split(':').slice(1).join(':'));
     state.mcpSources = { dirs: published, at: new Date().toISOString(), outlines };
     writeState(root, state);
     out(`Sources saved under ${published.join(', ')}.`);

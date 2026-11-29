@@ -2090,6 +2090,65 @@ describe('MCP sources: raw results captured by the script before the first bucke
     assert.doesNotMatch(given, /hero-visual--72-18551\.txt \(\d+ characters\)[^\n]*ONLY AN OUTLINE/, 'a part that came back whole is not marked');
   });
 
+  // sourcesVia "rest": the Figma REST spec (design/figma-spec.json) holds the own values of every node, so an outline of a node it
+  // holds needs no part-by-part calls. The spec is put in place here; the REST fetch itself is tested above.
+  describe('sourcesVia "rest"', () => {
+    const REST_SPEC = (id) => ({ source: { fileKey: 'K', fetchedAt: 'T' }, textStyles: [], frames: [{ id, name: 'Visual', type: 'FRAME', children: [{ id: '72:18551', name: 'Phone A', type: 'FRAME', stroke: { color: '#000000', weight: 1 } }] }] });
+    const restProject = ({ via, specId = '72:18550' }) => {
+      const scenario = { 'sources:sources:1': { stdout: [event(OUTLINE)] }, 'sources:sources:2': { stdout: [event(PHONE_A)] }, 'sources:sources:3': { stdout: [event(PHONE_B)] } };
+      const project = makeProject({ names: ['Alpha'], scenario });
+      const config = join(project.root, '.claude', 'orchestrator.json');
+      writeFileSync(config, JSON.stringify({ ...JSON.parse(readFileSync(config, 'utf8')), ...(via ? { sourcesVia: via } : {}) }));
+      if (specId) {
+        mkdirSync(join(project.root, 'design'), { recursive: true });
+        writeFileSync(join(project.root, 'design', 'figma-spec.json'), JSON.stringify(REST_SPEC(specId)));
+      }
+      withSources(project, [CONTEXT]);
+      return project;
+    };
+    const indexOf = (project) => JSON.parse(readFileSync(join(project.root, 'design', 'sources', 'figma', 'index.json'), 'utf8'));
+
+    it('makes no worker call for the parts of an outline the REST spec holds, and marks the index', async () => {
+      const project = restProject({ via: 'rest' });
+      const result = await project.run();
+      assert.equal(result.status, 'done', project.output.join('\n'));
+      assert.equal(sourceCalls(project).length, 1, 'only the outline call is made');
+      const index = indexOf(project);
+      assert.deepEqual(index.calls.map((call) => call.file), ['hero-visual.txt']);
+      assert.equal(index.calls[0].sparse, true);
+      assert.deepEqual(index.calls[0].children, []);
+      assert.equal(index.calls[0].ownValuesSaved, true);
+      assert.equal(index.calls[0].ownValuesFrom, 'design/figma-spec.json');
+      assert.equal(readFileSync(join(project.root, 'design', 'sources', 'figma', 'hero-visual.txt'), 'utf8'), OUTLINE, 'the outline is kept as returned');
+      assert.match(project.output.join('\n'), /holds the node with its own values: its parts are not asked for/);
+      assert.doesNotMatch(project.output.join('\n'), /were too large and came back as outlines/, 'the own values are saved, so no warning that they are not');
+      const given = savedSourcesText(project.root);
+      assert.match(given, /ONLY AN OUTLINE .*are in design\/figma-spec\.json, read that node there/);
+      assert.doesNotMatch(given, /NOT saved, so never guess/);
+    });
+    it('still asks for the parts when the REST spec does not hold the node', async () => {
+      const project = restProject({ via: 'rest', specId: '99:1' });
+      assert.equal((await project.run()).status, 'done');
+      assert.equal(sourceCalls(project).length, 3);
+      assert.equal(indexOf(project).calls[0].ownValuesSaved, false);
+    });
+    it('still asks for the parts when there is no REST spec at all (no token)', async () => {
+      const project = restProject({ via: 'rest', specId: null });
+      assert.equal((await project.run()).status, 'done');
+      assert.equal(sourceCalls(project).length, 3);
+    });
+    it('changes nothing by default, even when the REST spec holds the node', async () => {
+      const project = restProject({ via: null });
+      assert.equal((await project.run()).status, 'done');
+      assert.equal(sourceCalls(project).length, 3);
+      assert.equal(indexOf(project).calls[0].ownValuesSaved, false);
+    });
+    it('refuses a value other than "rest" or "mcp"', () => {
+      const project = restProject({ via: 'both', specId: null });
+      assert.match(loadOrchestratorConfig(project.root).problems.join('\n'), /"sourcesVia" must be "rest" or "mcp"/);
+    });
+  });
+
   it('stops once, before any bucket, when a chain of outlines goes deeper than the limit', async () => {
     const chain = `<frame id="72:18550" name="Visual" x="0" y="0" width="560" height="760">\n  <frame id="72:18551" name="Phone A" x="0" y="0" width="380" height="864" />\n</frame>${OUTLINE.slice(OUTLINE.indexOf('IMPORTANT'))}`;
     const project = makeProject({ names: ['Alpha'], scenario: { 'sources:sources': { stdout: [event(chain)] } } });

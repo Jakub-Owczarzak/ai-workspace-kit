@@ -68,6 +68,17 @@ const textOf = (node) => {
 
 const drop = (object) => Object.fromEntries(Object.entries(object).filter(([, value]) => value !== undefined));
 
+/**
+ * Whether a saved spec (design/figma-spec.json, parsed) holds the node with this id, with its whole subtree: the REST answer
+ * for a node always carries every descendant, so a node found in the spec has all its own values saved. The id may use a dash.
+ */
+export function specCovers(spec, nodeId) {
+  const wanted = String(nodeId ?? '').replace('-', ':');
+  if (!wanted) return false;
+  const seen = (node) => node.id === wanted || (node.children ?? []).some(seen);
+  return (spec?.frames ?? []).some(seen);
+}
+
 const visibleOnly = (list) => (list ?? []).filter((item) => item.visible !== false);
 
 /** The first visible fill that is not a plain colour: a gradient with its stops, or an image (only that it is one), else undefined. */
