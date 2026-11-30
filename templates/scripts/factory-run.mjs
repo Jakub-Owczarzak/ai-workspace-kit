@@ -57,7 +57,7 @@ import { basename, delimiter, dirname, isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { borrowLocalFiles, budgetProblem, buildReport, bucketE2e, canonicalRoot, cleanCiLog, e2eCommand, handoffPath, handoffProblems, isProtectedBranch, planExcerpt, preflight, projectCommands, recordBaseline, writeFactoryText, writeReport } from './factory-guard.mjs';
 import { loadWorkflowConfig } from './workflow-config.mjs';
-import { designPairs, designWarnings, filesRead, listImages, onlyFilter, parseDesignLine, verifyReview } from './design-guard.mjs';
+import { designPairs, designWarnings, filesRead, listImages, onlyFilter, parseDesignLine, parseScreenshotsLine, verifyReview } from './design-guard.mjs';
 import { SPEC_FILE, connectSources, exportDesignReferences, parseNodesLine, parseSourcesLine, saveSpec, scopeSpec, specSummary, whyNotCovered } from './figma-spec.mjs';
 import { makeAutonomous, usageLimitIn, usageLimitStop } from './autonomy.mjs';
 import { CAPTURE_DIR, MAX_DEPTH, MAX_FOLLOW_UPS, MAX_TRIES, SAVED_DIR, captureResult, childPlan, ensureExcluded, iconsInSources, iconsMissingFromPlan, isSparse, loadSources, publishCaptures, retrievalPrompt, reuseSources, validateCapture, writeCapture } from './mcp-capture.mjs';
@@ -1721,7 +1721,7 @@ async function run({ root, env, out, pushApproved, sourcesOnly = false, ghComman
           git(root, ['checkout', 'HEAD', '--', 'CHANGELOG.md']);
           out(`Bucket ${id}: CHANGELOG.md was changed by a worker; put back to its committed text, because the commit hook writes the entry.`);
         }
-        const verdict = assess({ root, handoff, agentsText, baseline, planText, id, e2eOn, skip: state.untrackedAtStart ?? [] });
+        const verdict = assess({ root, handoff, agentsText, baseline, planText, id, e2eOn, skip: state.untrackedAtStart ?? [], only: [...(designLine?.only ?? []), ...parseScreenshotsLine(planExcerpt(planText, id))] });
         // The platform is missing (or the e2e command is): nothing a worker can fix, and the build is fine, so the next run
         // checks again from here instead of building the bucket afresh.
         if (verdict.kind === 'halt') return stop(`Bucket ${id}: ${verdict.reason}`, verdict.details, 'What to do next: provide what is named above, then start `node scripts/factory-run.mjs` again. It runs the checks and the end-to-end test of this bucket again; the build is kept.');
@@ -2172,7 +2172,7 @@ export async function watchCi({ root, state, control, host, out, ciWaitMs = 6000
  * The script's own verdict on a bucket after a worker call: `ok`, `blocked` (the worker asked a question), `fix` (send a
  * fixer the text) or `stop` (nothing a worker can fix).
  */
-function assess({ root, handoff, agentsText, baseline, planText, id, e2eOn, skip = [] }) {
+function assess({ root, handoff, agentsText, baseline, planText, id, e2eOn, skip = [], only = [] }) {
   if (!existsSync(handoff)) return { kind: 'stop', reason: `the worker finished without writing its handoff file (${handoff}).`, details: '' };
   const text = readFileSync(handoff, 'utf8');
   const blocked = text.match(/^Status:\s*blocked:?\s*(.*)$/im);
@@ -2223,7 +2223,11 @@ function assess({ root, handoff, agentsText, baseline, planText, id, e2eOn, skip
     }
     const shotsDir = join(root, FACTORY_DIR, 'shots', String(id).replace(/[^\w.-]+/g, '-'));
     rmSync(shotsDir, { recursive: true, force: true });
-    const pngs = existsSync(outDir) ? readdirSync(outDir).filter((file) => /\.png$/i.test(file)) : [];
+    // The whole end-to-end suite runs (a regression check), so e2e-out holds the screenshots of every spec of the project. Only the
+    // bucket's own are kept and published: the ones its plan names (`Design: ... (screenshots: a-*, b-*)` or `- Screenshots: a-*`).
+    // A bucket that names none keeps them all, as before.
+    const everyPng = existsSync(outDir) ? readdirSync(outDir).filter((file) => /\.png$/i.test(file)) : [];
+    const pngs = only.length ? everyPng.filter(onlyFilter(only)) : everyPng;
     if (pngs.length) mkdirSync(shotsDir, { recursive: true });
     for (const file of pngs) copyFileSync(join(outDir, file), join(shotsDir, file));
     ranE2e = command;

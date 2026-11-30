@@ -53,6 +53,18 @@ export function parseDesignLine(blockText) {
   return dir ? { dir, only: only ? only[1].split(',').map((item) => item.trim()).filter(Boolean) : [] } : null;
 }
 
+/** The `- Screenshots: a-*, b-*` line of a bucket block: the screenshot name prefixes the bucket owns; `[]` when the line is absent. */
+export function parseScreenshotsLine(blockText) {
+  const line = String(blockText ?? '').split(/\r?\n/).find((item) => /^\s*-\s*Screenshots?:/i.test(item));
+  if (!line) return [];
+  return line
+    .replace(/^\s*-\s*Screenshots?:\s*/i, '')
+    .replace(/`/g, '')
+    .split(/[,;]/)
+    .map((item) => item.trim().replace(/[.]+$/, ''))
+    .filter(Boolean);
+}
+
 /** Groups screenshots and references by variant. `compare` has both, `uncovered` has screenshots only, `unchecked` has references only. */
 export function designPairs({ shots = [], refs = [] } = {}) {
   const byVariant = new Map();
