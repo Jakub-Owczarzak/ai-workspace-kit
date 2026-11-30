@@ -45,6 +45,11 @@ Keep generated files out of git: add `e2e-out/` to `.gitignore`.
 
 - One test per user-visible "Done when" item of the bucket. Find elements the way a user does (by role, label or
   text), not by CSS class. Never wait with a fixed sleep; wait for what the user would wait for.
+- Start where a user starts. When the plan has an `Entry point` and the bucket a `Journeys:` line, each test opens the
+  entry point and clicks through the journey (tap the tab, open the menu, press the button) to the screen under test.
+  Do not open the screen by its own URL: that passes even when nothing links to it. A test that jumps straight to a
+  route is allowed only as an extra, next to the click-through one. One test per journey. If the click-through
+  cannot be done because nothing links to the screen, that is a failing bug, not a reason to use the URL.
 - Each test that shows something new saves a screenshot to `e2e-out/<feature>-<state>.png` (for example
   `login-error.png`). Descriptive names become the alt text in the pull request.
 - The test-discipline rule applies: never weaken, skip or delete an e2e test to get to green. If a test looks wrong,

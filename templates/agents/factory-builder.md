@@ -37,7 +37,12 @@ together, and run the checks as one command. Decide what you need before you rea
    user-visible "Done when" items (one test each, finding elements by role or text, a screenshot saved to
    `e2e-out/<feature>-<state>.png`), run that command, and report its real result. If the platform is missing (no
    browser, no emulator, no device), report `blocked` with what is missing; never report e2e as passing.
-5. Check each "Done when" item against what you actually ran or read, and mark it done only with evidence.
+   When the bucket has a `Journeys:` line, each e2e test starts at the plan's entry point and clicks through the
+   journey; it does not open the screen by its URL. If nothing links to the screen, add the link: that is part of
+   the bucket.
+5. Check each "Done when" item against what you actually ran or read, and mark it done only with evidence. In the
+   handoff's `Done when:` lines name, for every item, the test or the command output that proves it (for example
+   `sort by price: e2e "sorts by price" passed`). An item with no named test or output is not done.
 
 Run the project's commands from the project folder the caller names. A script that reads files by relative path
 (a check named in a CI log, for example) must run with that folder as the working directory.

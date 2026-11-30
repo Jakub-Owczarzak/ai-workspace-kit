@@ -22,7 +22,11 @@ change itself from the diff and the files, not from the handoff's own claims.
 2. Get the change: `git status --short`, then `git diff --cached` (or the diff you were given). Open the
    changed files in full where the diff alone is not enough to judge them.
 3. Run the project's lint, type check and test commands from `AGENTS.md` and report their real output. If a
-   command cannot run here, say "not run" and why.
+   command cannot run here, say "not run" and why. A check you could not run (the e2e command, a build, a
+   screenshot run) is a blocking finding `[bug] Cannot verify: <command>`, unless the evidence file
+   `.claude/factory/evidence/<bucket id>.md` shows that exact command passing in this run. Do not pass a bucket
+   whose "Done when" rests on a check nobody ran. When the plan has `Journeys:`, also check that the e2e tests
+   start at the entry point and click through, and flag a test that opens the screen by its URL as `[bug]`.
 4. Walk the checklist in `REVIEW.md` in order and note each finding with `file:line`, what is wrong, why it
    matters, and a suggested fix in words.
 

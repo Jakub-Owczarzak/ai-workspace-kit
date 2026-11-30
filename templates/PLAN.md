@@ -8,6 +8,9 @@ the current bucket's "Done when") to check a change against what was agreed.
 
 **Goal:** <one or two sentences>
 
+**Entry point** (for a project with screens: the route or screen a user opens first, and how they get from it to the work of this plan; delete when there is no UI)
+- <for example: `/` is the home screen; Strategies is reached from the tab bar>
+
 **Success criteria**
 - <observable>
 
@@ -77,6 +80,7 @@ factory refuses a bucket that has none. Blocks start with `**Bucket <id>: <name>
 - Verify by: <test, command, demo or review method>
 - TDD: <yes | no> (yes when the acceptance criteria are fixed here and a mistake is costly)
 - E2E: <yes | no> (yes when the bucket changes what a user sees or does and `tests.e2e` is not off; the factory runs e2e tests and takes screenshots only for `yes`)
+- Journeys: <when `E2E: yes`: the clicks a user makes from the Entry point to what this bucket builds, one journey per line, for example `open / -> tap Strategies tab -> sort by Price`. The e2e tests start at the entry point and follow them; a test that opens the new screen by its URL does not prove a user can reach it>
 - Design: <optional: the folder of the reference images when the bucket implements a design, one image per viewport and theme named like `web-1440-light.png`; add `(screenshots: home-*, hero-*)` to limit which e2e screenshots count. Needs `E2E: yes`. The factory pairs every screenshot with its reference and the review must compare each pair>
 - Design images: <optional, with a `Sources:` line and `FIGMA_TOKEN`: `<node id> = <image name>, ...` (for example `28:11 = mobile-360-dark, 30:275 = mobile-360-light`). Before the bucket starts, the factory exports each node from Figma as a PNG into the `Design:` folder under that name (`<device>-<width>-<theme>`, optionally with a prefix like `sort-`); an image that is already there is kept. Use it instead of exporting the reference images by hand>
 - Design nodes: <optional: the Figma node ids this bucket builds (ids from the Sources line, or below them), separated by commas, so its prompts carry only that part of the saved design and not the whole page. Leave the line out, or write `all`, to give the bucket everything. List a shared node (tokens, a common component) in every bucket that uses it. Nothing is deleted: the rest stays on disk>

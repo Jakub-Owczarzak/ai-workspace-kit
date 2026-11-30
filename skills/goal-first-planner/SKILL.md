@@ -41,6 +41,7 @@ Write this short block and ask the user to confirm or edit it:
 ```
 ## Intent Anchor
 Goal: <1–2 sentences>
+Entry point: <for a project with screens: the route or screen a user opens first and how they reach this work; leave out when there is no UI>
 Success criteria: <bullets, observable>
 Success measurements: <only when planning.gates is full: metric, baseline → target, how measured>
 Non-goals: <bullets>
@@ -93,6 +94,7 @@ Done when: <acceptance criteria>
 Verify by: <test, command, demo, or review method>
 TDD: <yes | no — yes when the acceptance criteria are fixed here and a mistake is costly; see the test-discipline rule when the project has it>
 E2E: <yes | no — yes when the bucket changes what a user sees or does and the project uses end-to-end tests (`tests.e2e` is not off); see the e2e-tests skill when the project has it>
+Journeys: <when E2E is yes — the clicks a user makes from the Entry point to what this bucket builds, one journey per line, e.g. `open / -> tap Strategies tab -> sort by Price`. E2E tests start at the entry point and follow them; opening the new screen by its URL does not prove a user can reach it. Ask the user how they would get there, and if nothing links to the screen, add that link to a bucket>
 Design: <optional — the folder of the reference images when the bucket implements a design: one image per viewport and theme, named like `web-1440-light.png` and `phone-360-dark.png`; needs E2E: yes. The factory pairs each e2e screenshot with the reference of its own viewport and theme, and the review must compare every pair>
 Design images: <optional — when the plan has a `Sources:` line: `<node id> = <image name>, ...`, for example `28:11 = mobile-360-dark, 30:275 = mobile-360-light`. The factory exports each node from Figma as a PNG into the `Design:` folder before the bucket starts (needs `FIGMA_TOKEN`), so nobody exports the reference images by hand. Names are `<device>-<width>-<theme>` with an optional prefix; an image already in the folder is kept>
 Design nodes: <optional — when the plan has a `Sources:` line: the Figma node ids this bucket builds, separated by commas, so the factory gives its workers only that part of the saved design (a hero bucket does not carry the pricing section). Leave it out, or write `all`, for the whole design; list a shared node in every bucket that uses it>
