@@ -63,7 +63,7 @@ describe('MCP servers for a clean-start worker', () => {
   });
 });
 
-import { stackSection, withStackSection } from './factory-run.mjs';
+import { stackSection, takeSupervisorNote, withStackSection } from './factory-run.mjs';
 import { canonicalRoot } from './factory-guard.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -1113,6 +1113,49 @@ describe('what stops the run, with a report and nothing committed', () => {
     assert.match(project.output.join('\n'), /Supervisor 1: not fixed: the e2e port is held by a process outside this run\. The run stays stopped/);
     assert.match(readFileSync(join(project.root, '.claude', 'factory', 'supervisor', 'result-1.md'), 'utf8'), /Verdict: not fixed/);
     assert.equal(existsSync(join(project.root, '.claude', 'factory', 'report.md')), true, 'the stop report stays');
+  });
+  it('sends a remedy it may not make to the fixer: the run starts again and the fixer gets the instruction before the review', async () => {
+    const instruction = 'take the light shot out of the e2e test (plan rule: no reference, no comparison)';
+    const project = makeProject({
+      names: ['Alpha'],
+      review: {},
+      scenario: {
+        '1:reviewer:1': { say: 'Looks fine, but there is no number here.' },
+        '1:reviewer:2': { say: 'Still no number here.' },
+        '1:reviewer:3': { say: 'And still no number.' },
+        'supervisor:supervisor:1': { handoff: 'none', stdout: [`Status: send to fixer: ${instruction}`] },
+        '1:fixer:1': { writes: { 'note.txt': 'the light shot is out' } },
+      },
+    });
+    withSupervisor(project);
+    const result = await project.run({ env: { ...ENV, REVIEW_MODE: 'advisory' } });
+    assert.equal(result.status, 'done', project.output.join('\n'));
+    assert.deepEqual(project.allCalls().filter((call) => call.role !== 'writer').map((call) => call.role), ['builder', 'reviewer', 'reviewer', 'reviewer', 'supervisor', 'fixer', 'reviewer']);
+    assert.match(supervisorCalls(project)[0].prompt, /Status: send to fixer:/);
+    const fixer = project.allCalls().find((call) => call.role === 'fixer');
+    assert.match(fixer.prompt, /take the light shot out of the e2e test/);
+    assert.match(fixer.prompt, /Decision policy/);
+    const text = project.output.join('\n');
+    assert.match(text, /Supervisor 1: sent to the fixer: take the light shot out of the e2e test/);
+    assert.match(text, /Bucket 1: the supervisor sent this to the fixer/);
+    const factory = join(project.root, '.claude', 'factory');
+    assert.match(readFileSync(join(factory, 'supervisor', 'result-1.md'), 'utf8'), /Verdict: send to fixer/);
+    assert.match(readFileSync(join(factory, 'recoveries.jsonl'), 'utf8'), /"fix":"supervisor-fixer"/);
+    assert.equal(existsSync(join(factory, 'supervisor', 'fixer-note.json')), false, 'the note is taken once');
+  });
+  it('takes the supervisor\'s note once, and leaves a note for another bucket where it is', () => {
+    const project = makeProject({ names: ['Alpha'] });
+    const dir = join(project.root, '.claude', 'factory', 'supervisor');
+    mkdirSync(dir, { recursive: true });
+    const file = join(dir, 'fixer-note.json');
+    writeFileSync(file, JSON.stringify({ bucket: '2', instruction: 'do the thing' }));
+    assert.equal(takeSupervisorNote(project.root, '1'), null);
+    assert.equal(existsSync(file), true, 'a note for bucket 2 stays when bucket 1 asks');
+    assert.equal(takeSupervisorNote(project.root, '2').instruction, 'do the thing');
+    assert.equal(existsSync(file), false);
+    assert.equal(takeSupervisorNote(project.root, '2'), null);
+    writeFileSync(file, JSON.stringify({ bucket: null, instruction: 'any bucket' }));
+    assert.equal(takeSupervisorNote(project.root, '7').instruction, 'any bucket');
   });
   it('treats a supervisor that gives no verdict as not fixed', async () => {
     const project = makeProject({ names: ['Alpha'], scenario: { '1:builder': { exit: 3 }, 'supervisor:supervisor:1': { handoff: 'none', stdout: ['I looked around.'] } } });

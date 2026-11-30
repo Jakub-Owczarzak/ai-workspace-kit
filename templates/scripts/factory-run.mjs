@@ -151,6 +151,25 @@ export function withBudgetCap(command, cap) {
   return command.map((part, index) => (index === at + 1 ? String(Number.isFinite(current) ? Math.min(current, cap) : cap) : part));
 }
 
+/**
+ * The instruction the supervisor left for the fixer (`Status: send to fixer`), taken once: the file is removed when it is read.
+ * It is for the bucket named in it (or for any bucket when it names none); a note for another bucket stays where it is.
+ */
+export function takeSupervisorNote(root, bucket) {
+  const file = join(root, FACTORY_DIR, 'supervisor', 'fixer-note.json');
+  if (!existsSync(file)) return null;
+  let note = null;
+  try {
+    note = JSON.parse(readFileSync(file, 'utf8'));
+  } catch {
+    rmSync(file, { force: true });
+    return null;
+  }
+  if (note?.bucket && String(note.bucket) !== String(bucket)) return null;
+  rmSync(file, { force: true });
+  return note?.instruction ? note : null;
+}
+
 function moveStopReport(root, name = 'report.recovered.md') {
   const report = join(root, FACTORY_DIR, 'report.md');
   if (!existsSync(report)) return;
@@ -199,6 +218,9 @@ export function supervisorPrompt({ reason, report, root }) {
     '- `Status: fixed: <the cause, the change, and the proof that the failing command now works>`',
     '- `Status: not fixed: <the cause if you found it, and why you could not repair it>`',
     '- `Status: needs the owner: <the one question or action that only the owner can do>`',
+    '- `Status: send to fixer: <the exact instruction for the fixer>`',
+    '',
+    'Use `send to fixer` only when the remedy is a change to a test, a screenshot or code (which you may not make yourself) AND the plan\'s Decision policy in PLAN.md already settles what the change is, for example "save and compare only the themes that have a reference". Write the instruction the fixer needs on one line: what to change, where, and the plan rule it follows. If the plan does not settle it, it is a question about what to build: say `needs the owner`.',
     '',
     'If your fix is something a script could repeat for the same cause, also write one paragraph "Proposed recovery: <the stop message it matches> -> <the command that repairs it>" to `.claude/factory/supervisor/proposals.md` (append, with a shell command). That is how the known repairs grow.',
     '',
@@ -257,11 +279,20 @@ export async function superviseStop({ root, env = process.env, out, result, use 
   writeFactoryText(join(dir, `log-${number}.log`), outcome.output);
   const parsed = parseWorkerOutput(outcome.output);
   appendFileSync(join(root, FACTORY_DIR, 'usage.jsonl'), `${JSON.stringify({ at: new Date().toISOString(), bucket: 'supervisor', role: 'supervisor', round: number, tool: given.tool, side: given.side, exit: outcome.exit, timedOut: outcome.timedOut, seconds: outcome.seconds, cleanStart: clean.applied, usage: parsed.usage })}\n`);
-  const verdicts = [...String(outcome.output).matchAll(/Status:\s*(fixed|not[ -]fixed|needs[ -]the[ -]owner|needs-owner)\b:?\s*([^"\\\r\n]*)/gi)];
+  const verdicts = [...String(outcome.output).matchAll(/Status:\s*(fixed|not[ -]fixed|needs[ -]the[ -]owner|needs-owner|send[ -]to[ -](?:the[ -])?fixer)\b:?\s*([^"\\\r\n]*)/gi)];
   const last = verdicts.at(-1);
-  const kind = last ? (/^fixed$/i.test(last[1]) ? 'fixed' : /needs/i.test(last[1]) ? 'needs the owner' : 'not fixed') : 'no verdict';
+  const kind = last ? (/^fixed$/i.test(last[1]) ? 'fixed' : /needs/i.test(last[1]) ? 'needs the owner' : /^send/i.test(last[1]) ? 'send to fixer' : 'not fixed') : 'no verdict';
   const said = (last?.[2] ?? '').trim();
   writeFactoryText(join(dir, `result-${number}.md`), `# Supervisor ${number}\n\nStop: ${result.reason}\n\nVerdict: ${kind}\n\n${said}\n`);
+  // The remedy is a change the supervisor may not make (a test, a screenshot, code) and the plan's Decision policy settles it: the
+  // run starts again, and the fixer, which may make it, gets the instruction before the bucket is checked and reviewed again.
+  if (kind === 'send to fixer' && said) {
+    writeFactoryText(join(dir, 'fixer-note.json'), JSON.stringify({ bucket: String(result.reason).match(/^Bucket (\S+?):/)?.[1] ?? null, instruction: said, at: new Date().toISOString() }));
+    moveStopReport(root);
+    appendFileSync(join(root, FACTORY_DIR, 'recoveries.jsonl'), `${JSON.stringify({ at: new Date().toISOString(), fix: 'supervisor-fixer', reason: String(result.reason).slice(0, 300), note: said.slice(0, 500) })}\n`);
+    out(`Supervisor ${number}: sent to the fixer: ${said}. The run starts again, and the fixer gets this instruction first.`);
+    return true;
+  }
   if (kind !== 'fixed') {
     out(`Supervisor ${number}: ${kind}${said ? `: ${said}` : ''}. The run stays stopped (see .claude/factory/supervisor/result-${number}.md).`);
     return false;
@@ -1644,6 +1675,16 @@ async function run({ root, env, out, pushApproved, sourcesOnly = false, ghComman
     };
 
     // A red CI run on this bucket's pull request: a fixer gets the cleaned log, then the usual checks, review and commit.
+    // The supervisor found the remedy to be a change it may not make (a test, a screenshot, code) that the plan's Decision policy settles:
+    // the fixer gets its instruction first, then the bucket goes through the checks and the review again.
+    const fixerNote = ['verify', 'review'].includes(entry.step) ? takeSupervisorNote(root, id) : null;
+    if (fixerNote) {
+      out(`Bucket ${id}: the supervisor sent this to the fixer: ${fixerNote.instruction}`);
+      const failure = await callWorker('fixer', `The supervisor looked into why the run stopped and says the remedy is a change you may make, and that the plan's Decision policy (PLAN.md) covers it. Do exactly this, and nothing else:\n\n${fixerNote.instruction}\n\nWrite what you changed, and the plan rule you applied, under Notes in your handoff as a \`Decision:\` line.`);
+      if (failure) return stop(`Bucket ${id}: ${failure.reason}`, failure.details);
+      Object.assign(entry, { step: 'verify', fixRounds: 0, reviewRounds: 0, lastReview: null, lastFailure: null });
+      writeState(root, state);
+    }
     if (entry.step === 'ci-fix') {
       const failure = await callWorker('fixer', entry.ciLog);
       if (failure) return stop(`Bucket ${id}: ${failure.reason}`, failure.details);
