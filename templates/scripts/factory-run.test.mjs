@@ -528,6 +528,8 @@ describe('the design guard in the review loop (scripts/design-guard.mjs)', () =>
     assert.match(prompt, /- phone-360 dark: home-phone-360-dark\.png <-> phone-360-dark\.png/);
     assert.match(prompt, /design\/home\/README\.md:1: .*always use the dark palette.*light references exist/);
     assert.match(prompt, /\[spec-conflict\]/);
+    assert.match(prompt, /Compare the WHOLE screenshot with the WHOLE reference/);
+    assert.match(prompt, /scrolled or cropped to a component/);
     assert.ok(project.output.some((line) => /design warning: design\/home\/README\.md:1/.test(line)));
   });
 

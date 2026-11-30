@@ -921,6 +921,17 @@ describe('prCheck: a bucket\'s pull request text before it is opened', () => {
     }, { files: files() });
   });
 
+  it('refuses a Decision or known gap that records a difference from the design, which is a defect to fix', async () => {
+    const { prCheck } = await import('./factory-guard.mjs');
+    withProject((root) => {
+      const flagged = GOOD.replace('### Screenshots', '- Decided by the run, not by the owner: header shows above the marketing Nav on `/` (duplicate app name on web); flagged for the owner.\n\n### Screenshots');
+      assert.match(prCheck(root, { bucket: '1', body: flagged, requireEvidence: false }).problems.join('\n'), /record a difference from the design as a Decision or a known gap/);
+      const note = GOOD.replace('### Screenshots', '- Note: flagged for the owner to look at.\n\n### Screenshots');
+      assert.match(prCheck(root, { bucket: '1', body: note, requireEvidence: false }).problems.join('\n'), /record a difference/);
+      assert.doesNotMatch(prCheck(root, { bucket: '1', body: GOOD, requireEvidence: false }).problems.join('\n'), /record a difference/, 'ordinary decisions are fine');
+    }, { files: files() });
+  });
+
   it('stackLink writes the Stack section into every body and links the branches bottom to top; a failed link is a result, not a throw', async () => {
     const { stackLink } = await import('./factory-guard.mjs');
     const prs = { 'factory/1-a': { number: 4, title: 'A', body: 'Body A' }, 'factory/2-b': { number: 5, title: 'B', body: 'Body B' } };

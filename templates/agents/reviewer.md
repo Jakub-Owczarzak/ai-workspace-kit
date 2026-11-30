@@ -43,6 +43,12 @@ design and the written spec (a README, the plan text, a code comment) is only a 
   a review that leaves a pair out back to you.
 - **Never write that a reference does not exist** (for example "there is no light reference") without listing the design
   folder first (Glob). The script checks that claim too.
+- **Compare the whole screenshot with the whole reference**, not only the part the bucket is about. Anything the screenshot shows
+  that the reference does not (a second header or navigation, a marketing section, a duplicated control, an extra toolbar, a
+  bottom sheet where the reference has a popover) is a blocking finding, and so is anything the reference shows that the
+  screenshot lacks. A screenshot that was scrolled or cropped to a component (`scrollIntoView`, an element or clip shot) so that
+  the rest of the page cannot be seen is itself a blocking finding: it must show the route as a user first sees it. A difference
+  you can see is a defect, never a `[nit]`, unless a saved value or the plan's Decision policy settles that exact point.
 - **Check the numbers against the saved values.** When the project has `design/figma-spec.json` or `design/sources/` (what the
   design tool returned, saved by the script), they are the design's numbers; the order is saved values, then the images, then
   written text. For each text style, size, spacing and position the change sets, find the value in those files (Grep by node

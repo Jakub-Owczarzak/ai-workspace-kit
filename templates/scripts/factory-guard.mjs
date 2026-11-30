@@ -1004,6 +1004,12 @@ export function prCheck(root, { bucket, body, stack = false, handoffFile, shotsD
   const haystack = norm(text);
   const missing = decisions.filter((decision) => !haystack.includes(norm(decision).slice(0, 60)));
   if (missing.length) problems.push(`${missing.length} of ${decisions.length} Decision: line(s) of the handoff are not in the text (the owner reads the pull request, not a local file): ${missing.map((decision) => `"${decision.slice(0, 70)}"`).join('; ')}. node scripts/factory-guard.mjs decisions --bucket ${bucket} prints them as lines for Known gaps.`);
+  // A difference from the design is a defect to fix, not something to record: a Decision line, or a line "flagged for the owner",
+  // that says the build differs from the design means the bucket was not finished (round 5, arm 1: the Screener was built inside
+  // the marketing page, and the pull request said "flagged for the owner").
+  const recordedDifference = /flagged for the owner|duplicat\w*\s+(?:app\s+)?(?:name|header|nav\w*|toolbar|controls?)|(?:differs?|different) from the (?:design|reference|frame|image)|does not match the (?:design|reference|frame|image)|instead of the (?:design|reference|frame)/i;
+  const recorded = [...decisions, ...text.split(/\r?\n/).filter((line) => /flagged for the owner/i.test(line))].filter((line) => recordedDifference.test(line));
+  if (recorded.length) problems.push(`${recorded.length} line(s) record a difference from the design as a Decision or a known gap: ${[...new Set(recorded)].map((line) => `"${line.slice(0, 80)}"`).join('; ')}. A visible difference from a reference image is a defect: have a builder fix it, then write the text again. A Decision answers a question the plan left open.`);
   const dir = shotsDir ?? join(root, FACTORY_DIR, 'shots', safeId(bucket));
   const screenshots = existsSync(dir) ? readdirSync(dir).filter((file) => /\.png$/i.test(file)).length : 0;
   const images = (text.match(/!\[[^\]]*\]\([^)]+\)/g) ?? []).length + (text.match(/<img\b/gi) ?? []).length;
