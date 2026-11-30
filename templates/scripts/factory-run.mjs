@@ -170,6 +170,16 @@ export function takeSupervisorNote(root, bucket) {
   return note?.instruction ? note : null;
 }
 
+/**
+ * The lines of a review that report a conflict between the written spec and the design: the ones with the `[spec-conflict]` tag.
+ * A line that only denies one ("There is no `[spec-conflict]`", "not a [spec-conflict]") is not a finding: in round 5 (arm 2,
+ * bucket 8) such a nit stopped the run for the owner.
+ */
+export function specConflictLines(text) {
+  const denied = /(?:\b(?:no|not|none|never|without)\b|n't)[^[\n]{0,40}\[spec-conflict\]/i;
+  return String(text ?? '').split(/\r?\n/).filter((line) => /\[spec-conflict\]/i.test(line) && !denied.test(line));
+}
+
 function moveStopReport(root, name = 'report.recovered.md') {
   const report = join(root, FACTORY_DIR, 'report.md');
   if (!existsSync(report)) return;
@@ -1846,7 +1856,7 @@ async function run({ root, env, out, pushApproved, sourcesOnly = false, ghComman
       for (const warning of designCheck?.warnings ?? []) out(`Bucket ${id}: design warning: ${warning}`);
       const review = parseReview(lastText, { tracked: lines(git(root, ['ls-files'])), changed: stagedFiles() });
       // A conflict between the written spec and the design is for the user to decide, never for a fixer.
-      const conflicts = lastText.split(/\r?\n/).filter((line) => /\[spec-conflict\]/i.test(line));
+      const conflicts = specConflictLines(lastText);
       if (conflicts.length) {
         writeFactoryText(join(root, FACTORY_DIR, 'review', `${String(id).replace(/[^\w.-]+/g, '-')}-${entry.calls.reviewer}.md`), lastText);
         return stop(`Bucket ${id}: the reviewer found a conflict between the written spec and the design, which only you can decide.`, conflicts.map((line) => line.trim()).join('\n'), 'What to do next: decide which is right, the design image or the text; correct the wrong one (the design pack or PLAN.md), then start the script again.');
