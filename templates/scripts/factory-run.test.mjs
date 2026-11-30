@@ -814,6 +814,27 @@ describe('Verify by and the end-to-end test', () => {
     assert.match(reviewer.prompt, /what the builder had to show or report .* \[nit\] marked "unverified", not as a blocking finding/);
   });
 
+  it('keeps and publishes only the screenshots the plan names, and all of them when it names none', async () => {
+    const two = "import { mkdirSync, writeFileSync } from 'node:fs';\nmkdirSync('e2e-out', { recursive: true });\nwriteFileSync('e2e-out/table-a.png', 'png');\nwriteFileSync('e2e-out/other-b.png', 'png');\n";
+    const scoped = extend(makeProject({ names: ['Alpha'], review: {} }), { e2e: true });
+    writeFileSync(join(scoped.root, 'e2e.mjs'), two);
+    writeFileSync(join(scoped.root, 'PLAN.md'), readFileSync(join(scoped.root, 'PLAN.md'), 'utf8').replace('- E2E: yes', '- E2E: yes\n- Screenshots: table-*'));
+    git(scoped.root, 'add', '-A');
+    git(scoped.root, 'commit', '-q', '--amend', '--no-edit');
+    const result = await scoped.run({ env: { ...E2E_ENV, REVIEW_MODE: 'advisory' } });
+    assert.equal(result.status, 'done', JSON.stringify(result));
+    const shots = join(scoped.root, '.claude', 'factory', 'shots', '1');
+    assert.ok(existsSync(join(shots, 'table-a.png')), 'the named screenshot is kept');
+    assert.ok(!existsSync(join(shots, 'other-b.png')), 'a screenshot the plan does not name is left out');
+
+    const all = extend(makeProject({ names: ['Alpha'], review: {} }), { e2e: true });
+    writeFileSync(join(all.root, 'e2e.mjs'), two);
+    git(all.root, 'add', '-A');
+    git(all.root, 'commit', '-q', '--amend', '--no-edit');
+    assert.equal((await all.run({ env: { ...E2E_ENV, REVIEW_MODE: 'advisory' } })).status, 'done');
+    assert.ok(existsSync(join(all.root, '.claude', 'factory', 'shots', '1', 'other-b.png')), 'with no Screenshots line every screenshot is kept');
+  });
+
   it('runs the e2e test after the checks, keeps the screenshots per bucket, shows them to the reviewer and does not commit e2e-out', async () => {
     const project = extend(makeProject({ names: ['Alpha'], review: {} }), { e2e: true });
     const result = await project.run({ env: { ...E2E_ENV, REVIEW_MODE: 'advisory' } });

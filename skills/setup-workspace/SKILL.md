@@ -75,7 +75,15 @@ for the chosen profile.
    `factory.supervisorCalls` to 0 and, with it, `factory.supervisorBudgetUsd` stays at its value unless the user also wants no cap
    of its own, which is 0; warn that the whole run is then bounded only by `budgetUsd` in `.claude/orchestrator.json`, and offer to
    set that), or **Off** (`factory.supervisor` to `off`: such a blocker stops the run). Record any change as `overrides`
-   (`factory.supervisor`, `factory.supervisorCalls`, `factory.supervisorBudgetUsd`). On a no, install no factory piece; running
+   (`factory.supervisor`, `factory.supervisorCalls`, `factory.supervisorBudgetUsd`). Then ask about **autonomous mode**
+   (`docs/autonomous-mode.md`): "Run the factory without permission prompts? A Claude builder, fixer or escalation worker
+   then runs without asking and only a fixed deny list (`scripts/autonomy.mjs`) still applies; without it, a run waits
+   for a person at every command the worker is not already allowed." Recommend **yes** for the factory, say that it is
+   off by default and only changes Claude workers, and name the cost of a yes: the worker can run any command that is not
+   on the deny list, so it belongs in a project and a folder the user is willing to let a run change. On a yes, set the
+   top-level key `"autonomy": "full"` in `.claude/orchestrator.json` (add the key to the file when it exists; when it does
+   not exist yet, tell the user to add the key when the file is created); on a no leave it out (the same as `"off"`).
+   On a no to the factory question, install no factory piece; running
    this setup again adds it later.
 2. **Round 2: strictness.** List the controls (the catalog entries of kind `control`) with the profile's defaults
    (see the catalog `values`, and `docs/workflow-profiles.md`). Leave out the `factory.*` controls unless the answer to
