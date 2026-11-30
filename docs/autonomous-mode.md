@@ -28,7 +28,7 @@ Autonomous mode allows everything and denies the few things that must not happen
 | List | Who | Denied |
 |---|---|---|
 | ALWAYS | every agent | force push, push to the default branch, `gh pr merge`, switching to the default branch, `git reset --hard`, `git clean`, deleting a branch, `rm -r`, reading `.env*`, `printenv`, anything naming `FIGMA_TOKEN` |
-| WORKER | builder, fixer, escalation | ALWAYS, plus commit, push, checkout, switch, reset, stash, merge, rebase, branch, tag, `gh`, `curl`, `wget` (the script does the git work; an install is **not** denied, a plan may name a dependency) |
+| WORKER | builder, fixer, escalation | ALWAYS, plus commit, push, checkout, switch, reset, stash, merge, rebase, renaming, copying or deleting a branch, tag, `gh`, `curl`, `wget` (read-only `git branch`, such as `git branch --show-current`, is allowed because the builder is told to run it; the script does the git work; an install is **not** denied, a plan may name a dependency) |
 | MANAGER | the AI manager | ALWAYS only (it commits through `factory-guard.mjs commit` and pushes its own branches) |
 
 The reviewer and the pull request text writer keep their own read-only tool lists.
