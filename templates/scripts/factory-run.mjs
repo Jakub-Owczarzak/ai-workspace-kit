@@ -1774,6 +1774,20 @@ async function run({ root, env, out, pushApproved, sourcesOnly = false, ghComman
       if (treeFingerprint(root) !== before) return stopAndRestart(`Bucket ${id}: the reviewer changed files or the index; a reviewer must only read. Look at git status before running again.`, lastText);
       // The design check: the review must have compared every viewport and theme, and really opened the pictures.
       let designCheck = designOn() ? checkDesign() : null;
+      // A screenshot with no reference is not for the reviewer to repair: the bucket's e2e test saves a viewport or theme the design does
+      // not have (round 5, arm 2, bucket 5: light Polish shots, the design has only a dark Polish frame). The fixer takes those
+      // screenshots out once; if the same problem is still there after that, it is the owner's.
+      if (designCheck && !designCheck.ok && designCheck.pairs.uncovered.length && !entry.designFixes) {
+        entry.designFixes = 1;
+        const uncoveredNames = designCheck.pairs.uncovered.map((item) => `${item.viewport} ${item.theme} (${item.shots.map((file) => basename(file)).join(', ')})`).join('; ');
+        out(`Bucket ${id}: the build saves screenshots that have no reference in ${designLine.dir} (${designCheck.pairs.uncovered.map((item) => `${item.viewport} ${item.theme}`).join(', ')}); the fixer takes them out of the e2e test.`);
+        const fixed = await callWorker('fixer', `The design folder ${designLine.dir} has no reference image for: ${uncoveredNames}. The plan's Decision policy says what to do when a theme or viewport has no reference: save and compare only the themes and viewports that have a reference, and list the others under Notes as a Known gap. Change this bucket's e2e test so it saves screenshots only for the viewports and themes that have a reference in ${designLine.dir}, and delete the screenshot files named above from e2e-out/ (that folder is not committed). Do not add reference images and do not change ${designLine.dir}. Run the bucket's e2e command again and write the Known gap in your handoff Notes.`);
+        if (fixed) return stopAndRestart(`Bucket ${id}: ${fixed.reason}`, fixed.details);
+        entry.step = 'verify';
+        entry.fixRounds = 0;
+        writeState(root, state);
+        continue;
+      }
       let designAsks = 0;
       while (designCheck && !designCheck.ok && designAsks < MAX_DESIGN_ASKS) {
         designAsks += 1;
