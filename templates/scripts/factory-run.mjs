@@ -55,7 +55,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { appendFileSync, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { basename, delimiter, dirname, isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { borrowLocalFiles, budgetProblem, buildReport, bucketE2e, canonicalRoot, cleanCiLog, e2eCommand, handoffPath, handoffProblems, isProtectedBranch, planExcerpt, preflight, projectCommands, recordBaseline, writeFactoryText, writeReport } from './factory-guard.mjs';
+import { borrowLocalFiles, budgetProblem, buildReport, bucketE2e, canonicalRoot, cleanCiLog, e2eCommand, handoffPath, handoffProblems, isProtectedBranch, planExcerpt, preflight, projectCommands, recordBaseline, stackSection, withStackSection, writeFactoryText, writeReport } from './factory-guard.mjs';
 import { loadWorkflowConfig } from './workflow-config.mjs';
 import { designPairs, designWarnings, filesRead, listImages, onlyFilter, parseDesignLine, parseScreenshotsLine, verifyReview } from './design-guard.mjs';
 import { SPEC_FILE, connectSources, exportDesignReferences, parseNodesLine, parseSourcesLine, saveSpec, scopeSpec, specSummary, whyNotCovered } from './figma-spec.mjs';
@@ -2059,33 +2059,9 @@ export function pushAndOpen({ root, state, pre, control, pushApproved, host, out
   return { pushed };
 }
 
-const STACK_START = '<!-- factory-stack:start -->';
-const STACK_END = '<!-- factory-stack:end -->';
-const STACK_DOCS = 'https://docs.github.com/en/pull-requests/reference/stacked-pull-requests';
-
-/** The "Stack" section of one pull request body: its layer, the other layers and the order to merge them in. */
-export function stackSection(layers, index) {
-  const order = layers.map((layer) => `#${layer.number}`).join(', then ');
-  const rows = layers.map((layer, position) => `| ${position + 1} | #${layer.number} ${layer.title}${position === index ? ' (this pull request)' : ''} |`);
-  return [
-    STACK_START,
-    '## Stack',
-    '',
-    `This pull request is layer ${index + 1} of ${layers.length} of one stack. The layers build on each other, so merge them from the bottom up: ${order}. Each layer targets the branch of the layer below it. How GitHub shows and merges a stack: ${STACK_DOCS}`,
-    '',
-    '| Layer | Pull request |',
-    '|---|---|',
-    ...rows,
-    STACK_END,
-  ].join('\n');
-}
-
-/** The body with the stack section added, or replaced when it has one already (line endings compared as LF). */
-export function withStackSection(body, section) {
-  const text = String(body ?? '').replace(/\r\n/g, '\n');
-  const pattern = new RegExp(`${STACK_START}[\\s\\S]*?${STACK_END}`);
-  return pattern.test(text) ? text.replace(pattern, section) : `${text.replace(/\s+$/, '')}\n\n${section}\n`;
-}
+// The stack section of a pull request body lives in factory-guard.mjs (`stackSection`, `withStackSection`, `stackLink`), so that the
+// driver and the manager write the same text. They are re-exported here for the callers and tests that import them from this file.
+export { stackSection, withStackSection };
 
 /**
  * After the pull requests exist: puts the stack section into each body and links the branches into a GitHub stack

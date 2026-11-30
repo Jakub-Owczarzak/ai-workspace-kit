@@ -207,6 +207,11 @@ files. Screenshots stay in `.claude/factory/shots/<id>/`: tell the user where. Y
      prints under Verification, with the e2e command and its real result. Say plainly that the images were
      published, not seen in a browser. Native e2e is never called verified.
    - A bucket that did not run e2e says "e2e not run" with the reason (not marked `E2E: yes`, or `tests.e2e` off).
+   - After the last pull request of the run is open and its body set, and the run has more than one pull request, run
+     `node scripts/factory-guard.mjs stack-link --start <start branch> --branches <the run's branches, bottom to top, comma separated>`.
+     It is a required last step, not an option: it puts every PR number into each body and links the stack (`gh stack link`).
+     Put its printed line (`ok: linked N pull requests ...` or `not linked ...`) in your final summary, and do not call the
+     pull requests a GitHub stack unless it printed `ok:`.
    - If `scripts/e2e-shots.mjs` is missing, say the screenshots are local and where.
 
 ## 3. Watch CI, bottom layer first
