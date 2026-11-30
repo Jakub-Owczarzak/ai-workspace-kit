@@ -68,7 +68,26 @@ describe('designPairs', () => {
   it('has nothing to compare without references, and nothing to report without either', () => {
     assert.deepEqual(designPairs({ shots: SHOTS, refs: [] }).compare, []);
     assert.equal(designPairs({ shots: SHOTS, refs: [] }).uncovered.length, 4);
-    assert.deepEqual(designPairs(), { variants: [], compare: [], uncovered: [], unchecked: [], unnamedShots: [], unnamedRefs: [] });
+    assert.deepEqual(designPairs(), { variants: [], compare: [], uncovered: [], unchecked: [], outOfScope: [], unnamedShots: [], unnamedRefs: [] });
+  });
+  it('pairs a mobile-360 screenshot (an e2e project name) with a phone-360 reference (round 5, arm 2, bucket 4)', () => {
+    const pairs = designPairs({ shots: ['e2e-out/final-mobile-360-dark.png', 'e2e-out/final-mobile-360-light.png'], refs: ['design/final-phone/phone-360-dark.png', 'design/final-phone/phone-360-light.png'] });
+    assert.deepEqual(pairs.compare.map((item) => item.key), ['phone-360-dark', 'phone-360-light']);
+    assert.deepEqual(pairs.uncovered, []);
+    assert.deepEqual(pairs.unchecked, []);
+  });
+  it('leaves out the shots of a viewport that has no reference at all while another viewport has them', () => {
+    const phoneRefs = ['design/final-phone/phone-360-dark.png', 'design/final-phone/phone-360-light.png'];
+    const shots = ['e2e-out/final-mobile-360-dark.png', 'e2e-out/final-mobile-360-light.png', 'e2e-out/final-web-1440-dark.png', 'e2e-out/final-web-1440-light.png'];
+    const pairs = designPairs({ shots, refs: phoneRefs });
+    assert.deepEqual(pairs.outOfScope.map((item) => item.key), ['web-1440-dark', 'web-1440-light']);
+    assert.deepEqual(pairs.uncovered, []);
+    assert.deepEqual(pairs.compare.map((item) => item.key), ['phone-360-dark', 'phone-360-light']);
+  });
+  it('still reports a missing theme in a viewport that has references', () => {
+    const pairs = designPairs({ shots: ['e2e-out/final-mobile-360-dark.png', 'e2e-out/final-mobile-360-light.png'], refs: ['design/final-phone/phone-360-dark.png'] });
+    assert.deepEqual(pairs.uncovered.map((item) => item.key), ['phone-360-light']);
+    assert.deepEqual(pairs.outOfScope, []);
   });
 });
 

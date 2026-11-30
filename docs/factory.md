@@ -92,7 +92,9 @@ links to fails its own test. The preflight notes a plan that has no entry point 
 The folder holds one reference image per viewport and theme, named like `web-1440-light.png` and `phone-360-dark.png`; the
 bucket's e2e test saves one screenshot per viewport and theme, named like `home-web-1440-light.png`. The optional
 `screenshots:` list keeps other screenshots (a starter tab, say) out of the check. `scripts/design-guard.mjs` pairs each
-screenshot with the reference **of the same viewport and theme**, and the factory enforces five things:
+screenshot with the reference **of the same viewport and theme** (`mobile-360` and `phone-360` count as the same viewport; a
+viewport with no reference in any theme is left out of the check when the folder has references for another viewport, so a phone
+bucket whose e2e test also runs at web width is not stopped by the web shots), and the factory enforces five things:
 
 1. **Every variant has a pair.** A screenshot with no reference (a light screenshot, dark references only) or a
    reference with no screenshot (the build never produced that theme) is a problem.
