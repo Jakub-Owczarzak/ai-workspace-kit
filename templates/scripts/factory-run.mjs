@@ -1681,7 +1681,17 @@ async function run({ root, env, out, pushApproved, sourcesOnly = false, ghComman
       if (limited) return { hard: true, usageLimit: true, reason: `${usageLimitStop(limited)} The ${role} worker was cut off. Start the script again after the reset: it builds this bucket again from the saved state.`, details: parsed.text || result.output };
       if (result.timedOut) return { reason: `the ${role} worker ran past its time limit of ${worker.timeoutSeconds} s and was stopped.`, details: result.output };
       if (result.exit !== 0) return { reason: `the ${role} worker failed (exit code ${result.exit}).`, details: result.output };
-      if (treeBefore !== null && treeFingerprint(root) === treeBefore && handoffTime() === handoffBefore) return { reason: `the ${role} worker finished but changed no files and wrote no handoff.`, details: parsed.text || result.output };
+      if (treeBefore !== null && treeFingerprint(root) === treeBefore && handoffTime() === handoffBefore) {
+        // A builder that is called again for a bucket that is already built (the run was started again after a stop in the fix or
+        // review loop, which puts the bucket back to the build step) has nothing to change. That is not a failed try when the tree
+        // already holds the bucket's work, a complete handoff of an earlier call says done, and the worker says so itself: the
+        // checks and the review that follow decide whether the work is good (round 5, arm 2, buckets 9 and 10).
+        const earlier = existsSync(handoff) ? readFileSync(handoff, 'utf8') : '';
+        const holdsWork = git(root, ['status', '--porcelain', '--untracked-files=all']).stdout.split(/\r?\n/).some((line) => line.trim() && !line.slice(3).startsWith('.claude/factory/') && line.slice(3).trim() !== 'PLAN.md');
+        const alreadyBuilt = (role === 'builder' || role === 'escalation') && number > 1 && Boolean(earlier) && handoffProblems(earlier).length === 0 && /^\s*Status:\s*done\b/im.test(parsed.text || '') && holdsWork;
+        if (!alreadyBuilt) return { reason: `the ${role} worker finished but changed no files and wrote no handoff.`, details: parsed.text || result.output };
+        out(`Bucket ${id}: the ${role} found nothing left to build (the bucket is already built and its handoff says done); going on to the checks and the review.`);
+      }
       return null;
     };
 

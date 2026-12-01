@@ -1405,6 +1405,31 @@ describe('limits, retries and escalation', () => {
     assert.match(reportOf(project), /changed no files and wrote no handoff/);
   });
 
+  it('does not count a repeated builder call as failed when the bucket is already built and its handoff says done (round 5, buckets 9 and 10)', async () => {
+    // The first run ends in the review loop: the reviewer keeps finding a blocking problem, the run stops after the fix rounds, and
+    // the bucket goes back to the build step. The second run calls the builder again, and it has nothing left to change.
+    const blocking = { say: 'Plan used: yes\n\n1. [bug] something is wrong\n\nBlocking: 1' };
+    const project = makeProject({
+      names: ['Alpha'],
+      review: {},
+      scenario: {
+        '1:reviewer:1': blocking,
+        '1:reviewer:2': blocking,
+        '1:reviewer:3': blocking,
+        '1:reviewer:4': blocking,
+        '1:builder:2': { writes: {}, handoff: 'none', say: 'The bucket was already built; there is nothing to change.\n\nStatus: done' },
+      },
+    });
+    const env = { ...ENV, REVIEW_MODE: 'advisory' };
+    const first = await project.run({ env });
+    assert.equal(first.status, 'stopped', JSON.stringify(first));
+    assert.match(JSON.stringify(first), /still finds problems after 3 fix rounds/);
+    const second = await project.run({ env });
+    assert.equal(second.status, 'done', project.output.join('\n'));
+    assert.equal(project.calls().filter((call) => call.role === 'builder').length, 2);
+    assert.ok(project.output.some((line) => /found nothing left to build/.test(line)));
+  });
+
   it('tells the worker to name each changed file by its full path in the handoff, and the stop message says so when it did not', async () => {
     const project = makeProject({ names: ['Alpha'], scenario: { '1:builder:1': { writes: { '1.txt': 'built 1', 'sneaky.txt': 'x' }, hideFromHandoff: ['sneaky.txt'] }, '1:fixer': { hideFromHandoff: ['sneaky.txt'] } } });
     assert.equal((await project.run()).status, 'stopped');
