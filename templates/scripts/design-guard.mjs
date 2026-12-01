@@ -53,12 +53,33 @@ export function parseDesignLine(blockText) {
   return dir ? { dir, only: only ? only[1].split(',').map((item) => item.trim()).filter(Boolean) : [] } : null;
 }
 
-/** Groups screenshots and references by variant. `compare` has both, `uncovered` has screenshots only, `unchecked` has references only. */
+/** The `- Screenshots: a-*, b-*` line of a bucket block: the screenshot name prefixes the bucket owns; `[]` when the line is absent. */
+export function parseScreenshotsLine(blockText) {
+  const line = String(blockText ?? '').split(/\r?\n/).find((item) => /^\s*-\s*Screenshots?:/i.test(item));
+  if (!line) return [];
+  return line
+    .replace(/^\s*-\s*Screenshots?:\s*/i, '')
+    .replace(/`/g, '')
+    .split(/[,;]/)
+    .map((item) => item.trim().replace(/[.]+$/, ''))
+    .filter(Boolean);
+}
+
+// `mobile-360` (the name of an e2e project) and `phone-360` (the name a reference image is given) are the same viewport when pairing.
+const PAIRING_DEVICE = { mobile: 'phone' };
+const pairingViewport = (viewport) => viewport.replace(/^[a-z]+/, (device) => PAIRING_DEVICE[device] ?? device);
+
+/**
+ * Groups screenshots and references by variant. `compare` has both, `uncovered` has screenshots only, `unchecked` has references only.
+ * `outOfScope` has screenshots of a viewport that has no reference in any theme while the bucket's design folder does have references
+ * for another viewport (a phone bucket whose e2e test also runs at web width): those are left out of `uncovered`.
+ */
 export function designPairs({ shots = [], refs = [] } = {}) {
   const byVariant = new Map();
   const add = (kind, file) => {
-    const variant = parseVariant(file);
-    if (!variant) return false;
+    const parsed = parseVariant(file);
+    if (!parsed) return false;
+    const variant = { ...parsed, viewport: pairingViewport(parsed.viewport) };
     const key = `${variant.viewport}-${variant.theme}`;
     if (!byVariant.has(key)) byVariant.set(key, { key, ...variant, shots: [], refs: [] });
     byVariant.get(key)[kind].push(file);
@@ -67,11 +88,15 @@ export function designPairs({ shots = [], refs = [] } = {}) {
   const unnamedShots = shots.filter((file) => !add('shots', file));
   const unnamedRefs = refs.filter((file) => !add('refs', file));
   const variants = [...byVariant.values()].sort((a, b) => a.key.localeCompare(b.key));
+  const referencedViewports = new Set(variants.filter((item) => item.refs.length).map((item) => item.viewport));
+  const withoutRef = variants.filter((item) => item.shots.length && !item.refs.length);
+  const outOfScope = referencedViewports.size ? withoutRef.filter((item) => !referencedViewports.has(item.viewport)) : [];
   return {
     variants,
     compare: variants.filter((item) => item.shots.length && item.refs.length),
-    uncovered: variants.filter((item) => item.shots.length && !item.refs.length),
+    uncovered: withoutRef.filter((item) => !outOfScope.includes(item)),
     unchecked: variants.filter((item) => item.refs.length && !item.shots.length),
+    outOfScope,
     unnamedShots,
     unnamedRefs,
   };

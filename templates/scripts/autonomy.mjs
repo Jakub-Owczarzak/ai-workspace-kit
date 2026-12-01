@@ -30,7 +30,12 @@ export const ALWAYS_DENY = [
 
 export const WORKER_DENY = [
   ...ALWAYS_DENY,
-  'Bash(git commit *)', 'Bash(git push *)', 'Bash(git checkout *)', 'Bash(git switch *)', 'Bash(git reset *)', 'Bash(git stash *)', 'Bash(git merge *)', 'Bash(git rebase *)', 'Bash(git branch *)', 'Bash(git tag *)', 'Bash(gh *)',
+  'Bash(git commit *)', 'Bash(git push *)', 'Bash(git checkout *)', 'Bash(git switch *)', 'Bash(git reset *)', 'Bash(git stash *)', 'Bash(git merge *)', 'Bash(git rebase *)', 'Bash(git tag *)', 'Bash(gh *)',
+  // `git branch` itself is not denied: the builder is told to run `git branch --show-current`, and a deny rule also refuses
+  // the whole compound command around it (arm 2, round 5: bucket 2 stopped on it). Only the forms that change a branch are
+  // denied here; -D and -d are in ALWAYS_DENY. A branch made by `git branch <name>` cannot be entered: checkout and switch are denied.
+  'Bash(git branch -m *)', 'Bash(git branch -M *)', 'Bash(git branch -c *)', 'Bash(git branch -C *)', 'Bash(git branch -f *)', 'Bash(git branch -u *)',
+  'Bash(git branch --move *)', 'Bash(git branch --copy *)', 'Bash(git branch --force *)', 'Bash(git branch --delete *)', 'Bash(git branch --set-upstream-to*)', 'Bash(git branch --unset-upstream*)',
   'Bash(curl *)', 'Bash(wget *)',
 ];
 

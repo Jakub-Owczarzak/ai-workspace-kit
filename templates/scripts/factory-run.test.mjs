@@ -499,7 +499,7 @@ describe('the design guard in the review loop (scripts/design-guard.mjs)', () =>
   const readsOf = (read, names) => names.map((name) => read(name.startsWith('home-') ? `e2e-out/${name}.png` : `design/home/${name}.png`));
   const ENV_DESIGN = { ...ENV, REVIEW_MODE: 'advisory', TEST_E2E: 'browser' };
 
-  const designProject = ({ scenario = {}, refs = true, e2e = true, saveShots = true } = {}) => {
+  const designProject = ({ scenario = {}, refs = true, e2e = true, saveShots = true, refNames = REF_NAMES } = {}) => {
     const project = makeProject({ names: ['Alpha'], review: {}, scenario });
     const plan = readFileSync(join(project.root, 'PLAN.md'), 'utf8').replace('- Done when: file 1.txt exists (Alpha).', `- Done when: file 1.txt exists (Alpha).\n- Design: design/home${e2e ? '\n- E2E: yes' : ''}`);
     writeFileSync(join(project.root, 'PLAN.md'), plan);
@@ -507,7 +507,7 @@ describe('the design guard in the review loop (scripts/design-guard.mjs)', () =>
     writeFileSync(join(project.root, 'e2e.mjs'), saveShots ? E2E_SHOTS : "import { mkdirSync } from 'node:fs';\nmkdirSync('e2e-out', { recursive: true });\n");
     if (refs) {
       mkdirSync(join(project.root, 'design', 'home'), { recursive: true });
-      for (const name of REF_NAMES) writeFileSync(join(project.root, 'design', 'home', `${name}.png`), 'png');
+      for (const name of refNames) writeFileSync(join(project.root, 'design', 'home', `${name}.png`), 'png');
       writeFileSync(join(project.root, 'design', 'home', 'README.md'), 'The two phones always use the dark palette, in the light theme too.\n');
     }
     git(project.root, 'add', '-A');
@@ -547,6 +547,45 @@ describe('the design guard in the review loop (scripts/design-guard.mjs)', () =>
     assert.equal(result.status, 'stopped', JSON.stringify(result));
     assert.match(JSON.stringify(result), /did not compare the whole design after 2 more tries/);
     assert.equal(reviewerCalls(project).length, 3, 'the first review and two more tries');
+    assert.equal(commits(project), 1, 'nothing was committed');
+  });
+
+  // The build saves a phone light shot the design has no reference for (round 5, arm 2, bucket 5: light Polish shots, a dark-only Polish frame).
+  const WITHOUT_PHONE_LIGHT_REF = REF_NAMES.filter((name) => name !== 'phone-360-light');
+  const THREE_SHOTS = SHOT_NAMES.filter((name) => name !== 'home-phone-360-light');
+  const E2E_THREE_SHOTS = `import { mkdirSync, writeFileSync } from 'node:fs';\nmkdirSync('e2e-out', { recursive: true });\nfor (const name of ${JSON.stringify(THREE_SHOTS)}) writeFileSync('e2e-out/' + name + '.png', 'png');\n`;
+  const COMPLETE_THREE = ['Compared:', ...PAIRS.filter((line) => !line.includes('home-phone-360-light')), '', 'Blocking: 0'].join('\n');
+  const fixerCalls = (project) => project.calls().filter((call) => call.role === 'fixer');
+
+  it('sends a screenshot with no reference to the fixer, which takes it out of the e2e test, instead of asking the reviewer', async () => {
+    const project = designProject({
+      refNames: WITHOUT_PHONE_LIGHT_REF,
+      scenario: {
+        '1:reviewer:1': { say: COMPLETE },
+        '1:fixer:1': { writes: { 'e2e.mjs': E2E_THREE_SHOTS }, removes: ['e2e-out/home-phone-360-light.png'] },
+        '1:reviewer:2': { say: COMPLETE_THREE },
+      },
+    });
+    const result = await project.run({ env: ENV_DESIGN });
+    assert.equal(result.status, 'done', JSON.stringify(result));
+    assert.equal(fixerCalls(project).length, 1);
+    assert.match(fixerCalls(project)[0].prompt, /has no reference image for: phone-360 light \(home-phone-360-light\.png\)/);
+    assert.match(fixerCalls(project)[0].prompt, /Decision policy/);
+    assert.equal(reviewerCalls(project).length, 2, 'one review before the fix and one after it, no "asking the reviewer again"');
+    assert.ok(project.output.some((line) => /the fixer takes them out of the e2e test/.test(line)));
+    assert.ok(!project.output.some((line) => /asking the reviewer again/.test(line)));
+    assert.equal(commits(project), 2, 'the bucket was committed');
+  });
+
+  it('goes to the fixer only once: when the screenshot is still there, the old stop stays', async () => {
+    const project = designProject({
+      refNames: WITHOUT_PHONE_LIGHT_REF,
+      scenario: { default: { say: COMPLETE }, '1:fixer:1': { writes: { 'note.txt': 'the fixer left the screenshot' } } },
+    });
+    const result = await project.run({ env: ENV_DESIGN });
+    assert.equal(result.status, 'stopped', JSON.stringify(result));
+    assert.match(JSON.stringify(result), /did not compare the whole design after 2 more tries/);
+    assert.equal(fixerCalls(project).length, 1, 'the fixer is asked once, not again');
     assert.equal(commits(project), 1, 'nothing was committed');
   });
 
@@ -812,6 +851,27 @@ describe('Verify by and the end-to-end test', () => {
     assert.match(reviewer.prompt, /they passed: `node verify\.mjs`/);
     assert.match(reviewer.prompt, /what the product does .* not met is a blocking finding/);
     assert.match(reviewer.prompt, /what the builder had to show or report .* \[nit\] marked "unverified", not as a blocking finding/);
+  });
+
+  it('keeps and publishes only the screenshots the plan names, and all of them when it names none', async () => {
+    const two = "import { mkdirSync, writeFileSync } from 'node:fs';\nmkdirSync('e2e-out', { recursive: true });\nwriteFileSync('e2e-out/table-a.png', 'png');\nwriteFileSync('e2e-out/other-b.png', 'png');\n";
+    const scoped = extend(makeProject({ names: ['Alpha'], review: {} }), { e2e: true });
+    writeFileSync(join(scoped.root, 'e2e.mjs'), two);
+    writeFileSync(join(scoped.root, 'PLAN.md'), readFileSync(join(scoped.root, 'PLAN.md'), 'utf8').replace('- E2E: yes', '- E2E: yes\n- Screenshots: table-*'));
+    git(scoped.root, 'add', '-A');
+    git(scoped.root, 'commit', '-q', '--amend', '--no-edit');
+    const result = await scoped.run({ env: { ...E2E_ENV, REVIEW_MODE: 'advisory' } });
+    assert.equal(result.status, 'done', JSON.stringify(result));
+    const shots = join(scoped.root, '.claude', 'factory', 'shots', '1');
+    assert.ok(existsSync(join(shots, 'table-a.png')), 'the named screenshot is kept');
+    assert.ok(!existsSync(join(shots, 'other-b.png')), 'a screenshot the plan does not name is left out');
+
+    const all = extend(makeProject({ names: ['Alpha'], review: {} }), { e2e: true });
+    writeFileSync(join(all.root, 'e2e.mjs'), two);
+    git(all.root, 'add', '-A');
+    git(all.root, 'commit', '-q', '--amend', '--no-edit');
+    assert.equal((await all.run({ env: { ...E2E_ENV, REVIEW_MODE: 'advisory' } })).status, 'done');
+    assert.ok(existsSync(join(all.root, '.claude', 'factory', 'shots', '1', 'other-b.png')), 'with no Screenshots line every screenshot is kept');
   });
 
   it('runs the e2e test after the checks, keeps the screenshots per bucket, shows them to the reviewer and does not commit e2e-out', async () => {

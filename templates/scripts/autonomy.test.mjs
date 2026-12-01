@@ -8,6 +8,20 @@ const WEEKLY = '{"type":"result","is_error":true,"api_error_status":429,"result"
 
 const BUILDER = ['claude', '-p', 'Read the file {prompt_file}', '--output-format', 'stream-json', '--verbose', '--permission-mode', 'acceptEdits', '--max-budget-usd', '1.2', '--allowedTools', 'Bash(git *) Bash(node *) Read Write Edit'];
 
+// A deny rule `Bash(<glob>)` matches a command when the glob (a star is any text) matches it whole. A compound command is
+// refused when any part of it is, so each part is checked on its own (checked with Claude Code 2.1.332, see docs/autonomous-mode.md).
+function deniedBy(list, command) {
+  const globs = list.filter((rule) => rule.startsWith('Bash(') && rule.endsWith(')')).map((rule) => rule.slice(5, -1));
+  const parts = command.split(/&&|\|\||;|\|/).map((part) => part.trim()).filter(Boolean);
+  for (const part of parts) {
+    for (const glob of globs) {
+      const source = glob.split('*').map((piece) => piece.replace(/[.+?^${}()|[\]\\]/g, '\\$&')).join('.*');
+      if (new RegExp(`^${source}$`).test(part)) return `Bash(${glob})`;
+    }
+  }
+  return null;
+}
+
 describe('the deny lists', () => {
   it('keep what must never happen unattended in every list', () => {
     for (const list of [ALWAYS_DENY, WORKER_DENY, MANAGER_DENY]) {
@@ -17,9 +31,29 @@ describe('the deny lists', () => {
     }
   });
   it('stop a worker from committing, pushing and changing branch, which the script does, but not the manager', () => {
-    for (const rule of ['Bash(git commit *)', 'Bash(git push *)', 'Bash(git checkout *)', 'Bash(git branch *)', 'Bash(gh *)']) {
+    for (const rule of ['Bash(git commit *)', 'Bash(git push *)', 'Bash(git checkout *)', 'Bash(git branch -m *)', 'Bash(git branch --delete *)', 'Bash(gh *)']) {
       assert.ok(WORKER_DENY.includes(rule), `${rule} is missing from the worker list`);
       assert.equal(MANAGER_DENY.includes(rule), false, `${rule} must not be denied to the manager`);
+    }
+  });
+  it('let a worker run the read-only commands its instructions name, also inside a compound command', () => {
+    for (const command of [
+      'git branch --show-current',
+      'git branch',
+      'git branch --list',
+      'git branch -a',
+      'git status --short',
+      'git diff --stat',
+      'git log --oneline -5',
+      'git branch --show-current; git status --short',
+      'cd "C:/some dir" && git branch --show-current && git status --short && git diff --stat && cat AGENTS.md',
+    ]) {
+      assert.equal(deniedBy(WORKER_DENY, command), null, `${command} is denied by ${deniedBy(WORKER_DENY, command)}`);
+    }
+  });
+  it('still refuse a worker every form that changes or removes a branch', () => {
+    for (const command of ['git branch -m old new', 'git branch -M old new', 'git branch -f feature HEAD', 'git branch --move old new', 'git branch --delete x', 'git branch -D x', 'git branch -d x', 'git branch --set-upstream-to=origin/main', 'git status && git branch -m a b']) {
+      assert.notEqual(deniedBy(WORKER_DENY, command), null, `${command} must be denied`);
     }
   });
   it('do not deny an install: a bucket plan can name a dependency to add', () => {

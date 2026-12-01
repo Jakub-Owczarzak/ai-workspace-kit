@@ -80,10 +80,21 @@ A bucket that implements a design says where the design is, with a line in its p
 - E2E: yes
 ```
 
+The whole end-to-end suite runs for every bucket, so `e2e-out/` holds the screenshots of every spec. The bucket keeps, compares and
+publishes only its own: the prefixes in `(screenshots: ...)`, or on a line of their own, `- Screenshots: table-*, sort-*`. A bucket
+that names none keeps them all.
+
+Two more plan lines keep end-to-end tests honest. The Intent Anchor has an `Entry point` (the route a user opens first), and each
+`E2E: yes` bucket has a `Journeys:` line (the clicks from the entry point to what it builds, for example
+`open / -> tap Strategies tab -> sort by Price`). The e2e tests start at the entry point and click through, so a screen that nothing
+links to fails its own test. The preflight notes a plan that has no entry point or a bucket without journeys; it does not stop the run.
+
 The folder holds one reference image per viewport and theme, named like `web-1440-light.png` and `phone-360-dark.png`; the
 bucket's e2e test saves one screenshot per viewport and theme, named like `home-web-1440-light.png`. The optional
 `screenshots:` list keeps other screenshots (a starter tab, say) out of the check. `scripts/design-guard.mjs` pairs each
-screenshot with the reference **of the same viewport and theme**, and the factory enforces five things:
+screenshot with the reference **of the same viewport and theme** (`mobile-360` and `phone-360` count as the same viewport; a
+viewport with no reference in any theme is left out of the check when the folder has references for another viewport, so a phone
+bucket whose e2e test also runs at web width is not stopped by the web shots), and the factory enforces five things:
 
 1. **Every variant has a pair.** A screenshot with no reference (a light screenshot, dark references only) or a
    reference with no screenshot (the build never produced that theme) is a problem.

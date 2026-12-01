@@ -126,7 +126,24 @@ const escapeRegExp = (value) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
  * that starts with `**Bucket <id>: ...**` or a `##`-to-`####` heading `Bucket <id>: ...` and runs to the next such
  * block or `##` heading. The factory never invents acceptance criteria, so a bucket without one is not built.
  */
-export function bucketPlanProblems(planText, buckets = parseBucketMap(planText).filter((bucket) => bucket.pending)) {
+export function journeyNotes(planText, buckets = []) {
+  const lines = String(planText ?? '').split(/\r?\n/);
+  const notes = [];
+  const wanted = buckets.filter((bucket) => bucket.e2e);
+  if (wanted.length && !/^\s*(?:\*\*)?Entry point\b/im.test(String(planText ?? ''))) {
+    notes.push('The plan has no "Entry point" in its Intent Anchor (the route a user opens first). E2E tests then have no agreed start, and a screen that nothing links to can pass its own test. Add one.');
+  }
+  for (const bucket of wanted) {
+    const block = findBucketBlock(lines, bucket.id);
+    const text = block ? lines.slice(block.start, block.end).join('\n') : '';
+    if (!/^\s*-\s*Journeys?:\s*\S/im.test(text)) {
+      notes.push(`Bucket ${bucket.id} (${bucket.name}) is marked E2E: yes but has no "Journeys:" line, so nothing says which clicks a user takes from the entry point to reach it.`);
+    }
+  }
+  return notes;
+}
+
+export function bucketPlanProblems(planText, buckets =parseBucketMap(planText).filter((bucket) => bucket.pending)) {
   const lines = String(planText ?? '').split(/\r?\n/);
   const problems = [];
   for (const bucket of buckets) {
@@ -637,6 +654,7 @@ export function preflight(root, { env = process.env, run } = {}) {
         .filter((bucket) => bucket.pending)
         .map((bucket) => ({ ...bucket, e2e: bucketE2e(planText, bucket.id) }));
       problems.push(...bucketPlanProblems(planText, result.buckets));
+      if (result.e2e !== 'off') notes.push(...journeyNotes(planText, result.buckets));
     }
   }
 
