@@ -23,6 +23,12 @@ can read the file: Figma, Settings, Security, Personal access tokens, scope `fil
 token. No model is involved. The result is `design/figma-spec.json`: every node's size and position (relative to its parent),
 fill, radius and auto layout, and every text style with its font, size, line height and letter spacing **in pixels as Figma
 renders it** (the variables API and the Figma UI show letter spacing as a percent of the font size).
+Every node also carries its own values where it has them: `fill` (the first visible solid colour, with alpha), `fillOther`
+(a gradient with its stops, or `{ "type": "IMAGE" }`: only that the fill is an image, not the image), `stroke` (colour, weight,
+`align` of INSIDE, CENTER or OUTSIDE, and `weights` per side when they differ), `effects` (visible shadows with colour, x, y,
+blur and spread, and layer or background blurs), `cornerRadius`, and `cornerRadii` (top-left, top-right, bottom-right,
+bottom-left) when the corners differ. Hidden fills, strokes and effects are left out. Not saved: constraints, blend modes,
+variable bindings and the pixels of an image.
 The raw answer is kept in `.claude/factory/figma-raw.json`.
 
 ### 2. Any MCP server, through a short worker (`scripts/mcp-capture.mjs`)
@@ -56,6 +62,51 @@ already asked for (the rows of a table, the pills of a tab bar) is asked for onc
 listed as `skippedParts` in the index, because their structure and values are the same and their text is in the reference images. Two things stay missing and the run says so: the own fill, padding,
 radius and border of an outline node (the server returns them only with the whole node; the index says `ownValuesSaved: false`).
 Builders are told not to guess those. To get them, add the node as its own, smaller call in `.claude/sources.json`.
+**Or let the REST spec carry them (opt-in).** With `FIGMA_TOKEN` set and `"sourcesVia": "rest"` in `.claude/orchestrator.json`,
+an outline whose node is in `design/figma-spec.json` is not split into part-by-part calls: the REST spec holds that node with every
+part and its own values (fill, stroke, effects, radius, padding). The index then says `ownValuesSaved: true` and
+`ownValuesFrom: "design/figma-spec.json"`, and `children` is empty. A node the spec does not hold is asked for part by part as
+before. The default is `"mcp"`: nothing changes. Not measured on a real run: the saving is the follow-up calls that are no longer
+made (126 calls, about $7.4, in one earlier run).
+
+**Reusing saved sources in a fresh worktree (on by default; `"reuseSources": false` in `.claude/orchestrator.json` turns it
+off).** A worktree that has no saved sources copies `design/sources/<name>/` from another worktree of the same repository instead of asking the
+design server again. It does so only when all of this holds: the REST answer gave the file's `version` (so `FIGMA_TOKEN` and the
+plan's `Sources:` line are needed; without them nothing proves the file is unchanged and nothing is reused), the saved
+`index.json` records the same `figma.fileKey` and `figma.version`, it holds every call `.claude/sources.json` declares, and every
+saved file still matches its recorded `sha256`. The index stamp (`figma`: file key, version, last modified) is written for every
+capture when the REST answer had a version and every call of the source asks for that file. When reuse is on and does not happen,
+the run says why. `design/figma-spec.json` is not copied: the REST read that gives the version also gives a fresh spec at no model
+cost. Not measured on a real run.
+
+**Only the design a bucket uses (`Design nodes:`).** By default every worker prompt of every bucket lists all of
+`design/figma-spec.json` (every text style) and every saved file. A bucket block can say which parts of the design it builds:
+`- Design nodes: <id>, <id>` (ids from the plan's `Sources:` line, or below them; the plan template and the planner skill have the
+line). That bucket's prompts then carry only the text styles used under those nodes (counted under them) and the saved files of
+those nodes, with the parts of a listed outline and the calls that name no node (variables). They also name the files left out and
+say they are on disk. Nothing is deleted, so `verify`, other buckets and reuse are not affected. A bucket without the line, or
+with `all`, gets everything, as before. A listed id the saved design does not hold is reported in the run output once per bucket;
+when none of them is saved, the bucket gets everything. List a node that two buckets share in both. Not measured on a real run.
+
+**Reference images from Figma (`Design images:`).** A bucket that implements a design needs reference images in its `Design:`
+folder, and the plan no longer has to bring them. A bucket line `- Design images: 28:11 = mobile-360-dark, 30:275 = mobile-360-light`
+makes the driver, before the bucket starts, export each node as a PNG (Figma's REST image export at scale 1, so the size of the
+frame; no model is involved) into the `Design:` folder under that name. It needs `FIGMA_TOKEN` and the file key of the plan's `Sources:`
+line. An image that is already in the folder is never overwritten, and only the missing ones are requested. Names follow the
+design guard's rule (`<device>-<width>-<theme>`, device one of web, desktop, phone, mobile or tablet, with an optional prefix such
+as `sort-`); another name is refused, because the guard would silently ignore it. A node Figma cannot render, a missing token, a
+file key or a folder outside the project stops the run with the fix; the images that worked are saved. The exported files are new
+files of the bucket, so they are committed with it, like a hand-made design pack. Checked against the real Figma API for the
+frame sizes (360x844, 740x360, 1440x1000); not yet used in a full run. A manager that does not run the driver's bucket loop (the
+`/wk-run-factory` skill) runs the same export with `node scripts/figma-spec.mjs design-images --bucket <id>`; the skill says to
+do that before it treats an empty `Design:` folder as a stop.
+
+**A source saved under another name than its server (`server`).** An MCP server's login is kept under the name the server is known
+by, and a headless worker cannot log in on its own. A source in `.claude/sources.json` is saved in `design/sources/<name>/`, and
+until now `name` was also the server's name, so a new source for the same Figma server was a server with no login and every call
+failed with "needs-auth". The optional `"server": "figma"` field names the server the worker uses (in its config and in its
+prompt), while `name` stays the folder: `{ "name": "figma-main-view", "server": "figma", "url": "https://mcp.figma.com/mcp", ... }`
+saves into `design/sources/figma-main-view/` and uses the server already logged in as `figma`. Without the field nothing changes.
 
 How the server reaches the worker, and where the raw result is read:
 

@@ -559,7 +559,78 @@ describe('the design guard in the review loop (scripts/design-guard.mjs)', () =>
     assert.equal(commits(project), 1);
   });
 
-  it('stops before any review when the Design folder has no reference images, or the bucket made no screenshots', async () => {
+  // `- Design images: <node> = <name>, ...`: the driver exports the reference images from Figma itself (REST, no model) before the
+    // bucket is built, so a plan that starts from a Figma link needs no hand-made design pack.
+    const IMAGE_LINE = '- Design images: 1:1 = web-1440-dark, 2:2 = web-1440-light, 3:3 = phone-360-dark, 4:4 = phone-360-light';
+    const withImageLine = (project, line = IMAGE_LINE) => {
+      const plan = join(project.root, 'PLAN.md');
+      writeFileSync(plan, readFileSync(plan, 'utf8').replace('- Design: design/home', `- Design: design/home\n${line}`));
+      // The Sources step has run in these tests: the state already holds the Figma file.
+      mkdirSync(join(project.root, '.claude', 'factory'), { recursive: true });
+      writeFileSync(join(project.root, '.claude', 'factory', 'driver-state.json'), JSON.stringify({ buckets: {}, sources: { spec: 'design/figma-spec.json', fileKey: 'FILEKEY123456789012345', readAt: 'T' } }));
+      git(project.root, 'add', '-A');
+      git(project.root, 'commit', '-q', '--amend', '--no-edit');
+    };
+    const imageServer = async () => {
+      const asked = [];
+      const png = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.from('ref')]);
+      const server = createServer((request, response) => {
+        const url = new URL(request.url, 'http://127.0.0.1');
+        if (url.pathname.startsWith('/img/')) return response.writeHead(200).end(png);
+        asked.push({ path: url.pathname, ids: url.searchParams.get('ids'), token: request.headers['x-figma-token'] });
+        const images = Object.fromEntries(url.searchParams.get('ids').split(',').map((id) => [id, `http://127.0.0.1:${server.address().port}/img/${id.replace(':', '-')}`]));
+        return response.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ err: null, images }));
+      });
+      await new Promise((done) => server.listen(0, '127.0.0.1', done));
+      return { asked, base: `http://127.0.0.1:${server.address().port}/v1`, close: () => server.close() };
+    };
+
+    it('exports the reference images the bucket asks for, before the build, and says so', async () => {
+      const stand = await imageServer();
+      try {
+        const project = designProject({ refs: false });
+        withImageLine(project);
+        const result = await project.run({ env: { ...ENV_DESIGN, FIGMA_TOKEN: 'test-token', FIGMA_API_BASE: stand.base } });
+        for (const name of REF_NAMES) assert.ok(existsSync(join(project.root, 'design', 'home', `${name}.png`)), `${name}.png was exported`);
+        assert.equal(stand.asked.length, 1, 'one call for all four nodes');
+        assert.deepEqual(stand.asked[0], { path: '/v1/images/FILEKEY123456789012345', ids: '1:1,2:2,3:3,4:4', token: 'test-token' });
+        assert.match(project.output.join('\n'), /Bucket 1: exported 4 reference image\(s\) from Figma into design\/home: web-1440-dark\.png, web-1440-light\.png, phone-360-dark\.png, phone-360-light\.png\./);
+        assert.doesNotMatch(JSON.stringify(result), /no reference images/, 'the folder is not empty when the stop looks');
+      } finally {
+        stand.close();
+      }
+    });
+    it('stops before any worker, with the fix, when the images are asked for and there is no token', async () => {
+      const project = designProject({ refs: false });
+      withImageLine(project);
+      const result = await project.run({ env: { ...ENV_DESIGN, FIGMA_TOKEN: '' } });
+      assert.equal(result.status, 'stopped');
+      assert.match(result.reason, /Bucket 1: Design images: the bucket needs 4 reference image\(s\) from Figma, but the FIGMA_TOKEN environment variable is not set/);
+      assert.equal(project.calls().length, 0);
+      assert.equal(existsSync(join(project.root, 'design', 'home', 'web-1440-dark.png')), false);
+    });
+    it('stops on a bad Design images line without calling Figma', async () => {
+      const project = designProject({ refs: false });
+      withImageLine(project, '- Design images: 1:1 = landscape-740-dark');
+      const result = await project.run({ env: { ...ENV_DESIGN, FIGMA_TOKEN: 'test-token' } });
+      assert.equal(result.status, 'stopped');
+      assert.match(result.reason, /Design images: "landscape-740-dark" does not end in <device>-<width>-<theme>/);
+      assert.equal(project.calls().length, 0);
+    });
+    it('does not ask Figma again when the images are in the folder, and keeps them', async () => {
+      const stand = await imageServer();
+      try {
+        const project = designProject({ refs: true });
+        withImageLine(project);
+        await project.run({ env: { ...ENV_DESIGN, FIGMA_TOKEN: 'test-token', FIGMA_API_BASE: stand.base } });
+        assert.equal(stand.asked.length, 0);
+        assert.equal(readFileSync(join(project.root, 'design', 'home', 'web-1440-dark.png'), 'utf8'), 'png');
+      } finally {
+        stand.close();
+      }
+    });
+
+    it('stops before any review when the Design folder has no reference images, or the bucket made no screenshots', async () => {
     const noRefs = designProject({ refs: false });
     const first = await noRefs.run({ env: ENV_DESIGN });
     assert.equal(first.status, 'stopped');
@@ -2088,6 +2159,175 @@ describe('MCP sources: raw results captured by the script before the first bucke
     assert.match(given, /hero-visual\.txt \(\d+ characters\): get_design_context .*ONLY AN OUTLINE/);
     assert.match(given, /values of its parts are in hero-visual--72-18551\.txt, hero-visual--72-18606\.txt/);
     assert.doesNotMatch(given, /hero-visual--72-18551\.txt \(\d+ characters\)[^\n]*ONLY AN OUTLINE/, 'a part that came back whole is not marked');
+  });
+
+  // sourcesVia "rest": the Figma REST spec (design/figma-spec.json) holds the own values of every node, so an outline of a node it
+  // holds needs no part-by-part calls. The spec is put in place here; the REST fetch itself is tested above.
+  describe('sourcesVia "rest"', () => {
+    const REST_SPEC = (id, fileKey) => ({ source: { fileKey, fetchedAt: 'T' }, textStyles: [], frames: [{ id, name: 'Visual', type: 'FRAME', children: [{ id: '72:18551', name: 'Phone A', type: 'FRAME', stroke: { color: '#000000', weight: 1 } }] }] });
+    const restProject = ({ via, specId = '72:18550', specFile = 'n5iABADfx4c0Ju4OW6KcmE' }) => {
+      const scenario = { 'sources:sources:1': { stdout: [event(OUTLINE)] }, 'sources:sources:2': { stdout: [event(PHONE_A)] }, 'sources:sources:3': { stdout: [event(PHONE_B)] } };
+      const project = makeProject({ names: ['Alpha'], scenario });
+      const config = join(project.root, '.claude', 'orchestrator.json');
+      writeFileSync(config, JSON.stringify({ ...JSON.parse(readFileSync(config, 'utf8')), ...(via ? { sourcesVia: via } : {}) }));
+      if (specId) {
+        mkdirSync(join(project.root, 'design'), { recursive: true });
+        writeFileSync(join(project.root, 'design', 'figma-spec.json'), JSON.stringify(REST_SPEC(specId, specFile)));
+      }
+      withSources(project, [CONTEXT]);
+      return project;
+    };
+    const indexOf = (project) => JSON.parse(readFileSync(join(project.root, 'design', 'sources', 'figma', 'index.json'), 'utf8'));
+
+    it('makes no worker call for the parts of an outline the REST spec holds, and marks the index', async () => {
+      const project = restProject({ via: 'rest' });
+      const result = await project.run();
+      assert.equal(result.status, 'done', project.output.join('\n'));
+      assert.equal(sourceCalls(project).length, 1, 'only the outline call is made');
+      const index = indexOf(project);
+      assert.deepEqual(index.calls.map((call) => call.file), ['hero-visual.txt']);
+      assert.equal(index.calls[0].sparse, true);
+      assert.deepEqual(index.calls[0].children, []);
+      assert.equal(index.calls[0].ownValuesSaved, true);
+      assert.equal(index.calls[0].ownValuesFrom, 'design/figma-spec.json');
+      assert.equal(readFileSync(join(project.root, 'design', 'sources', 'figma', 'hero-visual.txt'), 'utf8'), OUTLINE, 'the outline is kept as returned');
+      assert.match(project.output.join('\n'), /holds the node with its own values: its parts are not asked for/);
+      assert.doesNotMatch(project.output.join('\n'), /were too large and came back as outlines/, 'the own values are saved, so no warning that they are not');
+      const given = savedSourcesText(project.root);
+      assert.match(given, /ONLY AN OUTLINE .*are in design\/figma-spec\.json, read that node there/);
+      assert.doesNotMatch(given, /NOT saved, so never guess/);
+    });
+    it('still asks for the parts when the REST spec does not hold the node', async () => {
+      const project = restProject({ via: 'rest', specId: '99:1' });
+      assert.equal((await project.run()).status, 'done');
+      assert.equal(sourceCalls(project).length, 3);
+      assert.equal(indexOf(project).calls[0].ownValuesSaved, false);
+      assert.match(project.output.join('\n'), /"sourcesVia" is "rest", but node 72:18550 is not in the saved spec .*the parts of hero-visual\.txt are asked for one by one through MCP/);
+    });
+    it('still asks for the parts, and says why, when there is no REST spec at all (no token)', async () => {
+      const project = restProject({ via: 'rest', specId: null });
+      assert.equal((await project.run()).status, 'done');
+      assert.equal(sourceCalls(project).length, 3);
+      assert.match(project.output.join('\n'), /"sourcesVia" is "rest", but there is no readable design\/figma-spec\.json/);
+    });
+    it('does not take the same node id from the spec of another Figma file, and says so', async () => {
+      const project = restProject({ via: 'rest', specFile: 'OTHERFILEKEY' });
+      assert.equal((await project.run()).status, 'done');
+      assert.equal(sourceCalls(project).length, 3);
+      assert.equal(indexOf(project).calls[0].ownValuesSaved, false);
+      assert.match(project.output.join('\n'), /the saved spec is of another Figma file \(OTHERFILEKEY, the call asks for n5iABADfx4c0Ju4OW6KcmE\)/);
+    });
+    it('changes nothing by default, even when the REST spec holds the node', async () => {
+      const project = restProject({ via: null });
+      assert.equal((await project.run()).status, 'done');
+      assert.equal(sourceCalls(project).length, 3);
+      assert.equal(indexOf(project).calls[0].ownValuesSaved, false);
+    });
+    it('refuses a value other than "rest" or "mcp"', () => {
+      const project = restProject({ via: 'both', specId: null });
+      assert.match(loadOrchestratorConfig(project.root).problems.join('\n'), /"sourcesVia" must be "rest" or "mcp"/);
+    });
+  });
+
+  // "reuseSources": a fresh worktree copies the saved sources of another worktree when the Figma file is at the version they were
+  // captured at. The REST step has already run in these tests: its version is in the driver state.
+  describe('reuseSources', () => {
+    const KEY = 'n5iABADfx4c0Ju4OW6KcmE';
+    const setup = async ({ reuse, version = 'v7', savedVersion = 'v7' }) => {
+      const { createHash } = await import('node:crypto');
+      const project = makeProject({ names: ['Alpha'], scenario: { 'sources:sources:1': { stdout: [event(TREE)] } } });
+      const config = join(project.root, '.claude', 'orchestrator.json');
+      writeFileSync(config, JSON.stringify({ ...JSON.parse(readFileSync(config, 'utf8')), ...(reuse === undefined ? {} : { reuseSources: reuse }) }));
+      withSources(project);
+      const other = join(project.root, '..', 'other');
+      git(project.root, 'worktree', 'add', '-q', '-b', 'other', other);
+      const dir = join(other, 'design', 'sources', 'figma');
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, 'mobile-light.txt'), TREE);
+      writeFileSync(join(dir, 'index.json'), JSON.stringify({ source: 'figma', figma: { fileKey: KEY, version: savedVersion }, calls: [{ tool: 'get_metadata', args: SOURCE.calls[0].args, file: 'mobile-light.txt', chars: TREE.length, sha256: createHash('sha256').update(TREE).digest('hex') }] }));
+      mkdirSync(join(project.root, '.claude', 'factory'), { recursive: true });
+      writeFileSync(join(project.root, '.claude', 'factory', 'driver-state.json'), JSON.stringify({ buckets: {}, sources: { spec: 'design/figma-spec.json', fileKey: KEY, readAt: 'T', version } }));
+      return project;
+    };
+    const savedIndex = (project) => JSON.parse(readFileSync(join(project.root, 'design', 'sources', 'figma', 'index.json'), 'utf8'));
+
+    it('makes no design server call when another worktree holds the saved sources of the same Figma version', async () => {
+      const project = await setup({ reuse: true });
+      const result = await project.run();
+      assert.equal(result.status, 'done', project.output.join('\n'));
+      assert.equal(sourceCalls(project).length, 0);
+      assert.equal(readFileSync(join(project.root, 'design', 'sources', 'figma', 'mobile-light.txt'), 'utf8'), TREE);
+      assert.match(project.output.join('\n'), /reused the saved sources of .*other.* \(Figma version v7\): no design server call was made/);
+    });
+    it('captures as usual, and says why, when the Figma file has changed', async () => {
+      const project = await setup({ reuse: true, version: 'v8' });
+      assert.equal((await project.run()).status, 'done');
+      assert.equal(sourceCalls(project).length, 1);
+      assert.match(project.output.join('\n'), /another worktree could have been reused, but nothing was: .*of Figma version v7, the file is at v8/);
+      assert.equal(savedIndex(project).figma.version, 'v8', 'the new captures are stamped with the version they were made at');
+    });
+    it('is on when the setting is not there at all', async () => {
+      const project = await setup({});
+      assert.equal((await project.run()).status, 'done');
+      assert.equal(sourceCalls(project).length, 0);
+      assert.match(project.output.join('\n'), /reused the saved sources of/);
+    });
+    it('does nothing when it is switched off with "reuseSources": false', async () => {
+      const project = await setup({ reuse: false });
+      assert.equal((await project.run()).status, 'done');
+      assert.equal(sourceCalls(project).length, 1);
+      assert.doesNotMatch(project.output.join('\n'), /reused|could have been reused/);
+    });
+    it('says nothing on a first run where reuse was never possible (no version, no other worktree)', async () => {
+      const project = makeProject({ names: ['Alpha'], scenario: { 'sources:sources:1': { stdout: [event(TREE)] } } });
+      withSources(project);
+      assert.equal((await project.run()).status, 'done');
+      assert.equal(sourceCalls(project).length, 1);
+      assert.doesNotMatch(project.output.join('\n'), /reused|could have been reused/);
+    });
+  });
+
+  // `- Design nodes:` of a bucket block: its prompts carry only the saved design under those nodes; nothing is deleted.
+  describe('"Design nodes" in a bucket block', () => {
+    const entry = (id, size) => ({ id, name: `t${id}`, type: 'TEXT', text: { characters: 'x', fontFamily: `Font${id.replace(':', '_')}`, fontWeight: 700, fontSize: size, lineHeightPx: size, letterSpacingPx: 0 } });
+    const SPEC = { source: { fileKey: 'FILE', fetchedAt: 'T' }, textStyles: [{ fontFamily: 'Font1_2', fontWeight: 700, fontSize: 64, lineHeightPx: 64, letterSpacingPx: 0, uses: 1, nodes: ['1:2'] }, { fontFamily: 'Font2_2', fontWeight: 700, fontSize: 28, lineHeightPx: 28, letterSpacingPx: 0, uses: 1, nodes: ['2:2'] }], frames: [{ id: '1:1', name: 'Hero', type: 'FRAME', children: [entry('1:2', 64)] }, { id: '2:1', name: 'Pricing', type: 'FRAME', children: [entry('2:2', 28)] }] };
+    const call = (file, nodeId) => ({ tool: 'get_design_context', args: { fileKey: 'FILE', nodeId }, file, chars: 10 });
+    const projectWith = (designLine) => {
+      const project = makeProject({ names: ['Alpha'] });
+      mkdirSync(join(project.root, 'design', 'sources', 'figma'), { recursive: true });
+      writeFileSync(join(project.root, 'design', 'figma-spec.json'), JSON.stringify(SPEC));
+      writeFileSync(join(project.root, 'design', 'sources', 'figma', 'index.json'), JSON.stringify({ source: 'figma', calls: [call('hero.txt', '1:1'), call('pricing.txt', '2:1')] }));
+      if (designLine) {
+        const plan = join(project.root, 'PLAN.md');
+        writeFileSync(plan, readFileSync(plan, 'utf8').replace('- TDD: no', `- TDD: no\n${designLine}`));
+      }
+      git(project.root, 'add', '-A');
+      git(project.root, 'commit', '-q', '-m', 'design');
+      return project;
+    };
+
+    it('gives the builder only the design under its nodes, says so once, and leaves every file in place', async () => {
+      const project = projectWith('- Design nodes: 2:1');
+      const result = await project.run();
+      assert.equal(result.status, 'done', project.output.join('\n'));
+      const prompt = project.calls().find((item) => item.role === 'builder').prompt;
+      assert.match(prompt, /pricing\.txt \(/);
+      assert.match(prompt, /Font2_2/);
+      assert.doesNotMatch(prompt, /hero\.txt \(/);
+      assert.doesNotMatch(prompt, /Font1_2/);
+      assert.match(prompt, /1 saved file\(s\) are not listed because they belong to other nodes of the design than this bucket's \(hero\.txt\)/);
+      assert.equal(project.output.filter((line) => /Bucket 1: The prompts of this bucket carry only the saved design under 2:1/.test(line)).length, 1);
+      assert.ok(existsSync(join(project.root, 'design', 'sources', 'figma', 'index.json')), 'nothing is deleted');
+      assert.ok(existsSync(join(project.root, 'design', 'figma-spec.json')));
+    });
+    it('gives the builder the whole design when the bucket lists no nodes', async () => {
+      const project = projectWith(null);
+      assert.equal((await project.run()).status, 'done');
+      const prompt = project.calls().find((item) => item.role === 'builder').prompt;
+      assert.match(prompt, /hero\.txt \(/);
+      assert.match(prompt, /pricing\.txt \(/);
+      assert.doesNotMatch(prompt, /not listed because/);
+    });
   });
 
   it('stops once, before any bucket, when a chain of outlines goes deeper than the limit', async () => {

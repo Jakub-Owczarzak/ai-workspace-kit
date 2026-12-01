@@ -18,7 +18,7 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renam
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { claudeAutonomyArgs, resetInstant, usageLimitIn } from './autonomy.mjs';
-import { borrowLocalFiles, runCost } from './factory-guard.mjs';
+import { borrowLocalFiles, runCost, runStatus } from './factory-guard.mjs';
 
 export const MANAGER_DIR = join('.claude', 'factory', 'manager');
 export const DEFAULT_BUDGET = 15;
@@ -38,7 +38,7 @@ export const DEFAULT_PROMPT = '/wk-run-factory Run PLAN.md to the END without pa
 
 /** `--budget`, `--model`, `--prompt`, `--root`, `--claude` (the program) and `--help`. Returns { options, problems }. */
 export function parseArgs(argv) {
-  const options = { root: process.cwd(), budget: DEFAULT_BUDGET, model: DEFAULT_MODEL, prompt: DEFAULT_PROMPT, claude: 'claude', prefix: '', wait: true, maxWaits: 3, maxWaitHours: 6, totalBudget: 0, help: false };
+  const options = { root: process.cwd(), budget: DEFAULT_BUDGET, model: DEFAULT_MODEL, prompt: DEFAULT_PROMPT, claude: 'claude', prefix: '', wait: true, maxWaits: 3, maxWaitHours: 6, totalBudget: 0, sessionBuckets: null, help: false };
   const problems = [];
   for (let at = 0; at < argv.length; at += 1) {
     const flag = argv[at];
@@ -53,6 +53,11 @@ export function parseArgs(argv) {
       const dollars = Number(value());
       if (!(dollars > 0)) problems.push('--total-budget needs a number of dollars above 0.');
       else options.totalBudget = dollars;
+    }
+    else if (flag === '--session-buckets') {
+      const count = Number(value());
+      if (!Number.isInteger(count) || count < 1) problems.push('--session-buckets needs a whole number of 1 or more.');
+      else options.sessionBuckets = count;
     }
     else if (flag === '--max-waits') {
       const times = Number(value());
@@ -124,6 +129,21 @@ export function moveStaleReport(root) {
   return true;
 }
 
+/** The sentence that ends a session after `count` buckets: every turn re-reads the whole context, so a long session costs more per bucket. */
+export function sessionLimitText(count) {
+  return `Finish at most ${count} bucket${count === 1 ? '' : 's'} in this session (merge-ready, verified, handoff written), then stop cleanly: end the session without starting the next bucket. A new session continues from the saved state.`;
+}
+
+/** "managerSessionBuckets" of .claude/orchestrator.json: a whole number of 1 or more, otherwise null (no limit). */
+export function sessionBucketsFromConfig(root) {
+  try {
+    const value = JSON.parse(readFileSync(join(root, '.claude', 'orchestrator.json'), 'utf8')).managerSessionBuckets;
+    return Number.isInteger(value) && value >= 1 ? value : null;
+  } catch {
+    return null;
+  }
+}
+
 const nextNumber = (dir) => (existsSync(dir) ? readdirSync(dir).filter((name) => /^manager-\d+\.jsonl$/.test(name)).length : 0) + 1;
 
 /**
@@ -157,7 +177,8 @@ export async function runManager(options, { spawnFn = spawn, out = (text) => con
   const number = nextNumber(dir);
   const streamFile = join(dir, `manager-${number}.jsonl`);
   const command = Array.isArray(options.claude) ? options.claude : [options.claude];
-  const prompt = options.prefix ? `${options.prompt} Name every bucket branch factory/${options.prefix}-<bucket id>-<short name> (for example factory/${options.prefix}-1-e2e-harness), stacked on the one before.` : options.prompt;
+  let prompt = options.prefix ? `${options.prompt} Name every bucket branch factory/${options.prefix}-<bucket id>-<short name> (for example factory/${options.prefix}-1-e2e-harness), stacked on the one before.` : options.prompt;
+  if (options.sessionBuckets > 0) prompt = `${prompt} ${sessionLimitText(options.sessionBuckets)}`;
   const args = [...command.slice(1), ...managerArgs({ ...options, budget: sessionBudget, prompt }, files)];
   out(`Manager session ${number}: ${options.model}, budget $${sessionBudget}, no permission prompts (deny list of scripts/autonomy.mjs), clean start. Stream: ${join(MANAGER_DIR, `manager-${number}.jsonl`)}`);
   const started = Date.now();
@@ -194,25 +215,56 @@ export async function runManager(options, { spawnFn = spawn, out = (text) => con
  * reset more than `maxWaitHours` away (a weekly limit is days away: the owner starts it again then). `--no-wait` turns it off.
  * Everything else a session can end with is returned as it is.
  */
-export async function runUntilDone(options, { run = runManager, now = () => new Date(), sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms)), out = (text) => console.log(text) } = {}) {
-  let result = await run(options);
-  for (let waits = 0; result.exit === 2 && options.wait && waits < options.maxWaits; waits += 1) {
-    const limit = usageLimitIn(result.text);
-    const at = limit?.resets ? resetInstant(limit.resets, now()) : null;
-    if (!at) {
-      out('The usage limit has no reset time I can read: start this script again after the reset (the state is on disk).');
-      break;
+export async function runUntilDone(options, { run = runManager, now = () => new Date(), sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms)), out = (text) => console.log(text), status = (root) => runStatus(root), hasStopReport = (root) => existsSync(join(root, '.claude', 'factory', 'report.md')) } = {}) {
+  const root = resolve(options.root ?? process.cwd());
+  const perSession = options.sessionBuckets ?? sessionBucketsFromConfig(root);
+  const sessionOptions = perSession > 0 ? { ...options, sessionBuckets: perSession } : options;
+  const runWithWaits = async () => {
+    let result = await run(sessionOptions);
+    for (let waits = 0; result.exit === 2 && options.wait && waits < options.maxWaits; waits += 1) {
+      const limit = usageLimitIn(result.text);
+      const at = limit?.resets ? resetInstant(limit.resets, now()) : null;
+      if (!at) {
+        out('The usage limit has no reset time I can read: start this script again after the reset (the state is on disk).');
+        break;
+      }
+      const wait = at.getTime() - now().getTime() + 60_000;
+      if (wait > options.maxWaitHours * 3_600_000) {
+        out(`The ${limit.kind} limit resets at ${at.toISOString()}, more than --max-wait-hours (${options.maxWaitHours}) away: start this script again then (the state is on disk).`);
+        break;
+      }
+      out(`Waiting for the ${limit.kind} limit to reset (${at.toISOString()}, plus a minute), then the manager continues from the saved state (wait ${waits + 1} of ${options.maxWaits}).`);
+      await sleep(Math.max(wait, 0));
+      result = await run(sessionOptions);
     }
-    const wait = at.getTime() - now().getTime() + 60_000;
-    if (wait > options.maxWaitHours * 3_600_000) {
-      out(`The ${limit.kind} limit resets at ${at.toISOString()}, more than --max-wait-hours (${options.maxWaitHours}) away: start this script again then (the state is on disk).`);
-      break;
+    return result;
+  };
+  // The buckets that are not verified yet; null when the state cannot be read (then no further session is started).
+  const open = () => {
+    try {
+      return status(root).buckets.filter((bucket) => !bucket.verified).length;
+    } catch {
+      return null;
     }
-    out(`Waiting for the ${limit.kind} limit to reset (${at.toISOString()}, plus a minute), then the manager continues from the saved state (wait ${waits + 1} of ${options.maxWaits}).`);
-    await sleep(Math.max(wait, 0));
-    result = await run(options);
+  };
+  if (!(perSession > 0)) return runWithWaits();
+  let before = open();
+  for (;;) {
+    const result = await runWithWaits();
+    if (result.exit !== 0) return result;
+    const after = open();
+    if (after === null || after === 0) return result;
+    if (hasStopReport(root)) {
+      out(`The manager stopped with a report (.claude/factory/report.md) and ${after} bucket(s) are not verified: no new session is started, read the report.`);
+      return result;
+    }
+    if (before !== null && after >= before) {
+      out(`The session finished no bucket (${after} not verified): no new session is started, so a stuck run does not loop. Read ${join(MANAGER_DIR)} and the state, then start again.`);
+      return { ...result, stalled: true };
+    }
+    out(`${after} bucket(s) left: starting the next session with a fresh context.`);
+    before = after;
   }
-  return result;
 }
 
 const HELP =`Starts the AI manager (/wk-run-factory) as one headless session, clean and without permission prompts.
@@ -221,6 +273,9 @@ const HELP =`Starts the AI manager (/wk-run-factory) as one headless session, cl
 
   --total-budget <usd> the budget of the whole run: a session may spend what is left of it (summed from usage.jsonl,
                        the sources step included), and none starts when under $0.50 is left (exit code 3)
+  --session-buckets <n> a session finishes at most n buckets and stops; the next one starts with a fresh context while buckets
+                       remain (also "managerSessionBuckets" in .claude/orchestrator.json). A session that finishes no bucket,
+                       or leaves a stop report, ends the run instead of looping. Default: no limit, one long session
   --no-wait            do not wait for a usage limit to reset and resume (the default waits)
   --max-waits <n>      how many times to wait and resume (default 3)
   --max-wait-hours <h> never wait for a reset further away than this (default 6; a weekly limit is longer)

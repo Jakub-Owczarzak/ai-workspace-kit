@@ -58,9 +58,9 @@ import { fileURLToPath } from 'node:url';
 import { borrowLocalFiles, budgetProblem, buildReport, bucketE2e, cleanCiLog, e2eCommand, handoffPath, handoffProblems, isProtectedBranch, planExcerpt, preflight, projectCommands, recordBaseline, writeFactoryText, writeReport } from './factory-guard.mjs';
 import { loadWorkflowConfig } from './workflow-config.mjs';
 import { designPairs, designWarnings, filesRead, listImages, onlyFilter, parseDesignLine, verifyReview } from './design-guard.mjs';
-import { SPEC_FILE, connectSources, saveSpec, specSummary } from './figma-spec.mjs';
+import { SPEC_FILE, connectSources, exportDesignReferences, parseNodesLine, parseSourcesLine, saveSpec, scopeSpec, specSummary, whyNotCovered } from './figma-spec.mjs';
 import { makeAutonomous, usageLimitIn, usageLimitStop } from './autonomy.mjs';
-import { CAPTURE_DIR, MAX_DEPTH, MAX_FOLLOW_UPS, MAX_TRIES, SAVED_DIR, captureResult, childPlan, ensureExcluded, iconsInSources, iconsMissingFromPlan, isSparse, loadSources, publishCaptures, retrievalPrompt, validateCapture, writeCapture } from './mcp-capture.mjs';
+import { CAPTURE_DIR, MAX_DEPTH, MAX_FOLLOW_UPS, MAX_TRIES, SAVED_DIR, captureResult, childPlan, ensureExcluded, iconsInSources, iconsMissingFromPlan, isSparse, loadSources, publishCaptures, retrievalPrompt, reuseSources, validateCapture, writeCapture } from './mcp-capture.mjs';
 
 const FACTORY_DIR = join('.claude', 'factory');
 const MAX_FIX_ROUNDS = 3;
@@ -324,7 +324,12 @@ export function loadOrchestratorConfig(root) {
   // .claude/factory/usage.jsonl) has cost that much. Each worker also has its own cap; this is the cap of the run.
   const budgetUsd = data?.budgetUsd;
   if (budgetUsd !== undefined && !(Number(budgetUsd) > 0)) problems.push('.claude/orchestrator.json, "budgetUsd" must be a number of dollars above 0.');
-  return { workers, limits, autonomy: autonomy === 'full' ? 'full' : 'off', carryLocalFiles: data?.carryLocalFiles === true, commitDesignSources: data?.commitDesignSources === true, budgetUsd: Number(budgetUsd) > 0 ? Number(budgetUsd) : null, problems };
+  // `"sourcesVia": "rest"`: a node the MCP server answers with an outline only is not asked for part by part when the Figma REST
+  // spec (design/figma-spec.json, saved when FIGMA_TOKEN is set) holds it: the REST spec carries the own values of every node.
+  // Off by default ("mcp"): the sources step is unchanged.
+  const sourcesVia = data?.sourcesVia;
+  if (sourcesVia !== undefined && !['rest', 'mcp'].includes(sourcesVia)) problems.push('.claude/orchestrator.json, "sourcesVia" must be "rest" or "mcp" (the default).');
+  return { workers, limits, autonomy: autonomy === 'full' ? 'full' : 'off', carryLocalFiles: data?.carryLocalFiles === true, commitDesignSources: data?.commitDesignSources === true, sourcesVia: sourcesVia === 'rest' ? 'rest' : 'mcp', reuseSources: data?.reuseSources !== false, budgetUsd: Number(budgetUsd) > 0 ? Number(budgetUsd) : null, problems };
 }
 
 // ---- Clean start -----------------------------------------------------------------------------------------------
@@ -466,17 +471,71 @@ function programProblems(workers, root) {
 // MCP sources (scripts/mcp-capture.mjs) to the builder.
 const workerFor = (workers, role) => workers[role] ?? (role === 'fixer' || role === 'sources' ? workers.builder : role === 'writer' ? (workers.reviewer ?? workers.builder) : undefined);
 
+const scopeNotes = new Set();
+const nodeOfCall = (call) => (call.args?.nodeId ? String(call.args.nodeId).replace('-', ':') : null);
+
+/**
+ * The saved design cut to the nodes a bucket lists (`- Design nodes:`): the spec under them, and the ids that decide which saved
+ * calls are listed. Null (the whole design is listed) when none of the ids is in the saved design. A listed id that is not
+ * there is reported through `note`.
+ */
+function designScope(root, nodes, note) {
+  let spec = null;
+  try {
+    spec = JSON.parse(readFileSync(join(root, SPEC_FILE), 'utf8'));
+  } catch {
+    // No readable spec: only the saved calls are scoped.
+  }
+  const scoped = spec ? scopeSpec(spec, nodes) : null;
+  const callNodes = new Set();
+  const dir = join(root, SAVED_DIR);
+  if (existsSync(dir)) {
+    for (const name of readdirSync(dir)) {
+      try {
+        for (const call of JSON.parse(readFileSync(join(dir, name, 'index.json'), 'utf8')).calls) if (nodeOfCall(call)) callNodes.add(nodeOfCall(call));
+      } catch {
+        // An unreadable index is reported where it is listed.
+      }
+    }
+  }
+  const missing = nodes.filter((id) => !scoped?.found.includes(id) && !callNodes.has(id));
+  if (missing.length === nodes.length) {
+    note(`"Design nodes" lists ${nodes.join(', ')}, and none of them is in the saved design: this bucket gets all the saved values.`);
+    return null;
+  }
+  if (missing.length) note(`"Design nodes" lists ${missing.join(', ')}, which ${missing.length === 1 ? 'is' : 'are'} not in the saved design: check the node ids of this bucket.`);
+  note(`The prompts of this bucket carry only the saved design under ${nodes.join(', ')}; the rest stays on disk.`);
+  return { nodes, scoped, ids: new Set([...(scoped?.ids ?? []), ...nodes]) };
+}
+
+/** The saved calls a scoped bucket is shown: those of its nodes, those that name no node (variables and the like), and the parts of a kept outline. */
+function callsInScope(calls, ids) {
+  const kept = new Set(calls.filter((call) => nodeOfCall(call) === null || ids.has(nodeOfCall(call))).map((call) => call.file));
+  for (let grew = true; grew;) {
+    grew = false;
+    for (const call of calls) {
+      if (!kept.has(call.file) && call.parent && kept.has(call.parent)) {
+        kept.add(call.file);
+        grew = true;
+      }
+    }
+  }
+  return calls.filter((call) => kept.has(call.file));
+}
+
 /**
  * What the script saved from the design tool before the run (scripts/figma-spec.mjs: design/figma-spec.json, and
  * scripts/mcp-capture.mjs: design/sources/<server>/), as the text of a worker's prompt, or '' when nothing was saved.
  * The prompt names the files and lists every text style with its exact numbers; the raw results stay in their files.
  */
-export function savedSourcesText(root) {
+export function savedSourcesText(root, { nodes = null, note = () => {} } = {}) {
+  // `- Design nodes:` of the bucket: only the design under those nodes is listed. Nothing is deleted: the rest stays on disk.
+  const scope = nodes?.length ? designScope(root, nodes, note) : null;
   const lines = [];
   const specPath = join(root, SPEC_FILE);
   if (existsSync(specPath)) {
     try {
-      lines.push(`- ${SPEC_FILE.replaceAll('\\', '/')} holds the exact values of the design: every node's size and position (relative to its parent) and every text style.`, specSummary(JSON.parse(readFileSync(specPath, 'utf8'))));
+      lines.push(`- ${SPEC_FILE.replaceAll('\\', '/')} holds the exact values of the design: every node's size and position (relative to its parent) and every text style.${scope?.scoped ? ` This prompt lists only the text styles used under the nodes of this bucket (${scope.nodes.join(', ')}); the file holds the whole design, find any other node there by its id.` : ''}`, specSummary(scope?.scoped ? scope.scoped.spec : JSON.parse(readFileSync(specPath, 'utf8'))));
     } catch {
       lines.push(`- ${SPEC_FILE.replaceAll('\\', '/')} could not be read: say so on a \`Notes:\` line of your handoff.`);
     }
@@ -488,7 +547,9 @@ export function savedSourcesText(root) {
       if (!existsSync(indexPath)) continue;
       try {
         const index = JSON.parse(readFileSync(indexPath, 'utf8'));
-        lines.push(`- ${SAVED_DIR.replaceAll('\\', '/')}/${name}/ holds the raw results of the ${name} server, exactly as it returned them (search them with Grep, do not read a whole file unless you need it):`, ...index.calls.map((call) => `  - ${call.file} (${call.chars} characters): ${call.tool} ${JSON.stringify(call.args)}${call.sparse ? ` — ONLY AN OUTLINE (positions and sizes, no fills or text styles): the values of its parts are in ${(call.children ?? []).join(', ') || 'no file'}; this node's own fill, padding, radius and border are NOT saved, so never guess them: put the missing value on a \`Notes:\` line of your handoff` : ''}${call.skippedParts?.length ? ` Of its repeated parts only the first of each name was asked for (${[...new Set(call.skippedParts.map((part) => part.name))].join(', ')}); the others have the same structure and values, and their text is in the reference images.` : ''}`));
+          const shown = scope ? callsInScope(index.calls, scope.ids) : index.calls;
+          const left = index.calls.filter((call) => !shown.includes(call));
+        lines.push(`- ${SAVED_DIR.replaceAll('\\', '/')}/${name}/ holds the raw results of the ${name} server, exactly as it returned them (search them with Grep, do not read a whole file unless you need it)${left.length ? `. ${left.length} saved file(s) are not listed because they belong to other nodes of the design than this bucket's (${left.map((call) => call.file).join(', ')}); read one only if this bucket really needs it` : ''}:`, ...shown.map((call) => `  - ${call.file} (${call.chars} characters): ${call.tool} ${JSON.stringify(call.args)}${call.sparse ? ` — ONLY AN OUTLINE (positions and sizes, no fills or text styles): ${call.ownValuesSaved ? `the values of the node and every part of it (fill, stroke, effects, radius, padding, text styles) are in ${call.ownValuesFrom ?? 'design/figma-spec.json'}, read that node there` : `the values of its parts are in ${(call.children ?? []).join(', ') || 'no file'}; this node's own fill, padding, radius and border are NOT saved, so never guess them`}: put the missing value on a \`Notes:\` line of your handoff` : ''}${call.skippedParts?.length ? ` Of its repeated parts only the first of each name was asked for (${[...new Set(call.skippedParts.map((part) => part.name))].join(', ')}); the others have the same structure and values, and their text is in the reference images.` : ''}`));
       } catch {
         lines.push(`- ${SAVED_DIR.replaceAll('\\', '/')}/${name}/index.json could not be read: say so on a \`Notes:\` line of your handoff.`);
       }
@@ -961,7 +1022,8 @@ async function run({ root, env, out, pushApproved, sourcesOnly = false, ghComman
     if (connected.ok === false) return stop(connected.reason, '', `What to do next: ${connected.next}`);
     if (connected.ok) {
       const saved = saveSpec(root, connected);
-      state.sources = { spec: saved.spec, fileKey: connected.spec.source.fileKey, readAt: connected.spec.source.fetchedAt };
+      // `version` and `lastModified` come with the REST answer: they prove a saved copy of the file is still the file (reuseSources).
+      state.sources = { spec: saved.spec, fileKey: connected.spec.source.fileKey, readAt: connected.spec.source.fetchedAt, version: connected.spec.source.version, lastModified: connected.spec.source.lastModified };
       writeState(root, state);
       out(`Design values read from Figma: ${saved.spec} (${connected.spec.textStyles.length} text styles).`);
       keepOutOfGit(['design/figma-spec.json']);
@@ -974,6 +1036,21 @@ async function run({ root, env, out, pushApproved, sourcesOnly = false, ghComman
   // that fails twice stops the run once, before any bucket. A project without the file skips this.
   const declared = loadSources(root);
   if (declared.problems.length) return stop(`Sources: ${declared.problems[0]}`, declared.problems.join('\n'), 'What to do next: fix .claude/sources.json, then start the script again.');
+  // `reuseSources` (on unless `"reuseSources": false`): a fresh worktree copies the saved sources of another worktree of the
+  // repository instead of asking the design server again, when the Figma file is at the version they were captured at (the version
+  // comes with the REST answer, so this needs FIGMA_TOKEN and the Sources line of the plan: without them nothing is copied). It
+  // says why when it cannot reuse.
+  if (orchestrator.reuseSources && declared.sources.length && !state.mcpSources) {
+    const reuse = reuseSources(root, declared.sources, { fileKey: state.sources?.fileKey, version: state.sources?.version });
+    if (reuse.reused) {
+      state.mcpSources = { dirs: reuse.dirs, at: new Date().toISOString(), outlines: reuse.outlines, reusedFrom: reuse.from };
+      writeState(root, state);
+      keepOutOfGit(['design/sources/']);
+      out(`Sources: reused the saved sources of ${reuse.from} (Figma version ${state.sources.version}): no design server call was made.`);
+    } else if (!reuse.quiet) {
+      out(`Sources: another worktree could have been reused, but nothing was: ${reuse.reason}. The sources are captured as usual.`);
+    }
+  }
   if (declared.sources.length && !state.mcpSources) {
     const worker = workerFor(orchestrator.workers, 'sources');
     const flavor = isClaudeWorker(worker) ? 'claude' : /opencode/i.test(`${worker.tool} ${worker.command[0]}`) ? 'opencode' : 'other';
@@ -982,7 +1059,7 @@ async function run({ root, env, out, pushApproved, sourcesOnly = false, ghComman
     const withServer = (source) => {
       if (flavor === 'claude' && worker.cleanStart !== false) {
         const options = worker.cleanStart && typeof worker.cleanStart === 'object' ? worker.cleanStart : {};
-        return { ...worker, cleanStart: { ...options, mcp: { ...(options.mcp ?? {}), [source.name]: { type: 'http', url: source.url } } } };
+        return { ...worker, cleanStart: { ...options, mcp: { ...(options.mcp ?? {}), [source.server ?? source.name]: { type: 'http', url: source.url } } } };
       }
       if (flavor === 'opencode') {
         let content = {};
@@ -991,7 +1068,7 @@ async function run({ root, env, out, pushApproved, sourcesOnly = false, ghComman
         } catch {
           // An unreadable setting is replaced: the call needs the server.
         }
-        content.mcp = { ...(content.mcp ?? {}), servers: { ...(content.mcp?.servers ?? {}), [source.name]: { type: 'remote', url: source.url } } };
+        content.mcp = { ...(content.mcp ?? {}), servers: { ...(content.mcp?.servers ?? {}), [source.server ?? source.name]: { type: 'remote', url: source.url } } };
         return { ...worker, env: { ...worker.env, OPENCODE_CONFIG_CONTENT: JSON.stringify(content) } };
       }
       return worker;
@@ -1045,13 +1122,31 @@ async function run({ root, env, out, pushApproved, sourcesOnly = false, ghComman
           out(`Sources: ${source.name} ${call.tool} try ${attempt} of ${MAX_TRIES} failed: ${outcome.problem}`);
         }
         if (outcome.text === undefined) {
-          return stop(`Sources: ${source.name} ${call.tool} (${call.file}) failed ${MAX_TRIES} times: ${outcome.problem}`, `Worker logs: ${join(FACTORY_DIR, 'logs')} (sources-${source.name}-*).`, `What to do next: check that the ${source.name} server is reachable and logged in for the ${worker.tool} worker (Claude Code: run claude, /mcp, Authenticate; OpenCode: opencode mcp auth ${source.name}), then start the script again. The calls already captured are kept.`);
+          return stop(`Sources: ${source.name} ${call.tool} (${call.file}) failed ${MAX_TRIES} times: ${outcome.problem}`, `Worker logs: ${join(FACTORY_DIR, 'logs')} (sources-${source.name}-*).`, `What to do next: check that the ${source.server ?? source.name} server is reachable and logged in for the ${worker.tool} worker (Claude Code: run claude, /mcp, Authenticate; OpenCode: opencode mcp auth ${source.server ?? source.name}), then start the script again. The calls already captured are kept.`);
         }
         const record = writeCapture(root, source.name, call, outcome.text);
         // A design node the server calls too large comes back as an outline without fills or text styles. It is not a source
         // of values: the script asks for each part of it on its own (one call each) and stops, once and before any bucket,
         // when that is not possible. The outline itself is kept as returned and marked in the index.
-        if (isSparse(outcome.text, call.tool)) {
+        const restOn = isSparse(outcome.text, call.tool) && orchestrator.sourcesVia === 'rest';
+        const restSpec = restOn && existsSync(join(root, SPEC_FILE)) ? (() => {
+          try {
+            return JSON.parse(readFileSync(join(root, SPEC_FILE), 'utf8'));
+          } catch {
+            return null;
+          }
+        })() : null;
+        const notCovered = !restOn ? null : restSpec ? whyNotCovered(restSpec, call.args?.nodeId, call.args?.fileKey) : `there is no readable ${SPEC_FILE.replaceAll('\\', '/')} (FIGMA_TOKEN and the Sources line of the plan make it)`;
+        if (restOn && notCovered === null) {
+          // The REST spec holds this node with every part and its own values: no part-by-part calls, and the index says where the
+          // values are.
+          record.sparse = true;
+          record.children = [];
+          record.ownValuesSaved = true;
+          record.ownValuesFrom = SPEC_FILE.replaceAll('\\', '/');
+          out(`Sources: ${call.file} is only an outline, and ${record.ownValuesFrom} (Figma REST) holds the node with its own values: its parts are not asked for.`);
+        } else if (isSparse(outcome.text, call.tool)) {
+          if (notCovered) out(`Sources: "sourcesVia" is "rest", but ${notCovered}: the parts of ${call.file} are asked for one by one through MCP.`);
           const used = (state.followUps[source.name] ?? []).length;
           const plan = (call.depth ?? 0) >= MAX_DEPTH ? { calls: [], skipped: [] } : childPlan(outcome.text, call, new Set(source.calls.map((other) => other.file)));
           const children = plan.calls;
@@ -1073,8 +1168,8 @@ async function run({ root, env, out, pushApproved, sourcesOnly = false, ghComman
         out(`Sources: ${source.name} ${call.tool} captured (${outcome.text.length} characters) as ${call.file}.`);
       }
     }
-    const published = publishCaptures(root, declared.sources, state.captures, { workerTool: worker.tool });
-    const outlines = Object.entries(state.captures).filter(([, record]) => record.sparse).map(([key]) => key.split(':').slice(1).join(':'));
+    const published = publishCaptures(root, declared.sources, state.captures, { workerTool: worker.tool, figma: state.sources?.version ? { fileKey: state.sources.fileKey, version: state.sources.version, lastModified: state.sources.lastModified } : null });
+    const outlines = Object.entries(state.captures).filter(([, record]) => record.sparse && !record.ownValuesSaved).map(([key]) => key.split(':').slice(1).join(':'));
     state.mcpSources = { dirs: published, at: new Date().toISOString(), outlines };
     writeState(root, state);
     out(`Sources saved under ${published.join(', ')}.`);
@@ -1128,6 +1223,12 @@ async function run({ root, env, out, pushApproved, sourcesOnly = false, ghComman
     // pairs each screenshot with the reference of the same viewport and theme, and the review must compare every pair
     // (scripts/design-guard.mjs); the written spec is checked against the references too.
     const designLine = parseDesignLine(planExcerpt(planText, id));
+    // `- Design images: 28:11 = mobile-360-dark, ...`: reference images the plan asks to be exported from Figma are created here, before
+    // they are looked for, so a plan that starts from a Figma link needs no hand-made design pack. Images that are there are kept.
+    const referenceEnv = { ...process.env, ...env };
+    const exportedRefs = await exportDesignReferences({ root, dir: designLine?.dir, blockText: planExcerpt(planText, id), fileKey: state.sources?.fileKey ?? parseSourcesLine(planText)?.fileKey, env: referenceEnv, apiBase: referenceEnv.FIGMA_API_BASE });
+    if (!exportedRefs.ok) return stop(`Bucket ${id}: ${exportedRefs.reason}`, '', `What to do next: ${exportedRefs.next}`);
+    if (exportedRefs.created.length) out(`Bucket ${id}: exported ${exportedRefs.created.length} reference image(s) from Figma into ${designLine.dir}: ${exportedRefs.created.join(', ')}.`);
     const designRefs = designLine ? listImages(join(root, designLine.dir)) : [];
     const designDocs = designLine
       ? [...['README.md'].map((name) => join(root, designLine.dir, name)).filter((file) => existsSync(file)).map((file) => ({ file: `${designLine.dir}/${basename(file)}`, text: readFileSync(file, 'utf8') })), { file: 'PLAN.md', text: planExcerpt(planText, id) }]
@@ -1186,7 +1287,15 @@ async function run({ root, env, out, pushApproved, sourcesOnly = false, ghComman
       // What the user answered to an earlier "blocked" question of this bucket (a plain text file the user writes).
       const answerFile = join(root, FACTORY_DIR, 'answers', `${String(id).replace(/[^\w.-]+/g, '-')}.md`);
       const answers = !READ_ONLY_ROLES.has(role) && existsSync(answerFile) ? readFileSync(answerFile, 'utf8').trim() : '';
-      const savedSources = savedSourcesText(root);
+      const savedSources = savedSourcesText(root, {
+        nodes: parseNodesLine(planExcerpt(planText, id)),
+        note: (text) => {
+          // Said once per bucket, not once per worker call.
+          if (scopeNotes.has(`${root}|${id}|${text}`)) return;
+          scopeNotes.add(`${root}|${id}|${text}`);
+          out(`Bucket ${id}: ${text}`);
+        },
+      });
       const prompt = [
         `# Factory worker task: ${task.split('\n')[0]}`,
         '',

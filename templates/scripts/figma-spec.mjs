@@ -10,9 +10,12 @@
 // A plan without that line is untouched.
 //
 // Usage: node scripts/figma-spec.mjs [project root]     (needs the FIGMA_TOKEN environment variable)
-import { mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
+//        node scripts/figma-spec.mjs design-images --bucket <id> [--root <dir>]   export the `Design images:` of a bucket
+import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { dirname, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { parseDesignLine } from './design-guard.mjs';
+import { planExcerpt } from './factory-guard.mjs';
 
 export const SPEC_FILE = join('design', 'figma-spec.json');
 export const RAW_FILE = join('.claude', 'factory', 'figma-raw.json');
@@ -68,6 +71,121 @@ const textOf = (node) => {
 
 const drop = (object) => Object.fromEntries(Object.entries(object).filter(([, value]) => value !== undefined));
 
+/**
+ * Whether a saved spec (design/figma-spec.json, parsed) holds the node with this id, with its whole subtree: the REST answer
+ * for a node always carries every descendant, so a node found in the spec has all its own values saved. The id may use a dash.
+ */
+export function specCovers(spec, nodeId, fileKey) {
+  return whyNotCovered(spec, nodeId, fileKey) === null;
+}
+
+/**
+ * Null when the spec holds the node (and, when `fileKey` is given, is the spec of that file); otherwise a short reason a person
+ * can read: the same node id in another Figma file is not the same node.
+ */
+export function whyNotCovered(spec, nodeId, fileKey) {
+  const wanted = String(nodeId ?? '').replace('-', ':');
+  if (!wanted) return 'the call names no node id';
+  if (!Array.isArray(spec?.frames) || !spec.frames.length) return 'the saved spec holds no nodes';
+  if (fileKey && spec.source?.fileKey && spec.source.fileKey !== fileKey) return `the saved spec is of another Figma file (${spec.source.fileKey}, the call asks for ${fileKey})`;
+  const seen = (node) => node.id === wanted || (node.children ?? []).some(seen);
+  return spec.frames.some(seen) ? null : `node ${wanted} is not in the saved spec (add it to the Sources line of the plan)`;
+}
+
+/**
+ * The `- Design nodes: 72:18550, 72:19001` line of a bucket block: the node ids of the design this bucket uses (ids of the Sources
+ * line of the plan, or below them). Null when the block has no such line, or says `all`: the bucket then gets the whole design.
+ */
+export function parseNodesLine(blockText) {
+  const line = String(blockText ?? '').split(/\r?\n/).find((item) => /^\s*-\s*Design nodes:/i.test(item));
+  if (!line) return null;
+  const body = line.replace(/^\s*-\s*Design nodes:\s*/i, '');
+  if (/^\W*all\b/i.test(body)) return null;
+  const ids = [...body.matchAll(/\d+[:-]\d+/g)].map((found) => found[0].replace('-', ':'));
+  return ids.length ? [...new Set(ids)] : null;
+}
+
+const styleKey = (text) => [text.fontFamily, text.fontWeight, text.fontSize, text.lineHeightPx, text.letterSpacingPx, text.textCase ?? ''].join('|');
+const findNode = (nodes, id) => {
+  for (const node of nodes ?? []) {
+    if (node.id === id) return node;
+    const inner = findNode(node.children, id);
+    if (inner) return inner;
+  }
+  return null;
+};
+const idsUnder = (node, into) => {
+  into.add(node.id);
+  for (const child of node.children ?? []) idsUnder(child, into);
+  return into;
+};
+
+/**
+ * The saved spec (parsed) cut down to the nodes `wanted` (each with everything below it): the text styles are those used inside
+ * them, counted inside them. Returns { spec, ids, found, missing }: `ids` is every node id inside the cut, `missing` the wanted
+ * ids the spec does not hold. The file on disk is not touched.
+ */
+export function scopeSpec(spec, wanted) {
+  const found = [];
+  const missing = [];
+  for (const id of wanted) {
+    const node = findNode(spec?.frames, id);
+    if (node) found.push(node);
+    else missing.push(id);
+  }
+  const ids = new Set();
+  const used = new Map();
+  const walk = (node) => {
+    if (node.text) {
+      const entry = used.get(styleKey(node.text)) ?? { uses: 0, nodes: [] };
+      entry.uses += 1;
+      if (entry.nodes.length < 5) entry.nodes.push(node.id);
+      used.set(styleKey(node.text), entry);
+    }
+    for (const child of node.children ?? []) walk(child);
+  };
+  for (const node of found) {
+    idsUnder(node, ids);
+    walk(node);
+  }
+  const textStyles = (spec?.textStyles ?? []).filter((style) => used.has(styleKey(style))).map((style) => ({ ...style, ...used.get(styleKey(style)) })).sort((a, b) => b.uses - a.uses);
+  return { spec: { ...spec, frames: found, textStyles }, ids, found: found.map((node) => node.id), missing };
+}
+
+const visibleOnly = (list) => (list ?? []).filter((item) => item.visible !== false);
+
+/** The first visible fill that is not a plain colour: a gradient with its stops, or an image (only that it is one), else undefined. */
+const otherFill = (node) => {
+  const fill = visibleOnly(node.fills)[0];
+  if (!fill || fill.type === 'SOLID') return undefined;
+  if (String(fill.type).startsWith('GRADIENT')) {
+    return { type: fill.type, stops: (fill.gradientStops ?? []).map((stop) => ({ position: round(stop.position, 4), color: hex(stop.color, (fill.opacity ?? 1) * (stop.color.a ?? 1)) })) };
+  }
+  return { type: fill.type };
+};
+
+/** The visible solid border: colour, weight, where it sits (INSIDE, CENTER, OUTSIDE), and per-side weights when they differ. */
+const strokeOf = (node) => {
+  const stroke = visibleOnly(node.strokes).find((item) => item.type === 'SOLID' && item.color);
+  if (!stroke) return undefined;
+  const sides = ['Top', 'Right', 'Bottom', 'Left'].map((side) => node.individualStrokeWeights?.[side.toLowerCase()]);
+  const uneven = sides.every((value) => typeof value === 'number') && new Set(sides).size > 1;
+  return drop({
+    color: hex(stroke.color, (stroke.opacity ?? 1) * (stroke.color.a ?? 1)),
+    weight: round(node.strokeWeight),
+    align: node.strokeAlign,
+    weights: uneven ? { top: round(sides[0]), right: round(sides[1]), bottom: round(sides[2]), left: round(sides[3]) } : undefined,
+  });
+};
+
+/** Shadows and blurs, visible ones only, in the order Figma paints them. */
+const effectsOf = (node) => visibleOnly(node.effects).map((effect) => {
+  if (effect.type === 'DROP_SHADOW' || effect.type === 'INNER_SHADOW') {
+    return drop({ type: effect.type, color: effect.color ? hex(effect.color, effect.color.a ?? 1) : undefined, x: round(effect.offset?.x ?? 0), y: round(effect.offset?.y ?? 0), blur: round(effect.radius ?? 0), spread: round(effect.spread ?? 0) });
+  }
+  return { type: effect.type, radius: round(effect.radius ?? 0) };
+});
+
 const convert = (node, parentBox, styles) => {
   const box = node.absoluteBoundingBox;
   const out = { id: node.id, name: node.name, type: node.type };
@@ -90,7 +208,15 @@ const convert = (node, parentBox, styles) => {
   const fill = solidFill(node);
   if (fill && node.type !== 'TEXT') out.fill = fill;
   if (node.type === 'TEXT' && fill) out.text.color = fill;
+  const gradientOrImage = otherFill(node);
+  if (gradientOrImage) out.fillOther = gradientOrImage;
+  const stroke = strokeOf(node);
+  if (stroke) out.stroke = stroke;
+  const effects = effectsOf(node);
+  if (effects.length) out.effects = effects;
   if (typeof node.cornerRadius === 'number' && node.cornerRadius > 0) out.cornerRadius = round(node.cornerRadius);
+  const corners = node.rectangleCornerRadii;
+  if (Array.isArray(corners) && corners.length === 4 && new Set(corners).size > 1) out.cornerRadii = corners.map((value) => round(value));
   if (typeof node.opacity === 'number' && node.opacity < 1) out.opacity = round(node.opacity);
   if (node.layoutMode && node.layoutMode !== 'NONE') {
     out.layout = drop({
@@ -114,7 +240,7 @@ export function buildSpec({ fileKey, nodes, answer, fetchedAt = new Date().toISO
   const styles = new Map();
   const frames = nodes.map((id) => convert(answer.nodes[id].document, null, styles));
   return {
-    source: { tool: 'figma-rest-api', fileKey, fileName: answer.name, nodes, fetchedAt },
+    source: { tool: 'figma-rest-api', fileKey, fileName: answer.name, nodes, fetchedAt, ...drop({ version: answer.version, lastModified: answer.lastModified }) },
     units: {
       length: 'px',
       letterSpacing: 'px, as Figma renders it. The Figma UI and the variables API show letter spacing as a percent of the font size; this file holds the computed pixels.',
@@ -127,11 +253,110 @@ export function buildSpec({ fileKey, nodes, answer, fetchedAt = new Date().toISO
 }
 
 const explain = (status, body) => {
-  if (status === 403) return 'Figma rejected the token (403): it is wrong, expired, or has no access to this file.';
+  if (status === 403 || status === 401) return `Figma rejected the token (${status}): it is wrong, expired, or has no access to this file.`;
   if (status === 404) return 'Figma says the file or a node was not found (404): check the file key and node ids in the Sources line.';
   if (status === 429) return 'Figma rate limit (429): wait a minute and start the script again.';
   return `Figma answered ${status}${body ? `: ${String(body).slice(0, 200)}` : ''}.`;
 };
+
+// The rule of design-guard.mjs for the name of a reference image (device, width, theme): an image with another name is silently
+// ignored there, so a name that does not fit is refused here.
+const REFERENCE_NAME = /(?:^|[-_.])(web|desktop|phone|mobile|tablet)[-_]?(\d{3,4})[-_](light|dark)$/i;
+const isPng = (bytes) => bytes.length > 8 && bytes.readUInt32BE(0) === 0x89504e47;
+
+/**
+ * The `- Design images: 28:11 = mobile-360-dark, 30:275 = mobile-360-light` line of a bucket block: the Figma node to export and the
+ * name of the reference image it becomes in the bucket's `Design:` folder (`.png` is added). Null when the block has no such line.
+ * Returns { images: [{ node, name }], problems }: a part that is not `<node id> = <name>`, a name the design guard would not
+ * recognise, or a name used twice is a problem.
+ */
+export function parseImagesLine(blockText) {
+  const line = String(blockText ?? '').split(/\r?\n/).find((item) => /^\s*-\s*Design images:/i.test(item));
+  if (!line) return null;
+  const images = [];
+  const problems = [];
+  for (const part of line.replace(/^\s*-\s*Design images:\s*/i, '').split(/[;,]/).map((item) => item.trim()).filter(Boolean)) {
+    const found = part.match(/^(\d+[:-]\d+)\s*(?:=>|->|=)\s*([\w.-]+?)(?:\.png)?$/i);
+    if (!found) problems.push(`"${part}" is not "<node id> = <image name>"`);
+    else if (!REFERENCE_NAME.test(found[2])) problems.push(`"${found[2]}" does not end in <device>-<width>-<theme> (device: web, desktop, phone, mobile or tablet; theme: light or dark), so the design guard would ignore it`);
+    else if (images.some((item) => item.name.toLowerCase() === found[2].toLowerCase())) problems.push(`"${found[2]}" is used for two nodes`);
+    else images.push({ node: found[1].replace('-', ':'), name: found[2] });
+  }
+  if (!images.length && !problems.length) problems.push('the line names no image');
+  return { images, problems };
+}
+
+/**
+ * Exports the nodes as PNGs at scale 1 (the size of the frame) with GET /v1/images/:key, and downloads them. No model is involved.
+ * Returns { files: [{ node, name, bytes }], failed: [{ node, reason }] }. Throws an Error whose message names the cause, like
+ * fetchNodes. The download link is Figma's storage: the token is not sent to it.
+ */
+export async function fetchReferenceImages({ fileKey, images, token, fetchImpl = globalThis.fetch, apiBase = API }) {
+  if (typeof fetchImpl !== 'function') throw new Error('This Node.js has no fetch: use Node 18 or newer.');
+  const url = `${apiBase}/images/${encodeURIComponent(fileKey)}?ids=${images.map((item) => encodeURIComponent(item.node)).join(',')}&format=png&scale=1`;
+  let response;
+  try {
+    response = await fetchImpl(url, { headers: { 'X-Figma-Token': token } });
+  } catch (error) {
+    throw new Error(`Could not reach Figma (${error.message}).`);
+  }
+  if (!response.ok) throw new Error(explain(response.status, await response.text().catch(() => '')));
+  const answer = await response.json();
+  if (answer.err) throw new Error(`Figma could not export the images: ${answer.err}.`);
+  const files = [];
+  const failed = [];
+  for (const item of images) {
+    const link = answer.images?.[item.node];
+    if (!link) {
+      failed.push({ node: item.node, reason: 'Figma could not render this node (is the id right, and is the node visible?)' });
+      continue;
+    }
+    try {
+      const got = await fetchImpl(link);
+      if (!got.ok) {
+        failed.push({ node: item.node, reason: `the download answered ${got.status}` });
+        continue;
+      }
+      const bytes = Buffer.from(await got.arrayBuffer());
+      if (isPng(bytes)) files.push({ ...item, bytes });
+      else failed.push({ node: item.node, reason: 'the download is not a PNG' });
+    } catch (error) {
+      failed.push({ node: item.node, reason: `the download failed (${error.message})` });
+    }
+  }
+  return { files, failed };
+}
+
+/**
+ * Creates the reference images of a bucket that are not in its `Design:` folder yet, from its `Design images:` line, so a plan that
+ * starts from a Figma link needs no hand-made design pack. An image that is there is never overwritten. A bucket without the
+ * line is untouched. Returns { ok: true, created: [names] } or { ok: false, reason, next }; when some nodes fail, the ones that
+ * worked are still saved (the next start asks only for the missing ones).
+ */
+export async function exportDesignReferences({ root, dir, blockText, fileKey, env = process.env, fetchImpl, apiBase }) {
+  const parsed = parseImagesLine(blockText);
+  if (!parsed) return { ok: true, created: [] };
+  if (parsed.problems.length) return { ok: false, reason: `Design images: ${parsed.problems[0]}.`, next: 'Fix the "Design images:" line of the bucket (<node id> = <device>-<width>-<theme>, for example 28:11 = mobile-360-dark), then start the script again.' };
+  if (!dir) return { ok: false, reason: 'Design images: the bucket has a "Design images:" line but no "Design:" line to say which folder they go in.', next: 'Add a "Design: <folder>" line to the bucket, then start the script again.' };
+  const base = resolve(root);
+  const folder = resolve(base, dir);
+  if (folder !== base && !folder.startsWith(base + sep)) return { ok: false, reason: `Design images: the folder ${dir} is outside the project.`, next: 'Use a folder inside the project, then start the script again.' };
+  const missing = parsed.images.filter((item) => !existsSync(join(folder, `${item.name}.png`)));
+  if (!missing.length) return { ok: true, created: [] };
+  if (!fileKey) return { ok: false, reason: 'Design images: no Figma file is named.', next: 'Add a "- Sources: figma <fileKey> nodes <id>, <id>" line to the plan, or put the images in the folder yourself, then start the script again.' };
+  const token = env[TOKEN_ENV];
+  if (!token) return { ok: false, reason: `Design images: the bucket needs ${missing.length} reference image(s) from Figma, but the ${TOKEN_ENV} environment variable is not set.`, next: `Set ${TOKEN_ENV} (a Figma personal access token, scope file_content:read) for this terminal, or put the images in ${dir} yourself, then start the script again. The factory never prints or stores the token.` };
+  let result;
+  try {
+    result = await fetchReferenceImages({ fileKey, images: missing, token, fetchImpl, apiBase });
+  } catch (error) {
+    return { ok: false, reason: `Design images: ${error.message}`, next: 'Check the token and the file key, then start the script again. Images already in the folder are kept.' };
+  }
+  mkdirSync(folder, { recursive: true });
+  for (const file of result.files) writeFileSync(join(folder, `${file.name}.png`), file.bytes);
+  if (result.failed.length) return { ok: false, reason: `Design images: ${result.failed.map((item) => `${item.node}: ${item.reason}`).join('; ')}.`, next: 'Fix the node ids of the "Design images:" line (the ones that worked are saved), then start the script again.' };
+  return { ok: true, created: result.files.map((file) => `${file.name}.png`) };
+}
 
 /** GET /v1/files/:key/nodes for the given ids. Throws an Error whose message names the cause. */
 export async function fetchNodes({ fileKey, nodes, token, fetchImpl = globalThis.fetch, apiBase = API }) {
@@ -205,7 +430,48 @@ export function specSummary(spec) {
   return lines.join('\n');
 }
 
+/**
+ * `node scripts/figma-spec.mjs design-images --bucket <id> [--root <dir>]`: the export of the `Design images:` line of one bucket
+ * (exportDesignReferences), for a manager that does not run the driver's bucket loop. Exit 0: the images are there (or the bucket
+ * asks for none); 1: they could not be exported (the reason and the fix are printed); 2: no bucket given.
+ */
+export async function designImagesCommand(argv, env = process.env) {
+  const value = (flag) => (argv.includes(flag) ? argv[argv.indexOf(flag) + 1] : undefined);
+  const root = resolve(value('--root') ?? '.');
+  const bucket = value('--bucket');
+  if (!bucket) {
+    console.error('design-images needs --bucket <id>');
+    return 2;
+  }
+  let planText;
+  try {
+    planText = readFileSync(join(root, 'PLAN.md'), 'utf8');
+  } catch {
+    console.error(`There is no PLAN.md in ${root}.`);
+    return 1;
+  }
+  const block = planExcerpt(planText, bucket);
+  let fileKey = parseSourcesLine(planText)?.fileKey;
+  try {
+    fileKey = JSON.parse(readFileSync(join(root, '.claude', 'factory', 'driver-state.json'), 'utf8')).sources?.fileKey ?? fileKey;
+  } catch {
+    // No run state yet: the plan's Sources line names the file.
+  }
+  const dir = parseDesignLine(block)?.dir;
+  const result = await exportDesignReferences({ root, dir, blockText: block, fileKey, env, apiBase: env.FIGMA_API_BASE });
+  if (!result.ok) {
+    console.error(`${result.reason}\nWhat to do next: ${result.next}`);
+    return 1;
+  }
+  console.log(result.created.length ? `Exported ${result.created.length} reference image(s) from Figma into ${dir}: ${result.created.join(', ')}.` : 'Nothing to export: the bucket has no "Design images:" line, or its images are already in the folder.');
+  return 0;
+}
+
 async function main() {
+  if (process.argv[2] === 'design-images') {
+    process.exitCode = await designImagesCommand(process.argv.slice(3));
+    return;
+  }
   const root = resolve(process.argv[2] ?? '.');
   const planText = readFileSync(join(root, 'PLAN.md'), 'utf8');
   const result = await connectSources({ planText });
