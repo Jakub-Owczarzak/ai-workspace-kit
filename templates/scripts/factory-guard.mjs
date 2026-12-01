@@ -36,6 +36,10 @@
 //                                [--evidence <file>] [--no-evidence]   Check a bucket's pull request text before it is opened:
 //                                Verification and Known gaps (and Stack) sections, every Decision: line of the handoff, as many
 //                                images as the bucket has screenshots, passing verify evidence. 0 ok, 1 problems
+//   node scripts/factory-guard.mjs stack-link --start <branch> --branches <a,b,c>   The last step of a run with several pull requests
+//                                (bottom to top): puts the stack section (layers and PR numbers) into each body and links the
+//                                branches into a GitHub stack with `gh stack link`. 0 linked, 1 not linked (prints the command to run
+//                                by hand), 2 usage. The driver and the manager both end a run with it
 //   node scripts/factory-guard.mjs reset-run --prefix <run> [--archive-dir <dir>] [--apply]   Start a run over safely: move
 //                                .claude/factory next to the project as evidence, set done marks of the bucket map back to
 //                                pending, delete the LOCAL branches factory/<run>-*. Dry run unless --apply; no remote touched
@@ -804,6 +808,8 @@ function parseArguments(argv) {
     else if (argv[index] === '--bucket' && next) options.bucket = argv[(index += 1)];
     else if (argv[index] === '--e2e') options.e2e = true;
     else if (argv[index] === '--stack') options.stack = true;
+    else if (argv[index] === '--start' && next) options.start = argv[(index += 1)];
+    else if (argv[index] === '--branches' && next) options.branches = argv[(index += 1)];
     else if (argv[index] === '--no-evidence') options.noEvidence = true;
     else if (argv[index] === '--apply') options.apply = true;
     else if (argv[index] === '--body-file' && next) options.bodyFile = argv[(index += 1)];
@@ -998,6 +1004,12 @@ export function prCheck(root, { bucket, body, stack = false, handoffFile, shotsD
   const haystack = norm(text);
   const missing = decisions.filter((decision) => !haystack.includes(norm(decision).slice(0, 60)));
   if (missing.length) problems.push(`${missing.length} of ${decisions.length} Decision: line(s) of the handoff are not in the text (the owner reads the pull request, not a local file): ${missing.map((decision) => `"${decision.slice(0, 70)}"`).join('; ')}. node scripts/factory-guard.mjs decisions --bucket ${bucket} prints them as lines for Known gaps.`);
+  // A difference from the design is a defect to fix, not something to record: a Decision line, or a line "flagged for the owner",
+  // that says the build differs from the design means the bucket was not finished (round 5, arm 1: the Screener was built inside
+  // the marketing page, and the pull request said "flagged for the owner").
+  const recordedDifference = /flagged for the owner|duplicat\w*\s+(?:app\s+)?(?:name|header|nav\w*|toolbar|controls?)|(?:differs?|different) from the (?:design|reference|frame|image)|does not match the (?:design|reference|frame|image)|instead of the (?:design|reference|frame)/i;
+  const recorded = [...decisions, ...text.split(/\r?\n/).filter((line) => /flagged for the owner/i.test(line))].filter((line) => recordedDifference.test(line));
+  if (recorded.length) problems.push(`${recorded.length} line(s) record a difference from the design as a Decision or a known gap: ${[...new Set(recorded)].map((line) => `"${line.slice(0, 80)}"`).join('; ')}. A visible difference from a reference image is a defect: have a builder fix it, then write the text again. A Decision answers a question the plan left open.`);
   const dir = shotsDir ?? join(root, FACTORY_DIR, 'shots', safeId(bucket));
   const screenshots = existsSync(dir) ? readdirSync(dir).filter((file) => /\.png$/i.test(file)).length : 0;
   const images = (text.match(/!\[[^\]]*\]\([^)]+\)/g) ?? []).length + (text.match(/<img\b/gi) ?? []).length;
@@ -1206,6 +1218,74 @@ function explainPreflight(result) {
   return lines.join('\n');
 }
 
+// ---- The stack of pull requests ---------------------------------------------------------------------------------
+
+const STACK_START = '<!-- factory-stack:start -->';
+const STACK_END = '<!-- factory-stack:end -->';
+const STACK_DOCS = 'https://docs.github.com/en/pull-requests/reference/stacked-pull-requests';
+
+/** The Stack section of a pull request body: every layer with its number, this one marked, and the merge order. */
+export function stackSection(layers, index) {
+  const order = layers.map((layer) => `#${layer.number}`).join(', then ');
+  const rows = layers.map((layer, position) => `| ${position + 1} | #${layer.number} ${layer.title}${position === index ? ' (this pull request)' : ''} |`);
+  return [
+    STACK_START,
+    '## Stack',
+    '',
+    `This pull request is layer ${index + 1} of ${layers.length} of one stack. The layers build on each other, so merge them from the bottom up: ${order}. Each layer targets the branch of the layer below it. How GitHub shows and merges a stack: ${STACK_DOCS}`,
+    '',
+    '| Layer | Pull request |',
+    '|---|---|',
+    ...rows,
+    STACK_END,
+  ].join('\n');
+}
+
+/** The body with its Stack section replaced, or added at the end when it has none. */
+export function withStackSection(body, section) {
+  const text = String(body ?? '').replace(/\r\n/g, '\n');
+  const pattern = new RegExp(`${STACK_START}[\\s\\S]*?${STACK_END}`);
+  return pattern.test(text) ? text.replace(pattern, section) : `${text.replace(/\s+$/, '')}\n\n${section}\n`;
+}
+
+/**
+ * The last step of a run with several pull requests, for the driver and the manager alike: reads each branch's open pull
+ * request, puts the Stack section (layers and PR numbers) into its body, then links the branches, bottom to top, into a GitHub
+ * stack (`gh stack link`, which also corrects their bases). `host(args)` runs gh, so a test can stand in; `writeBody(branch,
+ * text)` saves a body to a file and returns its path. Never throws: a pull request that is not found, or a link that fails, is a
+ * result with `linked: false`, the notes, and the command to run by hand (the pull requests are still chained by their bases).
+ */
+export function stackLink({ start, branches = [], host, writeBody }) {
+  const byHand = `gh stack link --base ${start} ${branches.join(' ')}`;
+  const notes = [];
+  if (!start || branches.length < 2) return { linked: false, layers: [], notes: ['a stack needs a start branch and at least two branches.'], byHand };
+  const layers = [];
+  for (const branch of branches) {
+    const viewed = host(['pr', 'view', branch, '--json', 'number,title,body']);
+    let data = null;
+    try {
+      data = JSON.parse(viewed.stdout || '{}');
+    } catch {
+      data = null;
+    }
+    if (viewed.status !== 0 || !data?.number) return { linked: false, layers: [], notes: [`${branch}: no open pull request was found for this branch, so the stack was not linked.`], byHand };
+    layers.push({ branch, number: data.number, title: data.title ?? branch, body: data.body ?? '' });
+  }
+  layers.forEach((layer, index) => {
+    const next = withStackSection(layer.body, stackSection(layers, index));
+    if (next === String(layer.body).replace(/\r\n/g, '\n')) return;
+    const file = writeBody(layer.branch, next);
+    const edited = host(['pr', 'edit', String(layer.number), '--body-file', file]);
+    if (edited.status !== 0) notes.push(`${layer.branch}: could not add the stack section to pull request #${layer.number}.`);
+  });
+  const shown = layers.map(({ branch, number, title }) => ({ branch, number, title }));
+  const linked = host(['stack', 'link', '--base', start, ...branches]);
+  if (linked.status === 0) return { linked: true, layers: shown, notes, byHand };
+  const why = `${linked.stderr ?? ''}${linked.stdout ?? ''}`.trim().split(/\r?\n/)[0] || `exit ${linked.status}`;
+  notes.push(`The pull requests are stacked by their base branches but not linked as a GitHub stack: gh stack link failed (${why}).`);
+  return { linked: false, layers: shown, notes, byHand };
+}
+
 function main(argv) {
   const options = parseArguments(argv);
   options.root = canonicalRoot(options.root);
@@ -1243,6 +1323,23 @@ function main(argv) {
         return 0;
       }
       for (const problem of result.problems) console.log(`problem: ${problem}`);
+      return 1;
+    }
+    case 'stack-link': {
+      const branches = String(options.branches ?? '').split(',').map((item) => item.trim()).filter(Boolean);
+      if (!options.start || branches.length < 2) {
+        console.error('stack-link needs --start <branch> and --branches <a,b,c> (bottom to top, at least two)');
+        return 2;
+      }
+      const host = (args) => spawnSync('gh', args, { cwd: options.root, encoding: 'utf8' });
+      const writeBody = (branch, text) => writeFactoryText(join(options.root, '.claude', 'factory', `pr-body-${branch.toLowerCase().replace(/[^a-z0-9]+/g, '-')}.md`), text);
+      const result = stackLink({ start: options.start, branches, host, writeBody });
+      for (const note of result.notes) console.log(`note: ${note}`);
+      if (result.linked) {
+        console.log(`ok: linked ${result.layers.length} pull requests into a GitHub stack (gh stack link): ${result.layers.map((layer) => `#${layer.number}`).join(', ')}`);
+        return 0;
+      }
+      console.log(`not linked. To link them by hand: ${result.byHand}`);
       return 1;
     }
     case 'reset-run': {
@@ -1434,7 +1531,7 @@ function main(argv) {
       return 0;
     }
     default:
-      console.error('usage: factory-guard.mjs preflight | baseline | fast-check | plan-excerpt [--bucket <id>] | handoff-check --bucket <id> | verify --bucket <id> [--e2e] | decisions [--bucket <id>] | status [--json] | design-files [--json] | pr-check --bucket <id> --body-file <file|-> [--stack] | reset-run --prefix <run> [--apply] | borrow-local-files | handoff-write --bucket <id> < text | pr-write --branch <id> < text | attempt --key <name> | push-check --branch <name> | commit --message-file <file|-> --entry <text> [--bump <kind>] | report --reason <text> | reset | clean-log [--lines <n>] < log  [--root <dir>]');
+      console.error('usage: factory-guard.mjs preflight | baseline | fast-check | plan-excerpt [--bucket <id>] | handoff-check --bucket <id> | verify --bucket <id> [--e2e] | decisions [--bucket <id>] | status [--json] | design-files [--json] | pr-check --bucket <id> --body-file <file|-> [--stack] | stack-link --start <branch> --branches <a,b,c> | reset-run --prefix <run> [--apply] | borrow-local-files | handoff-write --bucket <id> < text | pr-write --branch <id> < text | attempt --key <name> | push-check --branch <name> | commit --message-file <file|-> --entry <text> [--bump <kind>] | report --reason <text> | reset | clean-log [--lines <n>] < log  [--root <dir>]');
       return 2;
   }
 }

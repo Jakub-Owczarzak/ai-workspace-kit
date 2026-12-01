@@ -55,7 +55,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { appendFileSync, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { basename, delimiter, dirname, isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { borrowLocalFiles, budgetProblem, buildReport, bucketE2e, canonicalRoot, cleanCiLog, e2eCommand, handoffPath, handoffProblems, isProtectedBranch, planExcerpt, preflight, projectCommands, recordBaseline, writeFactoryText, writeReport } from './factory-guard.mjs';
+import { borrowLocalFiles, budgetProblem, buildReport, bucketE2e, canonicalRoot, cleanCiLog, e2eCommand, handoffPath, handoffProblems, isProtectedBranch, planExcerpt, preflight, projectCommands, recordBaseline, stackSection, withStackSection, writeFactoryText, writeReport } from './factory-guard.mjs';
 import { loadWorkflowConfig } from './workflow-config.mjs';
 import { designPairs, designWarnings, filesRead, listImages, onlyFilter, parseDesignLine, parseScreenshotsLine, verifyReview } from './design-guard.mjs';
 import { SPEC_FILE, connectSources, exportDesignReferences, parseNodesLine, parseSourcesLine, saveSpec, scopeSpec, specSummary, whyNotCovered } from './figma-spec.mjs';
@@ -151,6 +151,35 @@ export function withBudgetCap(command, cap) {
   return command.map((part, index) => (index === at + 1 ? String(Number.isFinite(current) ? Math.min(current, cap) : cap) : part));
 }
 
+/**
+ * The instruction the supervisor left for the fixer (`Status: send to fixer`), taken once: the file is removed when it is read.
+ * It is for the bucket named in it (or for any bucket when it names none); a note for another bucket stays where it is.
+ */
+export function takeSupervisorNote(root, bucket) {
+  const file = join(root, FACTORY_DIR, 'supervisor', 'fixer-note.json');
+  if (!existsSync(file)) return null;
+  let note = null;
+  try {
+    note = JSON.parse(readFileSync(file, 'utf8'));
+  } catch {
+    rmSync(file, { force: true });
+    return null;
+  }
+  if (note?.bucket && String(note.bucket) !== String(bucket)) return null;
+  rmSync(file, { force: true });
+  return note?.instruction ? note : null;
+}
+
+/**
+ * The lines of a review that report a conflict between the written spec and the design: the ones with the `[spec-conflict]` tag.
+ * A line that only denies one ("There is no `[spec-conflict]`", "not a [spec-conflict]") is not a finding: in round 5 (arm 2,
+ * bucket 8) such a nit stopped the run for the owner.
+ */
+export function specConflictLines(text) {
+  const denied = /(?:\b(?:no|not|none|never|without)\b|n't)[^[\n]{0,40}\[spec-conflict\]/i;
+  return String(text ?? '').split(/\r?\n/).filter((line) => /\[spec-conflict\]/i.test(line) && !denied.test(line));
+}
+
 function moveStopReport(root, name = 'report.recovered.md') {
   const report = join(root, FACTORY_DIR, 'report.md');
   if (!existsSync(report)) return;
@@ -199,6 +228,9 @@ export function supervisorPrompt({ reason, report, root }) {
     '- `Status: fixed: <the cause, the change, and the proof that the failing command now works>`',
     '- `Status: not fixed: <the cause if you found it, and why you could not repair it>`',
     '- `Status: needs the owner: <the one question or action that only the owner can do>`',
+    '- `Status: send to fixer: <the exact instruction for the fixer>`',
+    '',
+    'Use `send to fixer` only when the remedy is a change to a test, a screenshot or code (which you may not make yourself) AND the plan\'s Decision policy in PLAN.md already settles what the change is, for example "save and compare only the themes that have a reference". Write the instruction the fixer needs on one line: what to change, where, and the plan rule it follows. If the plan does not settle it, it is a question about what to build: say `needs the owner`.',
     '',
     'If your fix is something a script could repeat for the same cause, also write one paragraph "Proposed recovery: <the stop message it matches> -> <the command that repairs it>" to `.claude/factory/supervisor/proposals.md` (append, with a shell command). That is how the known repairs grow.',
     '',
@@ -257,11 +289,20 @@ export async function superviseStop({ root, env = process.env, out, result, use 
   writeFactoryText(join(dir, `log-${number}.log`), outcome.output);
   const parsed = parseWorkerOutput(outcome.output);
   appendFileSync(join(root, FACTORY_DIR, 'usage.jsonl'), `${JSON.stringify({ at: new Date().toISOString(), bucket: 'supervisor', role: 'supervisor', round: number, tool: given.tool, side: given.side, exit: outcome.exit, timedOut: outcome.timedOut, seconds: outcome.seconds, cleanStart: clean.applied, usage: parsed.usage })}\n`);
-  const verdicts = [...String(outcome.output).matchAll(/Status:\s*(fixed|not[ -]fixed|needs[ -]the[ -]owner|needs-owner)\b:?\s*([^"\\\r\n]*)/gi)];
+  const verdicts = [...String(outcome.output).matchAll(/Status:\s*(fixed|not[ -]fixed|needs[ -]the[ -]owner|needs-owner|send[ -]to[ -](?:the[ -])?fixer)\b:?\s*([^"\\\r\n]*)/gi)];
   const last = verdicts.at(-1);
-  const kind = last ? (/^fixed$/i.test(last[1]) ? 'fixed' : /needs/i.test(last[1]) ? 'needs the owner' : 'not fixed') : 'no verdict';
+  const kind = last ? (/^fixed$/i.test(last[1]) ? 'fixed' : /needs/i.test(last[1]) ? 'needs the owner' : /^send/i.test(last[1]) ? 'send to fixer' : 'not fixed') : 'no verdict';
   const said = (last?.[2] ?? '').trim();
   writeFactoryText(join(dir, `result-${number}.md`), `# Supervisor ${number}\n\nStop: ${result.reason}\n\nVerdict: ${kind}\n\n${said}\n`);
+  // The remedy is a change the supervisor may not make (a test, a screenshot, code) and the plan's Decision policy settles it: the
+  // run starts again, and the fixer, which may make it, gets the instruction before the bucket is checked and reviewed again.
+  if (kind === 'send to fixer' && said) {
+    writeFactoryText(join(dir, 'fixer-note.json'), JSON.stringify({ bucket: String(result.reason).match(/^Bucket (\S+?):/)?.[1] ?? null, instruction: said, at: new Date().toISOString() }));
+    moveStopReport(root);
+    appendFileSync(join(root, FACTORY_DIR, 'recoveries.jsonl'), `${JSON.stringify({ at: new Date().toISOString(), fix: 'supervisor-fixer', reason: String(result.reason).slice(0, 300), note: said.slice(0, 500) })}\n`);
+    out(`Supervisor ${number}: sent to the fixer: ${said}. The run starts again, and the fixer gets this instruction first.`);
+    return true;
+  }
   if (kind !== 'fixed') {
     out(`Supervisor ${number}: ${kind}${said ? `: ${said}` : ''}. The run stays stopped (see .claude/factory/supervisor/result-${number}.md).`);
     return false;
@@ -1502,6 +1543,7 @@ async function run({ root, env, out, pushApproved, sourcesOnly = false, ghComman
       return [
         `\n\nThe design this bucket implements is in ${designLine.dir}. The script pairs each screenshot with the reference of the SAME viewport and theme. Open BOTH images of every pair, compare them, and list each pair in a block that starts with the line \`Compared:\`, one line each: \`- <screenshot> <-> <reference>: <what you saw>\`. The script checks that list and the files you really opened: a review that leaves a pair out is sent back, and a light screenshot is never compared with a dark reference.`,
         pairs.compare.map((item) => `- ${item.viewport} ${item.theme}: ${names(item.shots)} <-> ${names(item.refs)}`).join('\n'),
+        'Compare the WHOLE screenshot with the WHOLE reference, not only the component the bucket is about. Anything the screenshot shows that the reference does not (a second header or navigation, a marketing section, a duplicated control, an extra toolbar, a bottom sheet where the reference has a popover) is a blocking finding, and so is anything the reference shows that the screenshot lacks. A screenshot that was scrolled or cropped to a component, so that the rest of the page cannot be seen, is itself a blocking finding: it must show the route as a user first sees it. A difference you can see is a defect, never a [nit].',
         pairs.uncovered.length ? `No reference exists for ${pairs.uncovered.map((item) => `${item.viewport} ${item.theme}`).join(', ')}: report that as a blocking finding.` : '',
         pairs.unchecked.length ? `The build has no screenshot for ${pairs.unchecked.map((item) => `${item.viewport} ${item.theme}`).join(', ')}: report that as a blocking finding.` : '',
         warnings.length ? `The script found written rules that may contradict the references:\n${warnings.map((warning) => `- ${warning}`).join('\n')}\n` : '',
@@ -1639,11 +1681,31 @@ async function run({ root, env, out, pushApproved, sourcesOnly = false, ghComman
       if (limited) return { hard: true, usageLimit: true, reason: `${usageLimitStop(limited)} The ${role} worker was cut off. Start the script again after the reset: it builds this bucket again from the saved state.`, details: parsed.text || result.output };
       if (result.timedOut) return { reason: `the ${role} worker ran past its time limit of ${worker.timeoutSeconds} s and was stopped.`, details: result.output };
       if (result.exit !== 0) return { reason: `the ${role} worker failed (exit code ${result.exit}).`, details: result.output };
-      if (treeBefore !== null && treeFingerprint(root) === treeBefore && handoffTime() === handoffBefore) return { reason: `the ${role} worker finished but changed no files and wrote no handoff.`, details: parsed.text || result.output };
+      if (treeBefore !== null && treeFingerprint(root) === treeBefore && handoffTime() === handoffBefore) {
+        // A builder that is called again for a bucket that is already built (the run was started again after a stop in the fix or
+        // review loop, which puts the bucket back to the build step) has nothing to change. That is not a failed try when the tree
+        // already holds the bucket's work, a complete handoff of an earlier call says done, and the worker says so itself: the
+        // checks and the review that follow decide whether the work is good (round 5, arm 2, buckets 9 and 10).
+        const earlier = existsSync(handoff) ? readFileSync(handoff, 'utf8') : '';
+        const holdsWork = git(root, ['status', '--porcelain', '--untracked-files=all']).stdout.split(/\r?\n/).some((line) => line.trim() && !line.slice(3).startsWith('.claude/factory/') && line.slice(3).trim() !== 'PLAN.md');
+        const alreadyBuilt = (role === 'builder' || role === 'escalation') && number > 1 && Boolean(earlier) && handoffProblems(earlier).length === 0 && /^\s*Status:\s*done\b/im.test(parsed.text || '') && holdsWork;
+        if (!alreadyBuilt) return { reason: `the ${role} worker finished but changed no files and wrote no handoff.`, details: parsed.text || result.output };
+        out(`Bucket ${id}: the ${role} found nothing left to build (the bucket is already built and its handoff says done); going on to the checks and the review.`);
+      }
       return null;
     };
 
     // A red CI run on this bucket's pull request: a fixer gets the cleaned log, then the usual checks, review and commit.
+    // The supervisor found the remedy to be a change it may not make (a test, a screenshot, code) that the plan's Decision policy settles:
+    // the fixer gets its instruction first, then the bucket goes through the checks and the review again.
+    const fixerNote = ['verify', 'review'].includes(entry.step) ? takeSupervisorNote(root, id) : null;
+    if (fixerNote) {
+      out(`Bucket ${id}: the supervisor sent this to the fixer: ${fixerNote.instruction}`);
+      const failure = await callWorker('fixer', `The supervisor looked into why the run stopped and says the remedy is a change you may make, and that the plan's Decision policy (PLAN.md) covers it. Do exactly this, and nothing else:\n\n${fixerNote.instruction}\n\nWrite what you changed, and the plan rule you applied, under Notes in your handoff as a \`Decision:\` line.`);
+      if (failure) return stop(`Bucket ${id}: ${failure.reason}`, failure.details);
+      Object.assign(entry, { step: 'verify', fixRounds: 0, reviewRounds: 0, lastReview: null, lastFailure: null });
+      writeState(root, state);
+    }
     if (entry.step === 'ci-fix') {
       const failure = await callWorker('fixer', entry.ciLog);
       if (failure) return stop(`Bucket ${id}: ${failure.reason}`, failure.details);
@@ -1805,7 +1867,7 @@ async function run({ root, env, out, pushApproved, sourcesOnly = false, ghComman
       for (const warning of designCheck?.warnings ?? []) out(`Bucket ${id}: design warning: ${warning}`);
       const review = parseReview(lastText, { tracked: lines(git(root, ['ls-files'])), changed: stagedFiles() });
       // A conflict between the written spec and the design is for the user to decide, never for a fixer.
-      const conflicts = lastText.split(/\r?\n/).filter((line) => /\[spec-conflict\]/i.test(line));
+      const conflicts = specConflictLines(lastText);
       if (conflicts.length) {
         writeFactoryText(join(root, FACTORY_DIR, 'review', `${String(id).replace(/[^\w.-]+/g, '-')}-${entry.calls.reviewer}.md`), lastText);
         return stop(`Bucket ${id}: the reviewer found a conflict between the written spec and the design, which only you can decide.`, conflicts.map((line) => line.trim()).join('\n'), 'What to do next: decide which is right, the design image or the text; correct the wrong one (the design pack or PLAN.md), then start the script again.');
@@ -2059,33 +2121,9 @@ export function pushAndOpen({ root, state, pre, control, pushApproved, host, out
   return { pushed };
 }
 
-const STACK_START = '<!-- factory-stack:start -->';
-const STACK_END = '<!-- factory-stack:end -->';
-const STACK_DOCS = 'https://docs.github.com/en/pull-requests/reference/stacked-pull-requests';
-
-/** The "Stack" section of one pull request body: its layer, the other layers and the order to merge them in. */
-export function stackSection(layers, index) {
-  const order = layers.map((layer) => `#${layer.number}`).join(', then ');
-  const rows = layers.map((layer, position) => `| ${position + 1} | #${layer.number} ${layer.title}${position === index ? ' (this pull request)' : ''} |`);
-  return [
-    STACK_START,
-    '## Stack',
-    '',
-    `This pull request is layer ${index + 1} of ${layers.length} of one stack. The layers build on each other, so merge them from the bottom up: ${order}. Each layer targets the branch of the layer below it. How GitHub shows and merges a stack: ${STACK_DOCS}`,
-    '',
-    '| Layer | Pull request |',
-    '|---|---|',
-    ...rows,
-    STACK_END,
-  ].join('\n');
-}
-
-/** The body with the stack section added, or replaced when it has one already (line endings compared as LF). */
-export function withStackSection(body, section) {
-  const text = String(body ?? '').replace(/\r\n/g, '\n');
-  const pattern = new RegExp(`${STACK_START}[\\s\\S]*?${STACK_END}`);
-  return pattern.test(text) ? text.replace(pattern, section) : `${text.replace(/\s+$/, '')}\n\n${section}\n`;
-}
+// The stack section of a pull request body lives in factory-guard.mjs (`stackSection`, `withStackSection`, `stackLink`), so that the
+// driver and the manager write the same text. They are re-exported here for the callers and tests that import them from this file.
+export { stackSection, withStackSection };
 
 /**
  * After the pull requests exist: puts the stack section into each body and links the branches into a GitHub stack

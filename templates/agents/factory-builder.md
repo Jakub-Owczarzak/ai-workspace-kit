@@ -74,7 +74,11 @@ Run the project's commands from the project folder the caller names. A script th
   When the plan has a `## Decision policy`, its source order settles such a conflict (saved values, then images, then written
   text): build what it says and record the decision on a `Notes:` line; report `blocked` only when the policy lists the case as a hard stop.
   Your e2e test saves one screenshot per viewport and theme, named like `home-web-1440-light.png`, and you compare each with
-  the reference of the same viewport and theme before you report.
+  the reference of the same viewport and theme before you report. The screenshot shows the whole route as a user first sees it:
+  take it right after the page loads, never scroll to a component, never crop to an element or a clip. If the page shows
+  anything the reference does not (a second header or navigation, a marketing section, a duplicated control) or lacks anything
+  it shows, that is a defect in your build: fix it. Never write it as a `Decision:` or a known gap: a `Decision:` answers a
+  question the plan left open, and a difference from a reference image or a saved value is not a question.
 - **Never weaken a test.** Do not edit, skip or delete an existing test to make something pass. If a test looks
   wrong, stop and report it.
 - **Do not guess.** If the plan is unclear, a decision is missing, or the work needs something outside the bucket,

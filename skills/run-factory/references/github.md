@@ -33,9 +33,11 @@ which layer it is and the merge order (a **Stack** section: "layer 2 of 3, merge
 - `stack` with `gh stack`: `gh stack submit --auto --open`. This cannot set a body.
 - Otherwise, for each branch from the bottom up: `git push -u origin <branch>`, then
   `gh pr create --base <branch below, or the default branch> --head <branch> --title "<title>" --body-file <file>`.
-  When the last one exists and `gh stack` is installed, link them into a GitHub stack, bottom to top:
-  `gh stack link --base <start branch> <branch-1> <branch-2> ...`. If that fails, the pull requests are still stacked by
-  their base branches; say so.
+  When the last one exists, run this, a required last step of every run with more than one pull request, branches bottom to top:
+  `node scripts/factory-guard.mjs stack-link --start <start branch> --branches <branch-1>,<branch-2>,...`.
+  It puts the Stack section with every PR number into each body and links the branches into a GitHub stack with
+  `gh stack link`. It prints `ok: linked N pull requests ...` or `not linked. To link them by hand: ...`. If it did not link,
+  the pull requests are still stacked by their base branches; say so and give the command it printed.
 
 ## description
 

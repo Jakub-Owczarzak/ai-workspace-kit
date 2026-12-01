@@ -921,6 +921,51 @@ describe('prCheck: a bucket\'s pull request text before it is opened', () => {
     }, { files: files() });
   });
 
+  it('refuses a Decision or known gap that records a difference from the design, which is a defect to fix', async () => {
+    const { prCheck } = await import('./factory-guard.mjs');
+    withProject((root) => {
+      const flagged = GOOD.replace('### Screenshots', '- Decided by the run, not by the owner: header shows above the marketing Nav on `/` (duplicate app name on web); flagged for the owner.\n\n### Screenshots');
+      assert.match(prCheck(root, { bucket: '1', body: flagged, requireEvidence: false }).problems.join('\n'), /record a difference from the design as a Decision or a known gap/);
+      const note = GOOD.replace('### Screenshots', '- Note: flagged for the owner to look at.\n\n### Screenshots');
+      assert.match(prCheck(root, { bucket: '1', body: note, requireEvidence: false }).problems.join('\n'), /record a difference/);
+      assert.doesNotMatch(prCheck(root, { bucket: '1', body: GOOD, requireEvidence: false }).problems.join('\n'), /record a difference/, 'ordinary decisions are fine');
+    }, { files: files() });
+  });
+
+  it('stackLink writes the Stack section into every body and links the branches bottom to top; a failed link is a result, not a throw', async () => {
+    const { stackLink } = await import('./factory-guard.mjs');
+    const prs = { 'factory/1-a': { number: 4, title: 'A', body: 'Body A' }, 'factory/2-b': { number: 5, title: 'B', body: 'Body B' } };
+    const branches = ['factory/1-a', 'factory/2-b'];
+    const attempt = (stackStatus) => {
+      const calls = [];
+      const written = [];
+      const host = (args) => {
+        calls.push(args.join(' '));
+        if (args[0] === 'pr' && args[1] === 'view') return { status: 0, stdout: JSON.stringify(prs[args[2]]), stderr: '' };
+        if (args[0] === 'stack') return { status: stackStatus, stdout: '', stderr: stackStatus ? 'unknown command "stack" for "gh"' : '' };
+        return { status: 0, stdout: '', stderr: '' };
+      };
+      const result = stackLink({ start: 'main', branches, host, writeBody: (branch, text) => { written.push({ branch, text }); return `body-${branch}.md`; } });
+      return { result, calls, written };
+    };
+    const linked = attempt(0);
+    assert.equal(linked.result.linked, true);
+    assert.deepEqual(linked.result.layers.map((layer) => layer.number), [4, 5]);
+    assert.equal(linked.written.length, 2, 'every body got its Stack section');
+    assert.match(linked.written[1].text, /layer 2 of 2 of one stack/);
+    assert.match(linked.written[1].text, /bottom up: #4, then #5/);
+    assert.ok(linked.calls.includes('pr edit 5 --body-file body-factory/2-b.md'));
+    assert.ok(linked.calls.includes('stack link --base main factory/1-a factory/2-b'));
+    const failed = attempt(1);
+    assert.equal(failed.result.linked, false);
+    assert.match(failed.result.notes.join('\n'), /not linked as a GitHub stack: gh stack link failed \(unknown command "stack" for "gh"\)/);
+    assert.equal(failed.result.byHand, 'gh stack link --base main factory/1-a factory/2-b');
+    const missing = stackLink({ start: 'main', branches: ['factory/1-a', 'factory/9-x'], host: (args) => (args[2] === 'factory/9-x' ? { status: 1, stdout: '', stderr: 'no pull requests found' } : { status: 0, stdout: JSON.stringify(prs['factory/1-a']), stderr: '' }), writeBody: () => '' });
+    assert.equal(missing.linked, false);
+    assert.match(missing.notes[0], /factory\/9-x: no open pull request was found/);
+    assert.equal(stackLink({ start: 'main', branches: ['only-one'], host: () => ({ status: 0, stdout: '', stderr: '' }), writeBody: () => '' }).linked, false, 'a single branch is not a stack');
+  });
+
   it('names a Decision: line of the handoff that is missing from the text, not only a pointer to a local file', async () => {
     const { prCheck } = await import('./factory-guard.mjs');
     withProject((root) => {

@@ -157,6 +157,13 @@ The preflight lists the buckets still to build. For each one:
      `[spec-conflict]` (the written spec and an image disagree) is never fixed by a builder. When the plan has a `## Decision policy`
      its source order settles an ordinary conflict (saved values, then images, then written text), so the reviewer does not tag
      it; a `[spec-conflict]` that still comes back is a hard stop of the policy: stop and ask the user (section 4).
+   - **A difference from the design is a defect, never a Decision.** When you, the reviewer or a builder see that the build differs
+     from a reference image or a saved value (a second header or navigation, a section that is not in the frame, a duplicated
+     control, a bottom sheet where the frame has a popover), have a builder fix it before the pull request is opened. Do not record
+     it as a `Decision:` and do not list it under Known gaps as "flagged for the owner": a `Decision:` answers a question the plan
+     left open, and a visible difference from the design is not a question. The screenshots of a design bucket show the whole
+     route as a user first sees it (taken after the page loads, not scrolled or cropped to a component): a bucket whose
+     screenshots are cropped to a component does not pass the design check, because the rest of the page cannot be compared.
    - **No known bug leaves this step.** Have a builder fix every blocking finding **and** every `[bug]` finding (a race, a
      missed case, a broken test, an accessibility failure), and anything wrong you noticed yourself. Only `[nit]` findings
      (style, naming, taste) may stay; list them in the PR. Do not defer a bug to the PR text.
@@ -207,6 +214,11 @@ files. Screenshots stay in `.claude/factory/shots/<id>/`: tell the user where. Y
      prints under Verification, with the e2e command and its real result. Say plainly that the images were
      published, not seen in a browser. Native e2e is never called verified.
    - A bucket that did not run e2e says "e2e not run" with the reason (not marked `E2E: yes`, or `tests.e2e` off).
+   - After the last pull request of the run is open and its body set, and the run has more than one pull request, run
+     `node scripts/factory-guard.mjs stack-link --start <start branch> --branches <the run's branches, bottom to top, comma separated>`.
+     It is a required last step, not an option: it puts every PR number into each body and links the stack (`gh stack link`).
+     Put its printed line (`ok: linked N pull requests ...` or `not linked ...`) in your final summary, and do not call the
+     pull requests a GitHub stack unless it printed `ok:`.
    - If `scripts/e2e-shots.mjs` is missing, say the screenshots are local and where.
 
 ## 3. Watch CI, bottom layer first

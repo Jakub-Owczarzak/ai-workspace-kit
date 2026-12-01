@@ -1,6 +1,6 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { isOwnersStop, supervisorPrompt, withBudgetCap } from './factory-run.mjs';
+import { isOwnersStop, specConflictLines, supervisorPrompt, withBudgetCap } from './factory-run.mjs';
 
 describe('what the supervisor leaves to the owner', () => {
   it('leaves the budget, the default branch, merges, logins, product questions and plan-versus-design conflicts alone', () => {
@@ -66,6 +66,30 @@ describe('the instructions of the supervisor', () => {
     assert.match(prompt, /`Status: fixed: /);
     assert.match(prompt, /`Status: not fixed: /);
     assert.match(prompt, /`Status: needs the owner: /);
+    assert.match(prompt, /`Status: send to fixer: /);
     assert.match(prompt, /Proposed recovery:.*proposals\.md/s);
+  });
+});
+
+describe('specConflictLines', () => {
+  it('finds the lines that report a conflict between the written spec and the design', () => {
+    const review = ['Blocking: 1', '1. [spec-conflict] PLAN.md says a column picker; the design has none.', '2. [bug] x'].join('\n');
+    assert.deepEqual(specConflictLines(review), ['1. [spec-conflict] PLAN.md says a column picker; the design has none.']);
+    assert.equal(specConflictLines('A `[SPEC-CONFLICT]` was found in the header.').length, 1);
+  });
+  it('does not count a line that only denies one (round 5, arm 2, bucket 8)', () => {
+    for (const line of [
+      '5. [nit] The plan wording looks odd, but I opened both images. There is no `[spec-conflict]`.',
+      'This is not a [spec-conflict]: the light and dark shots follow their own references.',
+      'No [spec-conflict] was found.',
+      'I did not raise a [spec-conflict] for it.',
+      'It is none of it a [spec-conflict].',
+    ]) {
+      assert.deepEqual(specConflictLines(line), [], line);
+    }
+  });
+  it('is empty for text without the tag, and for no text', () => {
+    assert.deepEqual(specConflictLines('Blocking: 0'), []);
+    assert.deepEqual(specConflictLines(undefined), []);
   });
 });

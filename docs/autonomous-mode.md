@@ -91,7 +91,11 @@ failure, name the cause with the evidence, change the environment or the tooling
 command working. It may not change product code, tests, the plan, the design files or the git history, install or upgrade a package
 (it may restore the dependencies from the lockfile), or raise a budget. It ends with `Status: fixed: …`, `Status: not fixed: …` or
 `Status: needs the owner: …`; on `fixed` the run starts again, otherwise it stays stopped and its diagnosis is in
-`.claude/factory/supervisor/result-<n>.md`. At most 2 calls per run, each capped at 1.5 dollars and counted in the run's cost. It is on
+`.claude/factory/supervisor/result-<n>.md`. A fourth ending, `Status: send to fixer: <instruction>`, is for a remedy that is a
+change to a test, a screenshot or code (which the supervisor may not make) when the plan's Decision policy already settles what the
+change is: the instruction is saved as `.claude/factory/supervisor/fixer-note.json`, the run starts again, and the driver gives it to
+the fixer first (once, for that bucket), then runs the bucket's checks and review again. If the plan does not settle it, the
+supervisor says `needs the owner`. At most 2 calls per run, each capped at 1.5 dollars and counted in the run's cost. It is on
 unless `"supervisor": false` is set. When its fix is something a script could repeat, it writes a "Proposed recovery" to
 `.claude/factory/supervisor/proposals.md`: that is how the table grows. The manager (`/wk-run-factory`) follows the same
 procedure, written in section 4 of its skill. A stop report of an earlier start is moved to `report.stale.md` when the run finishes.
