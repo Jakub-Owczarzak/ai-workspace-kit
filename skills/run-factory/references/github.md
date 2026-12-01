@@ -7,9 +7,11 @@ Each heading is a **[host: ...]** step named in `SKILL.md`. Commands are run fro
 
 ## The rule: one run is one stack
 
-The pull requests of one run are always **one stack**. The first targets the branch the run started on, each next one
-targets the branch of the layer below it, and a person merges them from the bottom up (each layer contains the one
-below it, so that order cannot conflict). Never open independent pull requests for the buckets of one plan; work that
+The pull requests of one run are always **one stack**. The first targets the **default branch** (not the branch the run
+started on: a stack whose first layer targets a side branch folds into it when merged, and nothing reaches the default
+branch), each next one targets the branch of the layer below it, and a person merges them from the bottom up (each layer
+contains the one below it, so that order cannot conflict). The commits of the start branch that the default branch lacks
+travel with the first layer. Never open independent pull requests for the buckets of one plan; work that
 does not build on the other buckets goes in its own plan, with its own stack. A stack needs all branches in one
 repository. GitHub documents it here (a preview feature):
 [creating stacked pull requests](https://docs.github.com/en/pull-requests/how-tos/create-pull-requests/creating-stacked-pull-requests),
@@ -20,11 +22,10 @@ which layer it is and the merge order (a **Stack** section: "layer 2 of 3, merge
 ## branches
 
 - `prLayout` `stack` and `gh stack` installed: the first bucket `gh stack init <branch>`, the next ones
-  `gh stack add <branch>`. Commit with plain `git commit`, not `gh stack add -m`. When the run starts on a branch
-  other than the default branch, base the stack on it: `gh stack init --base <start branch> <branch>` (the stack's
-  trunk is the default branch otherwise, and the PR diffs would include the start branch's own commits). The start
-  branch must be pushed first. Do not fall back to plain `gh pr create` just because of this: it gives chained
-  PRs that GitHub does not show as a stack.
+  `gh stack add <branch>`. Commit with plain `git commit`, not `gh stack add -m`. The stack's trunk is the default
+  branch, also when the run starts on another branch (the first pull request then carries the start branch's own
+  commits, which is intended: they have to reach the default branch too). Do not fall back to plain `gh pr create`
+  just because of this: it gives chained PRs that GitHub does not show as a stack.
 - `stack` without `gh stack`: `git switch -c <branch>` from the previous bucket's branch (the first one from the
   start branch). Each PR will target the branch below it.
 
@@ -34,7 +35,7 @@ which layer it is and the merge order (a **Stack** section: "layer 2 of 3, merge
 - Otherwise, for each branch from the bottom up: `git push -u origin <branch>`, then
   `gh pr create --base <branch below, or the default branch> --head <branch> --title "<title>" --body-file <file>`.
   When the last one exists, run this, a required last step of every run with more than one pull request, branches bottom to top:
-  `node scripts/factory-guard.mjs stack-link --start <start branch> --branches <branch-1>,<branch-2>,...`.
+  `node scripts/factory-guard.mjs stack-link --start <default branch> --branches <branch-1>,<branch-2>,...`.
   It puts the Stack section with every PR number into each body and links the branches into a GitHub stack with
   `gh stack link`. It prints `ok: linked N pull requests ...` or `not linked. To link them by hand: ...`. If it did not link,
   the pull requests are still stacked by their base branches; say so and give the command it printed.

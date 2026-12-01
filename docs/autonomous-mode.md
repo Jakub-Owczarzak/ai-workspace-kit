@@ -100,10 +100,10 @@ unless `"supervisor": false` is set. When its fix is something a script could re
 `.claude/factory/supervisor/proposals.md`: that is how the table grows. The manager (`/wk-run-factory`) follows the same
 procedure, written in section 4 of its skill. A stop report of an earlier start is moved to `report.stale.md` when the run finishes.
 
-**The branch the run started on is pushed by the run when that is allowed.** It is the base of the first pull request, so it must be on
-the remote. When it is not (or the remote one lacks the commit the run started from), the driver pushes it, with a plain push and
-never forced, if it is not a protected branch (never `main`, `master` or the default branch) and `factory.pushConfirm` is `auto`
-(or you started the run with `--push-approved`). With `ask` and no yes, or for a protected branch, it stops and says why.
+**The first pull request targets the default branch, so the branch the run started on is not pushed.** A stack whose first pull request
+targets a side branch folds into that branch when it is merged from the bottom up, and nothing reaches `main` (seen in round 5). The commits of
+the start branch that the default branch lacks (the kit and the run's settings) are part of the first pull request, and the driver says
+how many. A branch the run pushes is a bucket branch only, never a protected one, and with `factory.pushConfirm` `ask` it waits for your yes.
 
 **Findings that are not blocking do not end a run.** After the 3 fix rounds, a review that reports `Blocking: 0` and leaves only `[bug]`
 findings no longer stops the bucket: it is committed, and those findings are listed under Known gaps of its pull request ("Left after 3

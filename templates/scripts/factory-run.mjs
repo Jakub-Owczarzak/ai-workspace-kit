@@ -1158,15 +1158,81 @@ function readUsageRecords(root) {
   }
 }
 
-/** True when the project's pre-commit hook takes care of the changelog (the kit's hook does). */
-function changelogHook(root) {
+/** The folder git reads hooks from for this worktree, and whether it has a pre-commit hook git can run. */
+export function hooksStatus(root) {
   const configured = git(root, ['config', 'core.hooksPath']).stdout.trim();
-  const folder = configured ? join(root, configured) : join(root, git(root, ['rev-parse', '--git-path', 'hooks']).stdout.trim());
+  const fromGit = git(root, ['rev-parse', '--git-path', 'hooks']).stdout.trim();
+  const folder = configured ? (isAbsolute(configured) ? configured : join(root, configured)) : (isAbsolute(fromGit) ? fromGit : join(root, fromGit));
+  return { configured, folder, file: join(folder, 'pre-commit'), hasHook: existsSync(join(folder, 'pre-commit')) };
+}
+
+/**
+ * How the changelog entry of a commit gets written: `hook` (the project's pre-commit hook, which git can run, mentions the
+ * changelog), `script` (git cannot run such a hook, but the project has a CHANGELOG.md with an Unreleased section and the kit's
+ * changelog script: the driver runs the script itself before the commit) or `off` (nothing to write).
+ */
+export function changelogMode(root) {
+  const status = hooksStatus(root);
   try {
-    return /changelog/i.test(readFileSync(join(folder, 'pre-commit'), 'utf8'));
+    if (status.hasHook && /changelog/i.test(readFileSync(status.file, 'utf8'))) return 'hook';
   } catch {
-    return false;
+    // Unreadable hook: not a hook that writes the changelog.
   }
+  return changelogScript(root) && /^##\s+Unreleased\b/im.test(safeRead(join(root, 'CHANGELOG.md'))) ? 'script' : 'off';
+}
+
+const safeRead = (file) => {
+  try {
+    return readFileSync(file, 'utf8');
+  } catch {
+    return '';
+  }
+};
+
+/** The path of the project's changelog script (the kit's `changelog.mjs`), or null. */
+function changelogScript(root) {
+  return ['scripts/changelog.mjs', '.claude/skills/wk-changelog-bump/scripts/changelog.mjs'].map((file) => join(root, file)).find((file) => existsSync(file)) ?? null;
+}
+
+const changelogHook = (root) => changelogMode(root) !== 'off';
+
+/**
+ * Writes the changelog entry of a commit when git has no hook to do it (mode `script`): the same two calls the kit's hook makes,
+ * `should-skip` and `add`, with the bump and the entry in the environment so nothing asks a terminal. The changed file is staged,
+ * so it goes into the commit; the review is recorded again for that tree when the changelog line is all that differs.
+ */
+function addChangelogEntry(root, env, out, id) {
+  const script = changelogScript(root);
+  const call = (args) => spawnSync(process.execPath, [script, ...args], { cwd: root, encoding: 'utf8', env });
+  if ((call(['should-skip']).status ?? 1) === 0) return;
+  const added = call(['add', '--changelog', 'CHANGELOG.md']);
+  if ((added.status ?? 1) !== 0) {
+    out(`Bucket ${id}: the changelog entry could not be written (${`${added.stderr ?? ''}${added.stdout ?? ''}`.trim().split(/\r?\n/)[0] || `exit ${added.status}`}); the commit goes on without it.`);
+    return;
+  }
+  git(root, ['add', 'CHANGELOG.md']);
+  out(`Bucket ${id}: the changelog entry was written by the script, because git has no hook that writes it.`);
+}
+
+/**
+ * A project whose `core.hooksPath` names a folder that does not exist (husky generates `.husky/_` in its `prepare` script, which a
+ * fresh worktree has not run) has no hooks at all: git skips them without a word, and neither the project's own checks nor the
+ * changelog line happen. When the project has a `prepare` script, it is run once; the answer says what happened.
+ */
+export function repairHooks(root, { run = spawnSync } = {}) {
+  const status = hooksStatus(root);
+  if (status.hasHook || !status.configured) return { repaired: false, note: null };
+  let prepare = null;
+  try {
+    prepare = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')).scripts?.prepare ?? null;
+  } catch {
+    // No package.json: nothing to run.
+  }
+  if (!prepare) return { repaired: false, note: `git hooks are not active: core.hooksPath is ${status.configured}, which does not exist, and the project has no prepare script that creates it.` };
+  const result = run('npm', ['run', 'prepare'], { cwd: root, encoding: 'utf8', shell: process.platform === 'win32', timeout: 120000 });
+  if ((result.status ?? 1) !== 0) return { repaired: false, note: `git hooks are not active: core.hooksPath is ${status.configured}, which does not exist, and "npm run prepare" failed (exit ${result.status ?? 'none'}).` };
+  const after = hooksStatus(root);
+  return after.hasHook ? { repaired: true, note: `git hooks were not active (${status.configured} did not exist): "npm run prepare" created them.` } : { repaired: false, note: `git hooks are still not active after "npm run prepare": ${after.file} does not exist.` };
 }
 
 /** A fingerprint of the working tree and the index, to see whether a read-only worker changed anything. */
@@ -1349,6 +1415,14 @@ async function run({ root, env, out, pushApproved, sourcesOnly = false, ghComman
     out(`Report: ${join(FACTORY_DIR, 'report.md')}`);
     return { status: 'stopped', reason };
   };
+
+  // Git hooks that cannot run: a worktree whose `core.hooksPath` names a folder that was never generated has no hooks, and git skips
+  // them without a word (round 5: no changelog line, and the project's own pre-commit checks never ran). The project's `prepare`
+  // script is run once to create them; when that does not work the run says so, and writes the changelog entry itself (`script` mode).
+  {
+    const hooks = repairHooks(root);
+    if (hooks.note) out(`${hooks.repaired ? 'note' : 'warning'}: ${hooks.note}${hooks.repaired ? '' : changelogMode(root) === 'script' ? ' The run writes the changelog entry itself.' : ' No changelog entry will be written.'}`);
+  }
 
   // The design sources the plan names (a `- Sources: figma <key> nodes ...` header line): the exact values are read from Figma
   // once, before any bucket, and saved as design/figma-spec.json for the workers. No model is involved, so no number is retyped.
@@ -1965,6 +2039,7 @@ async function run({ root, env, out, pushApproved, sourcesOnly = false, ghComman
         commitEnv.CHANGELOG_ENTRY = `${env.CHANGELOG_ENTRY ?? process.env.CHANGELOG_ENTRY ?? name} (bucket ${id}, CI fix ${entry.ciFixes})`;
       }
       const subject = entry.ciFix ? `${name}: fix CI (factory bucket ${id})` : `${name} (factory bucket ${id})`;
+      if (changelogMode(root) === 'script') addChangelogEntry(root, commitEnv, out, id);
       const committed = git(root, ['commit', '--quiet', '-m', subject, '-m', `${entry.ciFix ? 'Fixed' : 'Built'} by the script-driven factory. Handoff: ${handoffRelative.replaceAll('\\', '/')}`], commitEnv);
       if (committed.status !== 0) return stop(`Bucket ${id}: git commit failed (a commit hook refused, or git reported an error).`, `${committed.stdout}${committed.stderr}`);
       // The commit hook may add a changelog line, so the committed tree is not the reviewed one. When that line is the only
@@ -2040,8 +2115,10 @@ async function run({ root, env, out, pushApproved, sourcesOnly = false, ghComman
 
 /**
  * Pushes every finished branch and opens or updates its pull request on GitHub, bottom up: the first branch targets the
- * branch the run started on, each next one the branch below it. Before any push: the protected-branch check for each
- * branch, the base must exist on the remote, and with factory.pushConfirm `ask` the run stops with the list until it is
+ * DEFAULT branch (main), each next one the branch below it. A stack whose first pull request targets the branch the run started
+ * on folds into that branch when it is merged bottom up, and nothing reaches main (round 5). The commits of the start branch that
+ * the default branch lacks (the kit and the run's settings) travel with the first pull request, and the run says how many. Before
+ * any push: the protected-branch check for each branch, and with factory.pushConfirm `ask` the run stops with the list until it is
  * started again with --push-approved. Screenshots are published first when scripts/e2e-shots.mjs is there. Returns
  * `{ pushed }` or `{ stop: { reason, details, next } }`.
  */
@@ -2049,47 +2126,24 @@ export function pushAndOpen({ root, state, pre, control, pushApproved, host, out
   const branches = [];
   for (const bucket of Object.values(state.buckets)) if (bucket.step === 'done' && !branches.includes(bucket.branch)) branches.push(bucket.branch);
   if (!branches.length) return { pushed: [] };
-  // A run started by an older driver did not record its start branch; guessing the default branch could open a pull request
-  // with someone else's commits in it, so it stops instead.
-  if (!state.startBranch) return { stop: { reason: 'The branch this run started on is not recorded (the run began with an older driver), so the base of the first pull request is unknown.', details: '', next: 'What to do next: add "startBranch": "<the branch the run started on>" to .claude/factory/driver-state.json, then start the script again.' } };
-  const start = state.startBranch;
+  // The first pull request targets the default branch: merging a stack from the bottom up must end in it.
+  const target = pre.defaultBranch || 'main';
   const plan = branches.map((branch, index) => {
     const buckets = Object.entries(state.buckets).filter(([, bucket]) => bucket.branch === branch);
     const file = buckets.map(([, bucket]) => bucket.prText).find(Boolean);
     const text = file && existsSync(join(root, file)) ? readFileSync(join(root, file), 'utf8') : '';
-    return { branch, base: index === 0 ? start : branches[index - 1], file, text, title: text.match(/^## (.+)$/m)?.[1]?.trim() || buckets.map(([, bucket]) => bucket.name).join(', '), shots: buckets.flatMap(([id, bucket]) => (bucket.shots?.length ? [{ id, branch }] : [])) };
+    return { branch, base: index === 0 ? target : branches[index - 1], file, text, title: text.match(/^## (.+)$/m)?.[1]?.trim() || buckets.map(([, bucket]) => bucket.name).join(', '), shots: buckets.flatMap(([id, bucket]) => (bucket.shots?.length ? [{ id, branch }] : [])) };
   });
   const missingText = plan.find((item) => !item.text);
   if (missingText) return { stop: { reason: `The pull request text of ${missingText.branch} is missing, so it cannot be opened.`, details: '' } };
   for (const item of plan) {
     if (isProtectedBranch(item.branch, pre.defaultBranch)) return { stop: { reason: `Push refused: ${item.branch} is a protected branch.`, details: '' } };
   }
-  // The branch the run started on is the base of the first pull request. When it is not on the remote, the run pushes it itself, like the
-  // bucket branches, if that is allowed: it is not a protected branch (never the default branch), and factory.pushConfirm is auto or the owner
-  // already said yes. With `ask` and no yes, or for a protected branch, it stops and says what to do.
-  const mayPushStart = !isProtectedBranch(start, pre.defaultBranch) && (control('factory.pushConfirm') !== 'ask' || pushApproved);
-  if (git(root, ['ls-remote', '--exit-code', '--heads', 'origin', start]).status !== 0) {
-    const pushedStart = mayPushStart ? git(root, ['push', '-u', 'origin', start]) : null;
-    if (pushedStart?.status !== 0) {
-      const why = isProtectedBranch(start, pre.defaultBranch) ? `${start} is a protected branch, so the run does not push it` : control('factory.pushConfirm') === 'ask' && !pushApproved ? 'factory.pushConfirm is ask' : 'the push failed';
-      return { stop: { reason: `The base branch ${start} is not on the remote, so the first pull request has nothing to target.`, details: pushedStart?.stderr ?? '', next: `What to do next: push ${start} yourself (${why}), then start the script again.` } };
-    }
-    out(`The branch this run started on (${start}) was not on the remote: pushed it, as the base of the first pull request.`);
-  }
-  // The commit the run started from must be on the remote base, or the first pull request would carry commits that are
-  // not this plan's (local commits on the start branch that were never pushed).
-  if (state.startCommit) {
-    let fetched = git(root, ['fetch', '--quiet', 'origin', start]);
-    let contains = fetched.status === 0 && git(root, ['merge-base', '--is-ancestor', state.startCommit, 'FETCH_HEAD']).status === 0;
-    // Local commits of the start branch that were never pushed: pushed too, when pushing the start branch is allowed (a plain push, never forced).
-    if (!contains && mayPushStart && fetched.status === 0 && git(root, ['push', 'origin', start]).status === 0) {
-      out(`${start} on the remote was behind the commit this run started from: pushed it, as the base of the first pull request.`);
-      fetched = git(root, ['fetch', '--quiet', 'origin', start]);
-      contains = fetched.status === 0 && git(root, ['merge-base', '--is-ancestor', state.startCommit, 'FETCH_HEAD']).status === 0;
-    }
-    if (!contains) {
-      return { stop: { reason: `${start} on the remote does not contain the commit this run started from (${state.startCommit.slice(0, 7)}), so the first pull request would carry commits that are not this plan's.`, details: `${fetched.stderr ?? ''}`, next: `What to do next: push ${start} yourself (the script never pushes the branch you started on), then start the script again.` } };
-    }
+  // The commits of the branch the run started on that the default branch lacks (the kit and the run's settings) are part of the
+  // first pull request, because its base is the default branch. Say so, so nobody is surprised by the diff.
+  if (state.startCommit && state.startBranch && state.startBranch !== target) {
+    const ahead = Number(git(root, ['rev-list', '--count', `origin/${target}..${state.startCommit}`]).stdout.trim());
+    if (ahead > 0) out(`The first pull request targets ${target} and also carries the ${ahead} commit${ahead === 1 ? '' : 's'} of ${state.startBranch} that ${target} does not have (the run's start).`);
   }
   const shotsScript = existsSync(join(root, 'scripts', 'e2e-shots.mjs'));
   state.prs ??= {};
@@ -2110,7 +2164,7 @@ export function pushAndOpen({ root, state, pre, control, pushApproved, host, out
   const remoteSha = (branch) => git(root, ['ls-remote', 'origin', `refs/heads/${branch}`]).stdout.split(/\s/)[0] || null;
   const toPush = plan.filter((item) => remoteSha(item.branch) !== git(root, ['rev-parse', item.branch]).stdout.trim());
   if (!toPush.length && plan.every((item) => state.prs[item.branch])) {
-    stackPass({ root, state, plan, host, out, start });
+    stackPass({ root, state, plan, host, out, start: target });
     return { pushed: [] };
   }
   if (toPush.length && control('factory.pushConfirm') === 'ask' && !pushApproved) {
@@ -2163,7 +2217,7 @@ export function pushAndOpen({ root, state, pre, control, pushApproved, host, out
     writeState(root, state);
     out(`${item.branch}: pushed; pull request ${state.prs[item.branch].url} (base ${item.base})`);
   }
-  stackPass({ root, state, plan, host, out, start });
+  stackPass({ root, state, plan, host, out, start: target });
   return { pushed };
 }
 

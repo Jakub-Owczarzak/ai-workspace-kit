@@ -90,7 +90,8 @@ The preflight lists the buckets still to build. For each one:
    run started on.
    - `prLayout` `single`: one branch for the whole plan, `factory/<plan-name>`, made once.
    - `prLayout` `stack`: **[host: branches]**. Without a stack tool, `git switch -c <branch>` from the previous
-     bucket's branch (the first one from the start branch); each PR will target the branch below it. The pull requests
+     bucket's branch (the first one from the start branch); each PR will target the branch below it, and the first one the
+     default branch (never the start branch: merged bottom up it would fold into that branch and nothing would reach main). The pull requests
      of one run are always one stack (the rule is at the top of `references/github.md`, with GitHub's links): never
      open independent PRs for the buckets of one run.
 2. **Build.** Start the `factory-builder` subagent with the bucket id, the project commands (and the e2e command for an
@@ -215,7 +216,8 @@ files. Screenshots stay in `.claude/factory/shots/<id>/`: tell the user where. Y
      published, not seen in a browser. Native e2e is never called verified.
    - A bucket that did not run e2e says "e2e not run" with the reason (not marked `E2E: yes`, or `tests.e2e` off).
    - After the last pull request of the run is open and its body set, and the run has more than one pull request, run
-     `node scripts/factory-guard.mjs stack-link --start <start branch> --branches <the run's branches, bottom to top, comma separated>`.
+     `node scripts/factory-guard.mjs stack-link --start <default branch> --branches <the run's branches, bottom to top, comma separated>`
+     (the first pull request must target the default branch: open it with `--base <default branch>`).
      It is a required last step, not an option: it puts every PR number into each body and links the stack (`gh stack link`).
      Put its printed line (`ok: linked N pull requests ...` or `not linked ...`) in your final summary, and do not call the
      pull requests a GitHub stack unless it printed `ok:`.

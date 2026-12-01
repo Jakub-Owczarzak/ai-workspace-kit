@@ -116,13 +116,16 @@ manager skill runs the same checks by hand: `node scripts/design-guard.mjs pairs
 ## Stacked pull requests: one run is one stack
 
 Every bucket of a plan becomes one pull request, and **the pull requests of one run are always one stack**: the first
-targets the branch the run started on, each next one targets the branch of the layer below it, and a person merges them
-from the bottom up. Each layer contains the one below it, so merging in that order cannot conflict, whatever order the
+targets the default branch (`main`), each next one targets the branch of the layer below it, and a person merges them
+from the bottom up. The first layer targets the default branch, not the branch the run started on, because a stack whose
+first layer targets a side branch folds into that branch when it is merged and nothing reaches `main`; the commits of the
+start branch that `main` lacks (the kit and the run's settings) travel with the first layer. Delete each branch after its
+merge (see below): GitHub then retargets the next layer to `main`. Each layer contains the one below it, so merging in that order cannot conflict, whatever order the
 layers are reviewed in. Work that does not build on the plan's other buckets belongs in its own plan and run, which gets
 its own stack; the factory never opens independent pull requests for the buckets of one plan.
 
 On GitHub the script-driven factory opens each layer with the right base, then links the branches into a GitHub stack
-with `gh stack link --base <start branch> <branch-1> <branch-2> ...` (the GitHub CLI extension:
+with `gh stack link --base <default branch> <branch-1> <branch-2> ...` (the GitHub CLI extension:
 `gh extension install github/gh-stack`), and gives every PR body a **Stack** section with its layer and the merge order.
 The interactive factory builds the stack with `gh stack init`, `add` and `submit`. If the extension is missing or linking
 fails, the pull requests stay stacked by their base branches and the run says how to link them by hand. GitLab has no
