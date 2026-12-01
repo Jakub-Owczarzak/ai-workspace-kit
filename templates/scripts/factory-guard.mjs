@@ -718,11 +718,10 @@ export function preflight(root, { env = process.env, run } = {}) {
       }
     }
     if (result.pushConfirm === 'ask') notes.push('factory.pushConfirm is ask: the factory stops for your yes before each push.');
-    // The branch the run starts on is the base of the first pull request and must be on the remote. With `auto` the run pushes it itself
-    // (never a protected branch); with `ask` it stops at the end unless you start with --push-approved: say so now.
-    if (remoteUrl && result.pushConfirm === 'ask' && result.branch && ask('git', ['ls-remote', '--exit-code', '--heads', 'origin', result.branch]).status !== 0) {
-      notes.push(`${result.branch} is not on the remote yet. factory.pushConfirm is ask, so the run will stop before the first pull request unless you start it with --push-approved (then it pushes ${result.branch} too), or push ${result.branch} first.`);
-    }
+    // The first pull request targets the default branch, so the branch the run starts on does not have to be on the remote (it is not pushed).
+
+    // Repository settings that break what happens after the run (round 5): read only, said now with the command that fixes each one.
+    if (result.host === 'github' && result.mode === 'pr') notes.push(...githubSettingNotes(root, ask));
 
     // Every bucket is done but pull requests of an earlier run are open: this is a resume at the CI step, not an error.
     const allDone = problems.some((problem) => problem.startsWith('Every bucket is done'));
@@ -806,6 +805,7 @@ function parseArguments(argv) {
     else if (argv[index] === '--default-branch' && next) options.defaultBranch = argv[(index += 1)];
     else if (argv[index] === '--lines' && next) options.lines = Number(argv[(index += 1)]);
     else if (argv[index] === '--bucket' && next) options.bucket = argv[(index += 1)];
+    else if (argv[index] === '--step' && next) options.step = argv[(index += 1)];
     else if (argv[index] === '--e2e') options.e2e = true;
     else if (argv[index] === '--stack') options.stack = true;
     else if (argv[index] === '--start' && next) options.start = argv[(index += 1)];
@@ -1184,14 +1184,25 @@ export function verifyBucket(root, bucket, { e2e = false, run = defaultRun, time
       }
     }
   }
-  const failing = results.filter((result) => result.exit !== 0 && !result.preExisting);
   const sourceProblems = unsavedSources(root);
+  const { ok, evidence } = writeEvidence(root, bucket, { handoff, results, sourceProblems, e2e, shots });
+  return { ok, results, handoffProblems: handoff, sourceProblems, evidence, shots: e2e ? shots : null };
+}
+
+/**
+ * Writes .claude/factory/evidence/<id>.md from the results of a verification and says whether it passed. The guard's `verify`
+ * command and the driver (which runs the same checks itself while it assesses a bucket) both use it, so a reviewer always finds
+ * the record of what really ran and never has to say "cannot verify" because the builder did not call the guard.
+ * `results` are { name, command, exit, tail, preExisting }. A failed run is recorded as "NOT passed".
+ */
+export function writeEvidence(root, bucket, { handoff = [], results = [], sourceProblems = [], e2e = false, shots = 0, by = 'factory-guard.mjs verify' } = {}) {
+  const failing = results.filter((result) => result.exit !== 0 && !result.preExisting);
   const ok = handoff.length === 0 && failing.length === 0 && sourceProblems.length === 0;
   const evidence = join(root, FACTORY_DIR, 'evidence', `${safeId(bucket)}.md`);
   const text = [
     `# Verification of bucket ${bucket}`,
     '',
-    `Recorded ${new Date().toISOString()} by factory-guard.mjs verify. Result: ${ok ? 'all passed' : 'NOT passed'}.`,
+    `Recorded ${new Date().toISOString()} by ${by}. Result: ${ok ? 'all passed' : 'NOT passed'}.`,
     '',
     `Handoff: ${handoff.length ? handoff.join(' ') : 'complete and done'}`,
     ...(sourceProblems.length ? ['', `Design sources: ${sourceProblems.join(' ')}`] : []),
@@ -1205,7 +1216,82 @@ export function verifyBucket(root, bucket, { e2e = false, run = defaultRun, time
   } catch {
     // Not writable: the result is still printed.
   }
-  return { ok, results, handoffProblems: handoff, sourceProblems, evidence, shots: e2e ? shots : null };
+  return { ok, evidence };
+}
+
+/**
+ * Notes about two repository settings of a GitHub project, read with `gh api` (nothing is changed):
+ * - a release workflow that opens a pull request fails with "GitHub Actions is not permitted to create or approve pull requests"
+ *   when the setting is off (round 5: the version was bumped, the release branch pushed, and no pull request opened);
+ * - merged branches are not deleted: neither the repository setting nor a workflow of the project does it, so they pile up, and the
+ *   next layer of a stack keeps a dead base.
+ * `ask(program, args)` runs a command and returns { status, stdout }. An answer that cannot be read adds no note.
+ */
+export function githubSettingNotes(root, ask) {
+  const notes = [];
+  const workflows = join(root, '.github', 'workflows');
+  let texts = [];
+  try {
+    texts = readdirSync(workflows).filter((file) => /\.ya?ml$/i.test(file)).map((file) => ({ file, text: readFileSync(join(workflows, file), 'utf8') }));
+  } catch {
+    // No workflows folder.
+  }
+  if (texts.some((item) => /gh pr create|create-pull-request/.test(item.text))) {
+    const permissions = ask('gh', ['api', 'repos/{owner}/{repo}/actions/permissions/workflow']);
+    let allowed = null;
+    try {
+      allowed = JSON.parse(permissions.stdout).can_approve_pull_request_reviews;
+    } catch {
+      allowed = null;
+    }
+    if (permissions.status === 0 && allowed === false) {
+      notes.push('GitHub Actions is not allowed to create pull requests in this repository, and a workflow of the project opens one (the release workflow): it will bump the version and then fail to open its pull request. To allow it: gh api -X PUT repos/{owner}/{repo}/actions/permissions/workflow -f default_workflow_permissions=read -F can_approve_pull_request_reviews=true (or Settings, Actions, General, "Allow GitHub Actions to create and approve pull requests").');
+    }
+  }
+  const repository = ask('gh', ['api', 'repos/{owner}/{repo}', '--jq', '.delete_branch_on_merge']);
+  if (repository.status === 0 && String(repository.stdout).trim() === 'false' && !texts.some((item) => /git\/refs\/heads|delete-branch|delete_branch/i.test(item.text))) {
+    notes.push('Merged branches are not deleted in this repository (neither the setting "Automatically delete head branches" nor a workflow does it): they pile up, and the next layer of a stack keeps a dead base. To switch the setting on: gh repo edit --delete-branch-on-merge. The kit also has a workflow for it (option workflow.delete-merged-branch).');
+  }
+  return notes;
+}
+
+/** The steps of a bucket in the driver's state, in order. */
+export const BUCKET_STEPS = ['build', 'verify', 'review', 'commit', 'done'];
+
+/**
+ * Sets the step of one bucket in .claude/factory/driver-state.json (the driver's own file, not the guard's state.json) and logs
+ * the change, with the reason, in .claude/factory/interventions.md. It is the one allowed way to send a bucket back (for
+ * example to `verify`, so the end-to-end test runs again and the screenshots are collected anew); nobody edits the JSON by hand.
+ * Only the step changes. Run it while the driver is not running: the driver rewrites its state file after every step.
+ */
+export function setStep(root, bucket, step, reason, { now = () => new Date() } = {}) {
+  const problems = [];
+  if (!bucket) problems.push('--bucket <id> is needed.');
+  if (!BUCKET_STEPS.includes(step)) problems.push(`--step must be one of ${BUCKET_STEPS.join(', ')}.`);
+  if (!String(reason ?? '').trim()) problems.push('--reason "<why>" is needed: the change is logged with it.');
+  if (problems.length) return { ok: false, problems };
+  const file = join(root, FACTORY_DIR, 'driver-state.json');
+  let state;
+  try {
+    state = JSON.parse(readFileSync(file, 'utf8'));
+  } catch {
+    return { ok: false, problems: [`${file} cannot be read: there is no run state to change.`] };
+  }
+  const entry = state.buckets?.[bucket];
+  if (!entry) return { ok: false, problems: [`there is no bucket ${bucket} in ${file}.`] };
+  const from = entry.step;
+  entry.step = step;
+  writeFileSync(file, `${JSON.stringify(state, null, 2)}\n`);
+  const log = join(root, FACTORY_DIR, 'interventions.md');
+  let before = '';
+  try {
+    before = readFileSync(log, 'utf8');
+  } catch {
+    before = '# Manual interventions in this run\n\nEach line is a change a person or the supervisor made on purpose.\n\n';
+  }
+  mkdirSync(dirname(log), { recursive: true });
+  writeFileSync(log, `${before}- ${now().toISOString()} bucket ${bucket}: step ${from} -> ${step}. Reason: ${String(reason).trim()}\n`);
+  return { ok: true, from, to: step, log };
 }
 
 function explainPreflight(result) {
@@ -1232,7 +1318,7 @@ export function stackSection(layers, index) {
     STACK_START,
     '## Stack',
     '',
-    `This pull request is layer ${index + 1} of ${layers.length} of one stack. The layers build on each other, so merge them from the bottom up: ${order}. Each layer targets the branch of the layer below it. How GitHub shows and merges a stack: ${STACK_DOCS}`,
+    `This pull request is layer ${index + 1} of ${layers.length} of one stack. The layers build on each other, so merge them from the bottom up: ${order}. The first layer targets the default branch and each other layer targets the branch of the layer below it, so merging from the bottom up brings everything into the default branch (delete each branch after its merge, and GitHub retargets the next layer). How GitHub shows and merges a stack: ${STACK_DOCS}`,
     '',
     '| Layer | Pull request |',
     '|---|---|',
@@ -1362,6 +1448,16 @@ function main(argv) {
       for (const check of result.results.filter((item) => item.exit !== 0 && !item.preExisting)) console.log(`--- ${check.name}, last lines ---\n${check.tail}`);
       console.log(`evidence: ${result.evidence}`);
       return result.ok ? 0 : 1;
+    }
+    case 'set-step': {
+      const result = setStep(options.root, options.bucket, options.step, options.reason);
+      if (!result.ok) {
+        for (const problem of result.problems) console.error(`set-step: ${problem}`);
+        console.error('usage: set-step --bucket <id> --step <build|verify|review|commit|done> --reason "<why>"');
+        return 2;
+      }
+      console.log(`bucket ${options.bucket}: step ${result.from} -> ${result.to} (logged in ${result.log}). Start the driver again to continue from there.`);
+      return 0;
     }
     case 'borrow-local-files': {
       const copied = borrowLocalFiles(options.root);

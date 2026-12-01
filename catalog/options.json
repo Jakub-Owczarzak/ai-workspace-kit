@@ -510,6 +510,17 @@
       "installs": ["templates/workflows/release_bump.yaml"],
       "touches": [".github/workflows/release_bump.yaml (new file; existing workflows are never touched)"]
     },
+    {
+      "id": "workflow.delete-merged-branch",
+      "kind": "workflow",
+      "title": "Delete merged branches workflow",
+      "what": "A GitHub Actions workflow that deletes the branch of a pull request when it is merged, so merged branches do not pile up. In a stack of pull requests GitHub then points the next layer at the default branch.",
+      "impact": "Runs in CI on your repository, only after a merge; it never deletes the default or a protected branch, nor a branch of another repository (a fork).",
+      "default": false,
+      "appliesWhen": "The project uses GitHub Actions",
+      "installs": ["templates/workflows/delete_merged_branch.yaml"],
+      "touches": [".github/workflows/delete_merged_branch.yaml (new file; existing workflows are never touched)"]
+    },
 
     {
       "id": "review-gate",

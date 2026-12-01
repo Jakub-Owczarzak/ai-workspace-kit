@@ -1,0 +1,40 @@
+name: Delete Merged Branch
+
+# Deletes the branch of a pull request after it is merged, so merged branches do not pile up.
+# In a stack of pull requests (each layer targets the branch below it) GitHub points the next layer at the default branch when the
+# branch below it is deleted, so deleting each branch after its merge is also what makes a stack merge cleanly into the default branch.
+# It never deletes the default branch or a protected one, and never a branch of a fork. It needs no secret: the token of the run.
+
+on:
+  pull_request:
+    types: [closed]
+
+permissions:
+  contents: write
+
+jobs:
+  delete-merged-branch:
+    name: Delete the merged branch
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    # Only a merged pull request whose branch is in this repository.
+    if: github.event.pull_request.merged == true && github.event.pull_request.head.repo.full_name == github.repository
+    steps:
+      - name: Delete the head branch
+        env:
+          BRANCH: ${{ github.event.pull_request.head.ref }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          # Never the default branch, nor a branch that is protected (the API refuses a protected one, and so do we).
+          if [ "$BRANCH" = "$DEFAULT_BRANCH" ]; then
+            echo "$BRANCH is the default branch: not deleted."
+            exit 0
+          fi
+          protected=$(gh api "repos/$REPO/branches/$(printf '%s' "$BRANCH" | sed 's|/|%2F|g')" --jq .protected 2>/dev/null || echo unknown)
+          if [ "$protected" = "true" ]; then
+            echo "$BRANCH is protected: not deleted."
+            exit 0
+          fi
+          gh api -X DELETE "repos/$REPO/git/refs/heads/$BRANCH" && echo "Deleted $BRANCH." || echo "Could not delete $BRANCH (already deleted?)."

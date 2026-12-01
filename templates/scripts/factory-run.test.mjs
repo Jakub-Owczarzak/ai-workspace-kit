@@ -247,7 +247,10 @@ process.exit(code);
     const result = await project.runPr();
     assert.equal(result.status, 'done', JSON.stringify(result));
     assert.ok(project.output.some((line) => /no CI checks reported/.test(line)));
-    assert.equal(project.gh().calls.filter((call) => call[1] === 'checks').length, 4, 'two looks per pull request');
+    // The wait for checks that have not started is paid once: the first pull request is looked at twice, the next once (the
+    // repository has no CI, so waiting again for each of 12 pull requests would be 12 minutes of nothing).
+    assert.equal(project.gh().calls.filter((call) => call[1] === 'checks').length, 3, 'two looks for the first pull request, one for the next');
+    assert.equal(project.output.filter((line) => /no CI checks reported/.test(line)).length, 2, 'both pull requests are reported as having no CI');
   });
 
   it('stops with a report when CI is still red at the cap of fix attempts', async () => {
@@ -375,51 +378,28 @@ process.exit(code);
     assert.match(replaced, /^Body\n/);
   });
 
-  it('pushes the branch the run started on by itself when it is not on the remote and pushConfirm is auto (arm 2 of the main-view experiment stopped here)', async () => {
+  // Round 5: the first pull request was based on the branch the run started on, so a stack merged from the bottom up folded into that
+  // branch and nothing reached main. The first pull request targets the default branch; the others stack on each other.
+  it('the first pull request targets the default branch whatever branch the run started on, and the start branch is not pushed', async () => {
     const project = prProject();
     git(project.root, 'switch', '-q', '-c', 'feature/start');
     const result = await project.runPr();
     assert.equal(result.status, 'done', project.output.join('\n'));
-    assert.ok(remoteHas(project, 'feature/start'), 'the start branch is on the remote');
-    assert.equal(project.gh().prs.length, 2);
-    assert.match(project.output.join('\n'), /The branch this run started on \(feature\/start\) was not on the remote: pushed it, as the base of the first pull request\./);
+    assert.deepEqual(project.gh().prs.map((pr) => [pr.head, pr.base]), [['factory/1-alpha', 'main'], ['factory/2-beta', 'factory/1-alpha']]);
+    assert.notEqual(spawnSync('git', ['--git-dir', project.remote, 'rev-parse', '--verify', 'feature/start']).status, 0, 'the run no longer pushes the branch it started on: it is not a base');
+    assert.deepEqual(project.gh().calls.find((call) => call[0] === 'stack' && call[1] === 'link')?.slice(0, 4), ['stack', 'link', '--base', 'main'], 'the stack is linked from the default branch');
   });
 
-  it('with pushConfirm ask it does not push the start branch without a yes, says why, and pushes it after --push-approved', async () => {
+  it('says how many commits of the start branch the default branch lacks, because the first pull request carries them', async () => {
     const project = prProject();
     git(project.root, 'switch', '-q', '-c', 'feature/start');
-    const first = await project.runPr({}, { FACTORY_PUSH_CONFIRM: 'ask' });
-    assert.equal(first.status, 'stopped');
-    assert.match(readFileSync(join(project.root, '.claude', 'factory', 'report.md'), 'utf8'), /The base branch feature\/start is not on the remote[\s\S]*factory\.pushConfirm is ask/);
-    assert.equal(project.gh().prs.length, 0);
-    assert.notEqual(spawnSync('git', ['--git-dir', project.remote, 'rev-parse', '--verify', 'feature/start']).status, 0, 'nothing pushed');
-    assert.match(project.output.join('\n'), /feature\/start is not on the remote yet\. factory\.pushConfirm is ask, so the run will stop before the first pull request unless you start it with --push-approved/, 'the preflight says so at the start');
-    const second = await project.runPr({ pushApproved: true }, { FACTORY_PUSH_CONFIRM: 'ask' });
-    assert.equal(second.status, 'done', JSON.stringify(second));
-    assert.ok(remoteHas(project, 'feature/start'));
-  });
-
-  it('stops when the start branch has local commits that were never pushed (seen live: they leaked into the first PR)', async () => {
-    const project = prProject();
-    writeFileSync(join(project.root, 'local-only.txt'), 'x');
+    writeFileSync(join(project.root, 'kit-settings.txt'), 'x');
     git(project.root, 'add', '-A');
-    git(project.root, 'commit', '-q', '-m', 'local only');
+    git(project.root, 'commit', '-q', '-m', 'the run settings');
     const result = await project.runPr();
-    assert.equal(result.status, 'stopped');
-    assert.match(readFileSync(join(project.root, '.claude', 'factory', 'report.md'), 'utf8'), /does not contain the commit this run started from/);
-    assert.equal(project.gh().prs.length, 0);
-  });
-
-  it('stops instead of guessing when the start branch was not recorded (a run from an older driver)', async () => {
-    const project = prProject();
-    assert.equal((await project.runPr({}, { FACTORY_PUSH_CONFIRM: 'ask' })).status, 'stopped');
-    const file = join(project.root, '.claude', 'factory', 'driver-state.json');
-    const state = JSON.parse(readFileSync(file, 'utf8'));
-    delete state.startBranch;
-    writeFileSync(file, JSON.stringify(state));
-    assert.equal((await project.runPr({ pushApproved: true })).status, 'stopped');
-    assert.match(readFileSync(join(project.root, '.claude', 'factory', 'report.md'), 'utf8'), /start branch|started on is not recorded/);
-    assert.equal(project.gh().prs.length, 0);
+    assert.equal(result.status, 'done', project.output.join('\n'));
+    assert.match(project.output.join('\n'), /The first pull request targets main and also carries the 1 commit of feature\/start that main does not have/);
+    assert.equal(project.gh().prs[0].base, 'main');
   });
 
   it('a project that git-ignores PLAN.md: the row is marked in the local file, and PLAN.md is never committed', async () => {
@@ -2299,9 +2279,9 @@ describe('the command line and the source', () => {
   it('pushes only in the pull request step, and never skips a hook, forces, merges or deploys', () => {
     const source = readFileSync(DRIVER, 'utf8');
     const pushes = source.split('\n').filter((line) => /\[['"]push['"]/.test(line));
-    // Three pushes, all inside pushAndOpen (the pull request step): the bucket branch, the branch the run started on when it is not on
-    // the remote, and that branch again when the remote one lacks the commit the run started from. Never forced, never a protected branch.
-    assert.equal(pushes.length, 3, 'three git push calls');
+    // One push, inside pushAndOpen (the pull request step): the bucket branch. The branch the run started on is not pushed any more (it is
+    // no longer a base: the first pull request targets the default branch). Never forced, never a protected branch.
+    assert.equal(pushes.length, 1, 'one git push call');
     const sourceLines = source.split('\n');
     const first = sourceLines.findIndex((line) => line.startsWith('export function pushAndOpen('));
     const last = sourceLines.findIndex((line, index) => index > first && /^(export )?(async )?function /.test(line));
@@ -2309,9 +2289,9 @@ describe('the command line and the source', () => {
       const at = sourceLines.indexOf(line);
       assert.ok(at > first && at < last, `a git push outside pushAndOpen: ${line.trim()}`);
     }
-    const forms = [/git\(root, \['push', '-u', 'origin', start\]\)/, /git\(root, \['push', 'origin', start\]\)/, /git\(root, \['push', '-u', 'origin', item\.branch\]\)/];
-    for (const form of forms) assert.equal(pushes.filter((line) => form.test(line)).length, 1, String(form));
-    assert.match(source, /isProtectedBranch\(start, pre\.defaultBranch\)/, 'the start branch is only pushed when it is not protected');
+    assert.equal(pushes.filter((line) => /git\(root, \['push', '-u', 'origin', item\.branch\]\)/.test(line)).length, 1, 'the only push is the bucket branch');
+    assert.match(source, /isProtectedBranch\(item\.branch, pre\.defaultBranch\)/, 'a protected branch is never pushed');
+    assert.match(source, /base: index === 0 \? target : branches\[index - 1\]/, 'the first pull request targets the default branch');
     assert.doesNotMatch(source, /\['push'[^\]]*--force/);
     assert.doesNotMatch(source, /--no-verify|--force|-f['"]/);
     assert.doesNotMatch(source, /['"]pr['"],\s*['"]merge['"]/, 'never merges a pull request');
@@ -3113,6 +3093,77 @@ describe('autonomous mode: "autonomy": "full" in .claude/orchestrator.json', () 
     const result = await project.run();
     assert.equal(result.status, 'not-ready');
     assert.match(`${JSON.stringify(result)}\n${project.output.join('\n')}`, /"autonomy" must be "full" or "off"/);
+  });
+});
+
+describe('evidence written by the driver itself', () => {
+  it('records what the checks ran for a bucket whose builder never called the guard, so the reviewer has it', async () => {
+    const project = makeProject({ names: ['Alpha'] });
+    const result = await project.run();
+    assert.equal(result.status, 'done', project.output.join('\n'));
+    const evidence = readFileSync(join(project.root, '.claude', 'factory', 'evidence', '1.md'), 'utf8');
+    assert.match(evidence, /by factory-run\.mjs \(the driver\)\. Result: all passed\./);
+    assert.match(evidence, /Handoff: complete and done/);
+  });
+});
+
+describe('the changelog when git has no hook that writes it (round 5: no entry for any bucket)', () => {
+  // The kit's changelog script, reduced to what the driver calls: `should-skip` (exit 1 = do not skip) and `add`, which reads the
+  // bump and the entry from the environment.
+  const FAKE_CHANGELOG = `import { readFileSync, writeFileSync } from 'node:fs';
+const command = process.argv[2];
+if (command === 'should-skip') process.exit(1);
+if (command === 'add') {
+  const text = readFileSync('CHANGELOG.md', 'utf8');
+  writeFileSync('CHANGELOG.md', text.replace('## Unreleased\\n', \`## Unreleased\\n\\n- \${process.env.CHANGELOG_ENTRY} [\${process.env.CHANGELOG_BUMP}]\\n\`));
+}
+`;
+  const withChangelog = () => {
+    const project = makeProject({ names: ['Alpha', 'Beta'] });
+    writeFileSync(join(project.root, 'CHANGELOG.md'), '# Changelog\n\n## Unreleased\n');
+    mkdirSync(join(project.root, 'scripts'), { recursive: true });
+    writeFileSync(join(project.root, 'scripts', 'changelog.mjs'), FAKE_CHANGELOG);
+    git(project.root, 'add', '-A');
+    git(project.root, 'commit', '-q', '-m', 'add the changelog');
+    return project;
+  };
+
+  it('writes the entry itself before the commit of each bucket, and the entry is in the commit', async () => {
+    const project = withChangelog();
+    const result = await project.run();
+    assert.equal(result.status, 'done', project.output.join('\n'));
+    const changelog = spawnSync('git', ['show', 'HEAD:CHANGELOG.md'], { cwd: project.root, encoding: 'utf8' }).stdout;
+    assert.match(changelog, /Alpha \(bucket 1\) \[patch\]/);
+    assert.match(changelog, /Beta \(bucket 2\) \[patch\]/);
+    assert.match(project.output.join('\n'), /the changelog entry was written by the script, because git has no hook that writes it/);
+  });
+
+  it('puts the changelog back when the hook refuses the commit, so a restart writes the entry once and not twice (round 6)', async () => {
+    const project = withChangelog();
+    writeFileSync(join(project.root, '.git', 'hooks', 'pre-commit'), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+    const result = await project.run();
+    assert.equal(result.status, 'stopped', project.output.join('\n'));
+    const changed = spawnSync('git', ['diff', 'HEAD', '--name-only', '--', 'CHANGELOG.md'], { cwd: project.root, encoding: 'utf8' }).stdout.trim();
+    assert.equal(changed, '', 'CHANGELOG.md is back at its committed text, in the index and in the folder');
+    assert.match(project.output.join('\n'), /the changelog entry was written by the script/);
+  });
+
+  it('uses the bump a bucket asks for with a Changelog line', async () => {
+    const project = withChangelog();
+    const plan = join(project.root, 'PLAN.md');
+    writeFileSync(plan, readFileSync(plan, 'utf8').replace(/(\*\*Bucket 1:[^\n]*\n)/, '$1- Changelog: minor\n'));
+    git(project.root, 'add', '-A');
+    git(project.root, 'commit', '-q', '-m', 'ask for a minor bump');
+    const result = await project.run();
+    assert.equal(result.status, 'done', project.output.join('\n'));
+    assert.match(spawnSync('git', ['show', 'HEAD:CHANGELOG.md'], { cwd: project.root, encoding: 'utf8' }).stdout, /Alpha \(bucket 1\) \[minor\]/);
+  });
+
+  it('does nothing about the changelog in a project without the script', async () => {
+    const project = makeProject({ names: ['Alpha'] });
+    const result = await project.run();
+    assert.equal(result.status, 'done', project.output.join('\n'));
+    assert.doesNotMatch(project.output.join('\n'), /changelog entry/);
   });
 });
 

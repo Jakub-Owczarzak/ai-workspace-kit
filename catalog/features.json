@@ -80,6 +80,15 @@
       "levels": { "release": { "options": ["workflow.release-bump"], "note": "the release workflow needs the protected branch and the version files from the setup; without them it is left as a manual step" } }
     },
     {
+      "id": "branch-cleanup",
+      "group": "delivery",
+      "title": "Delete merged branches",
+      "what": "A GitHub workflow that deletes the branch of a pull request when it is merged, so merged branches do not pile up; in a stack of pull requests it also lets GitHub point the next layer at the default branch.",
+      "impact": "Installs one workflow file; it runs only after a merge and never deletes the default or a protected branch.",
+      "options": ["workflow.delete-merged-branch"],
+      "controls": {}
+    },
+    {
       "id": "factory",
       "group": "factory",
       "title": "The factory: automatic delivery after the plan",

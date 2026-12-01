@@ -17,7 +17,7 @@ A **variant** is a profile (**Solo**, **Team** or **Org**), with or without the 
 
 **How you change things.** Every ✅ and ⬜ row is yours to switch. A *feature* (option) is chosen in the setup questions, or later by editing the `enabled` list in `.claude/workspace-kit/choices.json` and running `node .claude/workspace-kit/bin/cli.mjs apply --choices .claude/workspace-kit/choices.json`. A *setting* (control) is changed with `overrides` in `.claude/workflow.json` (for example `"factory.mode": "pr"`), or for one command with the environment variable in the last column (for example `FACTORY_MODE=pr`). The *fixed safeguards* below are not settings.
 
-<details><summary>Features you can switch on or off (44)</summary>
+<details><summary>Features you can switch on or off (45)</summary>
 
 **Rules**
 
@@ -59,6 +59,7 @@ A **variant** is a profile (**Solo**, **Team** or **Org**), with or without the 
 | Pre-commit hook (`hook.pre-commit`) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |   |
 | Pre-push hook (`hook.pre-push`) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | `review-gate` |
 | Release version-bump workflow (`workflow.release-bump`) | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | `skill.changelog-bump` |
+| Delete merged branches workflow (`workflow.delete-merged-branch`) | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ |   |
 
 **Review, checks and the factory core**
 

@@ -55,10 +55,10 @@ import { spawn, spawnSync } from 'node:child_process';
 import { appendFileSync, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { basename, delimiter, dirname, isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { borrowLocalFiles, budgetProblem, buildReport, bucketE2e, canonicalRoot, cleanCiLog, e2eCommand, handoffPath, handoffProblems, isProtectedBranch, planExcerpt, preflight, projectCommands, recordBaseline, stackSection, withStackSection, writeFactoryText, writeReport } from './factory-guard.mjs';
+import { borrowLocalFiles, budgetProblem, buildReport, bucketE2e, canonicalRoot, cleanCiLog, e2eCommand, handoffPath, handoffProblems, isProtectedBranch, planExcerpt, preflight, projectCommands, recordBaseline, setStep, stackSection, withStackSection, writeEvidence, writeFactoryText, writeReport } from './factory-guard.mjs';
 import { loadWorkflowConfig } from './workflow-config.mjs';
 import { designPairs, designWarnings, filesRead, listImages, onlyFilter, parseDesignLine, parseScreenshotsLine, verifyReview } from './design-guard.mjs';
-import { SPEC_FILE, connectSources, exportDesignReferences, parseNodesLine, parseSourcesLine, saveSpec, scopeSpec, specSummary, whyNotCovered } from './figma-spec.mjs';
+import { SPEC_FILE, connectSources, exportDesignReferences, extraNodesFor, missingDesignNodes, parseNodesLine, parseSourcesLine, readSavedSpec, saveSpec, scopeSpec, specSummary, whyNotCovered } from './figma-spec.mjs';
 import { makeAutonomous, usageLimitIn, usageLimitStop } from './autonomy.mjs';
 import { CAPTURE_DIR, MAX_DEPTH, MAX_FOLLOW_UPS, MAX_TRIES, SAVED_DIR, captureResult, childPlan, ensureExcluded, iconsInSources, iconsMissingFromPlan, isSparse, loadSources, publishCaptures, retrievalPrompt, reuseSources, validateCapture, writeCapture } from './mcp-capture.mjs';
 
@@ -122,8 +122,31 @@ export const RECOVERIES = [
   {
     name: 'worker-retry',
     limit: 2,
-    matches: (reason) => /finished without writing its handoff file|has no "Blocking: <number>" line|the review could not be recorded/i.test(String(reason ?? '')),
+    matches: (reason) => /finished without writing its handoff file|the fixer worker finished but changed no files and wrote no handoff|has no "Blocking: <number>" line|the review could not be recorded/i.test(String(reason ?? '')),
     apply: () => ({ ok: true, note: 'a worker left out something the run needs (its handoff, or the review line) and is run again.' }),
+  },
+  {
+    // The reviewer could not compare every reference with a build screenshot. The usual cause is a stale list of screenshots: the plan's
+    // screenshot filter changed, or the bucket was resumed at its review step, so the end-to-end test did not run again. Back to
+    // `verify` (logged in interventions.md): the test runs, the screenshots are collected anew and the review starts clean. If the
+    // same stop comes back the limit is reached and the supervisor looks at it.
+    name: 'shots-stale',
+    limit: 1,
+    matches: (reason) => /^Bucket \S+: the reviewer did not compare the whole design/i.test(String(reason ?? '')),
+    apply: ({ root, reason }) => {
+      // Only when a reference has no build screenshot at all ("No dark screenshot for ..."): that is what a stale list looks like. A
+      // reviewer that simply did not open a pair is not helped by running the end-to-end test again, so that stop goes on to the supervisor.
+      let report = '';
+      try {
+        report = readFileSync(join(root, FACTORY_DIR, 'report.md'), 'utf8');
+      } catch {
+        // No report: nothing says the screenshots are the cause.
+      }
+      if (!/No (?:dark|light) screenshot for [^\r\n]*never checked against the build/i.test(report)) return { ok: false, note: 'every reference has a build screenshot, so the list of screenshots is not the cause.' };
+      const id = String(reason).match(/^Bucket (\S+):/)?.[1];
+      const done = setStep(root, id, 'verify', 'the reviewer did not compare the whole design; the end-to-end test runs again so the screenshots are collected anew (automatic recovery shots-stale)');
+      return done.ok ? { ok: true, note: `bucket ${id} goes back to verify, so the end-to-end test runs again and the screenshots are collected anew.` } : { ok: false, note: done.problems.join(' ') };
+    },
   },
 ];
 
@@ -269,15 +292,17 @@ export async function superviseStop({ root, env = process.env, out, result, use 
   }
   use.set('supervisor', times + 1);
   use.set(blocker, (use.get(blocker) ?? 0) + 1);
-  const number = times + 1;
   const dir = join(root, FACTORY_DIR, 'supervisor');
+  // The count of calls is per process (a restart is a new run, with its own calls); the number of the files is not: it continues
+  // after the highest on disk, so a result of an earlier process is never overwritten.
+  const number = nextSupervisorNumber(dir);
   let report = '';
   try {
     report = readFileSync(join(root, FACTORY_DIR, 'report.md'), 'utf8');
   } catch {
     // The stop may have left no report.
   }
-  out(`Supervisor ${number} of ${limit > 0 ? limit : 'any number'}: looking into "${String(result.reason).slice(0, 160)}" (${cap > 0 ? `at most ${cap} dollars` : 'no cap of its own'}).`);
+  out(`Supervisor ${times + 1} of ${limit > 0 ? limit : 'any number'}: looking into "${String(result.reason).slice(0, 160)}" (${cap > 0 ? `at most ${cap} dollars` : 'no cap of its own'}).`);
   const promptFile = writeFactoryText(join(dir, `prompt-${number}.md`), supervisorPrompt({ reason: result.reason, report, root }));
   const given = { ...worker, command: cap > 0 ? withBudgetCap(worker.command, cap) : worker.command };
   const cleanPaths = { mcp: join(root, FACTORY_DIR, 'clean', 'mcp-supervisor.json'), settings: join(root, FACTORY_DIR, 'clean', 'settings.json') };
@@ -294,6 +319,8 @@ export async function superviseStop({ root, env = process.env, out, result, use 
   const kind = last ? (/^fixed$/i.test(last[1]) ? 'fixed' : /needs/i.test(last[1]) ? 'needs the owner' : /^send/i.test(last[1]) ? 'send to fixer' : 'not fixed') : 'no verdict';
   const said = (last?.[2] ?? '').trim();
   writeFactoryText(join(dir, `result-${number}.md`), `# Supervisor ${number}\n\nStop: ${result.reason}\n\nVerdict: ${kind}\n\n${said}\n`);
+  // One line per call, never rewritten: what stopped, what the supervisor concluded and what it cost.
+  appendFileSync(join(dir, 'history.jsonl'), `${JSON.stringify({ at: new Date().toISOString(), number, stop: String(result.reason).slice(0, 300), verdict: kind, said: said.slice(0, 500), usage: parsed.usage ?? null })}\n`);
   // The remedy is a change the supervisor may not make (a test, a screenshot, code) and the plan's Decision policy settles it: the
   // run starts again, and the fixer, which may make it, gets the instruction before the bucket is checked and reviewed again.
   if (kind === 'send to fixer' && said) {
@@ -311,6 +338,20 @@ export async function superviseStop({ root, env = process.env, out, result, use 
   appendFileSync(join(root, FACTORY_DIR, 'recoveries.jsonl'), `${JSON.stringify({ at: new Date().toISOString(), fix: 'supervisor', reason: String(result.reason).slice(0, 300), note: said.slice(0, 500) })}\n`);
   out(`Recovered (supervisor): ${said || 'fixed'}. The run starts again from its saved state.`);
   return true;
+}
+
+/** The number of the next supervisor call's files: one above the highest prompt, log or result already in `dir`. */
+export function nextSupervisorNumber(dir) {
+  let highest = 0;
+  try {
+    for (const file of readdirSync(dir)) {
+      const match = file.match(/^(?:prompt|log|result)-(\d+)\./);
+      if (match) highest = Math.max(highest, Number(match[1]));
+    }
+  } catch {
+    // No folder yet: the first call.
+  }
+  return highest + 1;
 }
 
 /** The repair for the reason a run stopped, or null. */
@@ -1117,15 +1158,89 @@ function readUsageRecords(root) {
   }
 }
 
-/** True when the project's pre-commit hook takes care of the changelog (the kit's hook does). */
-function changelogHook(root) {
+/** The folder git reads hooks from for this worktree, and whether it has a pre-commit hook git can run. */
+export function hooksStatus(root) {
   const configured = git(root, ['config', 'core.hooksPath']).stdout.trim();
-  const folder = configured ? join(root, configured) : join(root, git(root, ['rev-parse', '--git-path', 'hooks']).stdout.trim());
+  const fromGit = git(root, ['rev-parse', '--git-path', 'hooks']).stdout.trim();
+  const folder = configured ? (isAbsolute(configured) ? configured : join(root, configured)) : (isAbsolute(fromGit) ? fromGit : join(root, fromGit));
+  const file = join(folder, 'pre-commit');
+  const hasHook = existsSync(file);
+  // Husky keeps its generated shims in `.husky/_` and the real hook beside it in `.husky/pre-commit`: the shim only says
+  // `. "$(dirname "$0")/h"`, which runs that real hook. What the hook does is in the real file, so its text is read too.
+  const real = basename(folder) === '_' ? join(dirname(folder), 'pre-commit') : null;
+  let text = '';
   try {
-    return /changelog/i.test(readFileSync(join(folder, 'pre-commit'), 'utf8'));
+    text = hasHook ? readFileSync(file, 'utf8') : '';
+    if (hasHook && real && existsSync(real)) text += `\n${readFileSync(real, 'utf8')}`;
   } catch {
-    return false;
+    text = '';
   }
+  return { configured, folder, file, hasHook, text };
+}
+
+/**
+ * How the changelog entry of a commit gets written: `hook` (the project's pre-commit hook, which git can run, mentions the
+ * changelog), `script` (git cannot run such a hook, but the project has a CHANGELOG.md with an Unreleased section and the kit's
+ * changelog script: the driver runs the script itself before the commit) or `off` (nothing to write).
+ */
+export function changelogMode(root) {
+  const status = hooksStatus(root);
+  if (status.hasHook && /changelog/i.test(status.text)) return 'hook';
+  return changelogScript(root) && /^##\s+Unreleased\b/im.test(safeRead(join(root, 'CHANGELOG.md'))) ? 'script' : 'off';
+}
+
+const safeRead = (file) => {
+  try {
+    return readFileSync(file, 'utf8');
+  } catch {
+    return '';
+  }
+};
+
+/** The path of the project's changelog script (the kit's `changelog.mjs`), or null. */
+function changelogScript(root) {
+  return ['scripts/changelog.mjs', '.claude/skills/wk-changelog-bump/scripts/changelog.mjs'].map((file) => join(root, file)).find((file) => existsSync(file)) ?? null;
+}
+
+const changelogHook = (root) => changelogMode(root) !== 'off';
+
+/**
+ * Writes the changelog entry of a commit when git has no hook to do it (mode `script`): the same two calls the kit's hook makes,
+ * `should-skip` and `add`, with the bump and the entry in the environment so nothing asks a terminal. The changed file is staged,
+ * so it goes into the commit; the review is recorded again for that tree when the changelog line is all that differs.
+ */
+function addChangelogEntry(root, env, out, id) {
+  const script = changelogScript(root);
+  const call = (args) => spawnSync(process.execPath, [script, ...args], { cwd: root, encoding: 'utf8', env });
+  if ((call(['should-skip']).status ?? 1) === 0) return;
+  const added = call(['add', '--changelog', 'CHANGELOG.md']);
+  if ((added.status ?? 1) !== 0) {
+    out(`Bucket ${id}: the changelog entry could not be written (${`${added.stderr ?? ''}${added.stdout ?? ''}`.trim().split(/\r?\n/)[0] || `exit ${added.status}`}); the commit goes on without it.`);
+    return;
+  }
+  git(root, ['add', 'CHANGELOG.md']);
+  out(`Bucket ${id}: the changelog entry was written by the script, because git has no hook that writes it.`);
+}
+
+/**
+ * A project whose `core.hooksPath` names a folder that does not exist (husky generates `.husky/_` in its `prepare` script, which a
+ * fresh worktree has not run) has no hooks at all: git skips them without a word, and neither the project's own checks nor the
+ * changelog line happen. When the project has a `prepare` script, it is run once; the answer says what happened.
+ */
+export function repairHooks(root, { run = spawnSync } = {}) {
+  const status = hooksStatus(root);
+  if (status.hasHook || !status.configured) return { repaired: false, note: null };
+  let prepare = null;
+  try {
+    prepare = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')).scripts?.prepare ?? null;
+  } catch {
+    // No package.json: nothing to run.
+  }
+  if (!prepare) return { repaired: false, note: `git hooks are not active: core.hooksPath is ${status.configured}, which does not exist, and the project has no prepare script that creates it.` };
+  const result = run('npm', ['run', 'prepare'], { cwd: root, encoding: 'utf8', shell: process.platform === 'win32', timeout: 120000 });
+  if ((result.status ?? 1) !== 0) return { repaired: false, note: `git hooks are not active: core.hooksPath is ${status.configured}, which does not exist, and "npm run prepare" failed (exit ${result.status ?? 'none'}).` };
+  const after = hooksStatus(root);
+  return after.hasHook ? { repaired: true, note: `git hooks were not active (${status.configured} did not exist): "npm run prepare" created them.` } : { repaired: false, note: `git hooks are still not active after "npm run prepare": ${after.file} does not exist.` };
 }
 
 /** A fingerprint of the working tree and the index, to see whether a read-only worker changed anything. */
@@ -1309,13 +1424,26 @@ async function run({ root, env, out, pushApproved, sourcesOnly = false, ghComman
     return { status: 'stopped', reason };
   };
 
+  // Git hooks that cannot run: a worktree whose `core.hooksPath` names a folder that was never generated has no hooks, and git skips
+  // them without a word (round 5: no changelog line, and the project's own pre-commit checks never ran). The project's `prepare`
+  // script is run once to create them; when that does not work the run says so, and writes the changelog entry itself (`script` mode).
+  {
+    const hooks = repairHooks(root);
+    if (hooks.note) out(`${hooks.repaired ? 'note' : 'warning'}: ${hooks.note}${hooks.repaired ? '' : changelogMode(root) === 'script' ? ' The run writes the changelog entry itself.' : ' No changelog entry will be written.'}`);
+  }
+
   // The design sources the plan names (a `- Sources: figma <key> nodes ...` header line): the exact values are read from Figma
   // once, before any bucket, and saved as design/figma-spec.json for the workers. No model is involved, so no number is retyped.
   // A plan without the line skips this. A missing or rejected token is the one stop the run makes before it starts.
-  if (!state.sources) {
+  // The same read happens again, with the missing nodes, when a bucket (added or changed after the first read) names design nodes the
+  // saved design does not have: the plan's nodes are one list, so no bucket works without its own values, and a node Figma does not
+  // have stops the run here, before any bucket, instead of being a warning that a builder never sees.
+  const savedSpec = readSavedSpec(root);
+  const lacking = state.sources ? missingDesignNodes(planText, savedSpec) : [];
+  if (!state.sources || lacking.length) {
     const sourceEnv = { ...process.env, ...env };
-    const connected = await connectSources({ planText, env: sourceEnv, apiBase: sourceEnv.FIGMA_API_BASE });
-    if (connected.ok === false) return stop(connected.reason, '', `What to do next: ${connected.next}`);
+    const connected = await connectSources({ planText, env: sourceEnv, apiBase: sourceEnv.FIGMA_API_BASE, extraNodes: extraNodesFor(planText, savedSpec) });
+    if (connected.ok === false) return stop(lacking.length ? `${connected.reason} (${lacking.length} design node${lacking.length === 1 ? '' : 's'} of the plan ${lacking.length === 1 ? 'is' : 'are'} not in the saved design: ${lacking.join(', ')}.)` : connected.reason, '', `What to do next: ${connected.next}`);
     if (connected.ok) {
       const saved = saveSpec(root, connected);
       // `version` and `lastModified` come with the REST answer: they prove a saved copy of the file is still the file (reuseSources).
@@ -1919,7 +2047,12 @@ async function run({ root, env, out, pushApproved, sourcesOnly = false, ghComman
         commitEnv.CHANGELOG_ENTRY = `${env.CHANGELOG_ENTRY ?? process.env.CHANGELOG_ENTRY ?? name} (bucket ${id}, CI fix ${entry.ciFixes})`;
       }
       const subject = entry.ciFix ? `${name}: fix CI (factory bucket ${id})` : `${name} (factory bucket ${id})`;
+      const scriptWritesChangelog = changelogMode(root) === 'script';
+      if (scriptWritesChangelog) addChangelogEntry(root, commitEnv, out, id);
       const committed = git(root, ['commit', '--quiet', '-m', subject, '-m', `${entry.ciFix ? 'Fixed' : 'Built'} by the script-driven factory. Handoff: ${handoffRelative.replaceAll('\\', '/')}`], commitEnv);
+      // A commit the hook refused must not leave the entry the driver wrote in the index: the next start would write it again, and the
+      // project's duplicate check would refuse that commit too (round 6). The changelog goes back to its committed text.
+      if (committed.status !== 0 && scriptWritesChangelog) git(root, ['checkout', 'HEAD', '--', 'CHANGELOG.md']);
       if (committed.status !== 0) return stop(`Bucket ${id}: git commit failed (a commit hook refused, or git reported an error).`, `${committed.stdout}${committed.stderr}`);
       // The commit hook may add a changelog line, so the committed tree is not the reviewed one. When that line is the only
       // difference, the same review is recorded for the committed tree (the index now equals HEAD); any other difference gets no record.
@@ -1994,8 +2127,10 @@ async function run({ root, env, out, pushApproved, sourcesOnly = false, ghComman
 
 /**
  * Pushes every finished branch and opens or updates its pull request on GitHub, bottom up: the first branch targets the
- * branch the run started on, each next one the branch below it. Before any push: the protected-branch check for each
- * branch, the base must exist on the remote, and with factory.pushConfirm `ask` the run stops with the list until it is
+ * DEFAULT branch (main), each next one the branch below it. A stack whose first pull request targets the branch the run started
+ * on folds into that branch when it is merged bottom up, and nothing reaches main (round 5). The commits of the start branch that
+ * the default branch lacks (the kit and the run's settings) travel with the first pull request, and the run says how many. Before
+ * any push: the protected-branch check for each branch, and with factory.pushConfirm `ask` the run stops with the list until it is
  * started again with --push-approved. Screenshots are published first when scripts/e2e-shots.mjs is there. Returns
  * `{ pushed }` or `{ stop: { reason, details, next } }`.
  */
@@ -2003,47 +2138,24 @@ export function pushAndOpen({ root, state, pre, control, pushApproved, host, out
   const branches = [];
   for (const bucket of Object.values(state.buckets)) if (bucket.step === 'done' && !branches.includes(bucket.branch)) branches.push(bucket.branch);
   if (!branches.length) return { pushed: [] };
-  // A run started by an older driver did not record its start branch; guessing the default branch could open a pull request
-  // with someone else's commits in it, so it stops instead.
-  if (!state.startBranch) return { stop: { reason: 'The branch this run started on is not recorded (the run began with an older driver), so the base of the first pull request is unknown.', details: '', next: 'What to do next: add "startBranch": "<the branch the run started on>" to .claude/factory/driver-state.json, then start the script again.' } };
-  const start = state.startBranch;
+  // The first pull request targets the default branch: merging a stack from the bottom up must end in it.
+  const target = pre.defaultBranch || 'main';
   const plan = branches.map((branch, index) => {
     const buckets = Object.entries(state.buckets).filter(([, bucket]) => bucket.branch === branch);
     const file = buckets.map(([, bucket]) => bucket.prText).find(Boolean);
     const text = file && existsSync(join(root, file)) ? readFileSync(join(root, file), 'utf8') : '';
-    return { branch, base: index === 0 ? start : branches[index - 1], file, text, title: text.match(/^## (.+)$/m)?.[1]?.trim() || buckets.map(([, bucket]) => bucket.name).join(', '), shots: buckets.flatMap(([id, bucket]) => (bucket.shots?.length ? [{ id, branch }] : [])) };
+    return { branch, base: index === 0 ? target : branches[index - 1], file, text, title: text.match(/^## (.+)$/m)?.[1]?.trim() || buckets.map(([, bucket]) => bucket.name).join(', '), shots: buckets.flatMap(([id, bucket]) => (bucket.shots?.length ? [{ id, branch }] : [])) };
   });
   const missingText = plan.find((item) => !item.text);
   if (missingText) return { stop: { reason: `The pull request text of ${missingText.branch} is missing, so it cannot be opened.`, details: '' } };
   for (const item of plan) {
     if (isProtectedBranch(item.branch, pre.defaultBranch)) return { stop: { reason: `Push refused: ${item.branch} is a protected branch.`, details: '' } };
   }
-  // The branch the run started on is the base of the first pull request. When it is not on the remote, the run pushes it itself, like the
-  // bucket branches, if that is allowed: it is not a protected branch (never the default branch), and factory.pushConfirm is auto or the owner
-  // already said yes. With `ask` and no yes, or for a protected branch, it stops and says what to do.
-  const mayPushStart = !isProtectedBranch(start, pre.defaultBranch) && (control('factory.pushConfirm') !== 'ask' || pushApproved);
-  if (git(root, ['ls-remote', '--exit-code', '--heads', 'origin', start]).status !== 0) {
-    const pushedStart = mayPushStart ? git(root, ['push', '-u', 'origin', start]) : null;
-    if (pushedStart?.status !== 0) {
-      const why = isProtectedBranch(start, pre.defaultBranch) ? `${start} is a protected branch, so the run does not push it` : control('factory.pushConfirm') === 'ask' && !pushApproved ? 'factory.pushConfirm is ask' : 'the push failed';
-      return { stop: { reason: `The base branch ${start} is not on the remote, so the first pull request has nothing to target.`, details: pushedStart?.stderr ?? '', next: `What to do next: push ${start} yourself (${why}), then start the script again.` } };
-    }
-    out(`The branch this run started on (${start}) was not on the remote: pushed it, as the base of the first pull request.`);
-  }
-  // The commit the run started from must be on the remote base, or the first pull request would carry commits that are
-  // not this plan's (local commits on the start branch that were never pushed).
-  if (state.startCommit) {
-    let fetched = git(root, ['fetch', '--quiet', 'origin', start]);
-    let contains = fetched.status === 0 && git(root, ['merge-base', '--is-ancestor', state.startCommit, 'FETCH_HEAD']).status === 0;
-    // Local commits of the start branch that were never pushed: pushed too, when pushing the start branch is allowed (a plain push, never forced).
-    if (!contains && mayPushStart && fetched.status === 0 && git(root, ['push', 'origin', start]).status === 0) {
-      out(`${start} on the remote was behind the commit this run started from: pushed it, as the base of the first pull request.`);
-      fetched = git(root, ['fetch', '--quiet', 'origin', start]);
-      contains = fetched.status === 0 && git(root, ['merge-base', '--is-ancestor', state.startCommit, 'FETCH_HEAD']).status === 0;
-    }
-    if (!contains) {
-      return { stop: { reason: `${start} on the remote does not contain the commit this run started from (${state.startCommit.slice(0, 7)}), so the first pull request would carry commits that are not this plan's.`, details: `${fetched.stderr ?? ''}`, next: `What to do next: push ${start} yourself (the script never pushes the branch you started on), then start the script again.` } };
-    }
+  // The commits of the branch the run started on that the default branch lacks (the kit and the run's settings) are part of the
+  // first pull request, because its base is the default branch. Say so, so nobody is surprised by the diff.
+  if (state.startCommit && state.startBranch && state.startBranch !== target) {
+    const ahead = Number(git(root, ['rev-list', '--count', `origin/${target}..${state.startCommit}`]).stdout.trim());
+    if (ahead > 0) out(`The first pull request targets ${target} and also carries the ${ahead} commit${ahead === 1 ? '' : 's'} of ${state.startBranch} that ${target} does not have (the run's start).`);
   }
   const shotsScript = existsSync(join(root, 'scripts', 'e2e-shots.mjs'));
   state.prs ??= {};
@@ -2064,7 +2176,7 @@ export function pushAndOpen({ root, state, pre, control, pushApproved, host, out
   const remoteSha = (branch) => git(root, ['ls-remote', 'origin', `refs/heads/${branch}`]).stdout.split(/\s/)[0] || null;
   const toPush = plan.filter((item) => remoteSha(item.branch) !== git(root, ['rev-parse', item.branch]).stdout.trim());
   if (!toPush.length && plan.every((item) => state.prs[item.branch])) {
-    stackPass({ root, state, plan, host, out, start });
+    stackPass({ root, state, plan, host, out, start: target });
     return { pushed: [] };
   }
   if (toPush.length && control('factory.pushConfirm') === 'ask' && !pushApproved) {
@@ -2117,7 +2229,7 @@ export function pushAndOpen({ root, state, pre, control, pushApproved, host, out
     writeState(root, state);
     out(`${item.branch}: pushed; pull request ${state.prs[item.branch].url} (base ${item.base})`);
   }
-  stackPass({ root, state, plan, host, out, start });
+  stackPass({ root, state, plan, host, out, start: target });
   return { pushed };
 }
 
@@ -2178,14 +2290,18 @@ export async function watchCi({ root, state, control, host, out, ciWaitMs = 6000
   state.ci ??= {};
   state.ciAttempts ??= {};
   const noChecks = (result) => /no checks reported/i.test(`${result.stdout ?? ''}${result.stderr ?? ''}`);
+  // The wait for checks that have not started yet is paid once: when a pull request still has none after it, the repository has no CI
+  // and the pull requests after it are looked at once, without waiting (12 pull requests used to wait 12 minutes for nothing).
+  let noCiSeen = false;
   for (const branch of order) {
     const { number, url } = state.prs[branch];
     let result = host(['pr', 'checks', String(number), '--watch', '--interval', '10'], ciTimeoutMs);
-    if (noChecks(result)) {
+    if (noChecks(result) && !noCiSeen) {
       await new Promise((resolve) => { setTimeout(resolve, ciWaitMs); });
       result = host(['pr', 'checks', String(number), '--watch', '--interval', '10'], ciTimeoutMs);
     }
     if (noChecks(result)) {
+      noCiSeen = true;
       state.ci[branch] = 'none';
       out(`${branch}: no CI checks reported for ${url}, so there is no CI to watch.`);
       continue;
@@ -2233,13 +2349,28 @@ function assess({ root, handoff, agentsText, baseline, planText, id, e2eOn, skip
   if (flaws.length) return { kind: 'fix', summary: 'the handoff file', text: `The handoff file is not usable:\n${flaws.join('\n')}` };
 
   const failing = [];
+  // What really ran, kept as evidence (.claude/factory/evidence/<id>.md) whatever the outcome, so a reviewer never has to say
+  // "cannot verify" because a worker did not call the guard's verify command.
+  const ran = [];
+  const tailOf = (output) => output.trimEnd().split(/\r?\n/).slice(-12).join('\n').slice(-1500);
+  let ranShots = 0;
+  const finish = (verdict) => {
+    try {
+      writeEvidence(root, id, { results: ran, e2e: Boolean(verdict.e2eCommand) || ran.some((item) => item.name === 'e2e'), shots: ranShots, by: 'factory-run.mjs (the driver)' });
+    } catch {
+      // The evidence is a record: a failure to write it never changes the verdict.
+    }
+    return verdict;
+  };
   for (const name of CHECKS) {
     const command = projectCommands(agentsText)[name];
     if (!command) continue;
     const result = spawnSync(command, { cwd: root, shell: true, encoding: 'utf8', timeout: 600000 });
     const exit = result.status ?? 1;
     const before = baseline?.commands?.[name]?.exit ?? 0;
-    if (exit !== 0 && before === 0) failing.push({ command, exit, output: `${result.stdout ?? ''}${result.stderr ?? ''}` });
+    const output = `${result.stdout ?? ''}${result.stderr ?? ''}`;
+    ran.push({ name, command, exit, tail: tailOf(output), preExisting: exit !== 0 && before !== 0 });
+    if (exit !== 0 && before === 0) failing.push({ command, exit, output });
   }
   // The commands of the bucket's "Verify by" line (the rest of that line is the reviewer's checklist). A command the script
   // already ran as a check, or runs below as the e2e test, is not run twice.
@@ -2250,11 +2381,13 @@ function assess({ root, handoff, agentsText, baseline, planText, id, e2eOn, skip
     if (already.has(command)) continue;
     const result = spawnSync(command, { cwd: root, shell: true, encoding: 'utf8', timeout: 600000 });
     const exit = result.status ?? 1;
-    if (exit !== 0) failing.push({ command: `${command} (from "Verify by")`, exit, output: `${result.stdout ?? ''}${result.stderr ?? ''}` });
+    const output = `${result.stdout ?? ''}${result.stderr ?? ''}`;
+    ran.push({ name: `verify by: ${command}`, command, exit, tail: tailOf(output), preExisting: false });
+    if (exit !== 0) failing.push({ command: `${command} (from "Verify by")`, exit, output });
   }
   if (failing.length) {
     const body = failing.map((item) => `$ ${item.command}  (exit ${item.exit})\n${cleanCiLog(item.output, { lines: 40 })}`).join('\n\n');
-    return { kind: 'fix', summary: failing.map((item) => item.command).join(', '), text: body };
+    return finish({ kind: 'fix', summary: failing.map((item) => item.command).join(', '), text: body });
   }
 
   // The end-to-end test, after the unit checks pass, with fresh screenshots kept per bucket.
@@ -2262,16 +2395,17 @@ function assess({ root, handoff, agentsText, baseline, planText, id, e2eOn, skip
   let ranE2e = null;
   if (e2eRuns) {
     const command = e2eCommand(agentsText);
-    if (!command) return { kind: 'halt', reason: 'the bucket says E2E: yes and tests.e2e is on, but AGENTS.md names no e2e command (a command line ending in `# e2e`).', details: '' };
+    if (!command) return finish({ kind: 'halt', reason: 'the bucket says E2E: yes and tests.e2e is on, but AGENTS.md names no e2e command (a command line ending in `# e2e`).', details: '' });
     const outDir = join(root, E2E_OUT);
     if (existsSync(outDir)) for (const file of readdirSync(outDir)) if (/\.png$/i.test(file)) rmSync(join(outDir, file), { force: true });
     const result = spawnSync(command, { cwd: root, shell: true, encoding: 'utf8', timeout: 1200000 });
     const exit = result.status ?? 1;
     const output = `${result.stdout ?? ''}${result.stderr ?? ''}`;
+    ran.push({ name: 'e2e', command, exit, tail: tailOf(output), preExisting: false });
     if (exit !== 0) {
       const missing = missingPlatform(output);
-      if (missing) return { kind: 'halt', reason: `the end-to-end test cannot run on this machine: ${missing} is missing.`, details: cleanCiLog(output, { lines: 40 }) };
-      return { kind: 'fix', summary: `${command} (end-to-end)`, text: `$ ${command}  (exit ${exit}, the end-to-end test)\n${cleanCiLog(output, { lines: 60 })}` };
+      if (missing) return finish({ kind: 'halt', reason: `the end-to-end test cannot run on this machine: ${missing} is missing.`, details: cleanCiLog(output, { lines: 40 }) });
+      return finish({ kind: 'fix', summary: `${command} (end-to-end)`, text: `$ ${command}  (exit ${exit}, the end-to-end test)\n${cleanCiLog(output, { lines: 60 })}` });
     }
     const shotsDir = join(root, FACTORY_DIR, 'shots', String(id).replace(/[^\w.-]+/g, '-'));
     rmSync(shotsDir, { recursive: true, force: true });
@@ -2283,6 +2417,7 @@ function assess({ root, handoff, agentsText, baseline, planText, id, e2eOn, skip
     if (pngs.length) mkdirSync(shotsDir, { recursive: true });
     for (const file of pngs) copyFileSync(join(outDir, file), join(shotsDir, file));
     ranE2e = command;
+    ranShots = pngs.length;
     shots = pngs.map((file) => join(FACTORY_DIR, 'shots', String(id).replace(/[^\w.-]+/g, '-'), file));
   }
 
@@ -2295,13 +2430,13 @@ function assess({ root, handoff, agentsText, baseline, planText, id, e2eOn, skip
   // A handoff that leaves out a changed file is a paperwork problem, not a failed build: a fixer corrects the handoff (or undoes a
   // change that should not be there), so the bucket is not built again.
   if (unlisted.length) {
-    return {
+    return finish({
       kind: 'fix',
       summary: `the handoff does not list ${unlisted.length} changed file${unlisted.length === 1 ? '' : 's'}`,
       text: `The handoff file does not list these changed files:\n${unlisted.map((file) => `- ${file}`).join('\n')}\n\nList each one in a Changed line by its full path from the project folder; a short form such as "en.json, pl.json" does not count. If one of them is a change that should not be there, undo it instead. Then write the handoff file again (the whole report).`,
-    };
+    });
   }
-  return { kind: 'ok', shots, e2eCommand: ranE2e };
+  return finish({ kind: 'ok', shots, e2eCommand: ranE2e });
 }
 
 // ---- Command line ----------------------------------------------------------------------------------------------
