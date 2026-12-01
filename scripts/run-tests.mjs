@@ -9,8 +9,9 @@ import { spawnSync } from 'node:child_process';
 const SKIP = new Set(['node_modules', '.git']);
 const FILE_TIMEOUT_MS = Number(process.env.TEST_FILE_TIMEOUT_MS ?? 120000);
 // Files that start many real git repositories and child processes on purpose get more time (measured on Windows:
-// the driver tests take about three and a half minutes); a hang there is still named, just later.
-const SLOW_FILES = { 'templates/scripts/factory-run.test.mjs': 720000 };
+// the driver tests take about three and a half minutes on a fast machine and 8 to 10 minutes on a Windows runner, and the file grows
+// with every fix of the factory: 720 seconds was exceeded once it had 40 more tests); a hang there is still named, just later.
+const SLOW_FILES = { 'templates/scripts/factory-run.test.mjs': 1080000 };
 
 function* findTests(dir) {
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
@@ -35,9 +36,10 @@ for (const file of files) {
   const name = relative(process.cwd(), file).split('\\').join('/');
   const started = Date.now();
   // stdin is closed on purpose: a test must never wait for input.
+  const limit = Math.max(FILE_TIMEOUT_MS, SLOW_FILES[name] ?? 0);
   const run = spawnSync(process.execPath, ['--test', file], {
     encoding: 'utf8',
-    timeout: Math.max(FILE_TIMEOUT_MS, SLOW_FILES[name] ?? 0),
+    timeout: limit,
     killSignal: 'SIGKILL',
     stdio: ['ignore', 'pipe', 'pipe'],
     maxBuffer: 64 * 1024 * 1024,
@@ -51,7 +53,7 @@ for (const file of files) {
 
   if (timedOut) {
     problems.push(name);
-    console.log(`TIMED OUT after ${FILE_TIMEOUT_MS / 1000}s  ${name}`);
+    console.log(`TIMED OUT after ${limit / 1000}s  ${name}`);
     console.log(output.split('\n').slice(-40).map((line) => `    | ${line}`).join('\n'));
   } else if (run.status !== 0) {
     problems.push(name);
