@@ -248,6 +248,19 @@ of the merge and record it before pushing.
 
 ## 4. Stop
 
+**Before you stop for anything that is not the owner's, act as the supervisor.** The owner's stops are: the budget, the default
+branch, a merge or a force-push, deleting outside the run, a login or credential only the owner can supply, a question about
+what to build, and a conflict between the plan and the design. For any other blocker (a command that fails for a reason of the
+environment, a broken install, a stale process, a tool that will not start, a check that fails although the code did not change)
+do this, at most twice in the run and without spending more than about 1.5 dollars of work on each: (1) reproduce the failure
+yourself and read the real output, because a message, a report and a worker's own diagnosis have been wrong; (2) name the cause with
+the line of output that shows it; (3) fix it with the smallest change to the environment or the tooling, one thing at a time:
+restoring the dependencies from the lockfile (`npm ci` or its equivalent) is allowed, adding or upgrading a package, changing
+product code, tests, the plan or the git history is not; (4) run the failing command again and show that it now works. When it does,
+write one line to `.claude/factory/recoveries.jsonl` (what was wrong, what you changed) and go on. When you cannot fix it in
+that way, stop (below) and put the cause and the evidence in the report. If the fix is something a script could repeat, add a
+paragraph "Proposed recovery: <the message it matches> -> <the command>" to `.claude/factory/supervisor/proposals.md`.
+
 An unattended run stops only for a hard stop: these cases, and the hard stops listed in the plan's `## Decision policy`.
 Everything else the policy settles is decided, recorded and carried on. Stop, without asking, when any of these happens: preflight fails, the builder is `blocked` on a hard stop or a second time (section 1, step 2), verification or review
 is still failing after 3 rounds, `push-check` refuses, the user does not say yes to a push, a command that should

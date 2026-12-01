@@ -67,7 +67,16 @@ for the chosen profile.
    (the catalog's `requires` add `factory-core`, `review-gate`, `skill.pr-description` and `check.static`; say so)
    and put `factory.mode` in `overrides`. After `pr`, also ask `factory.host` (auto reads the git remote) and
    `factory.pushConfirm` (ask before every push, or auto); leave the other factory controls at their defaults and
-   say they can be changed in Round 2. On a no, install no factory piece; running this setup again adds it later.
+   say they can be changed in Round 2. After `local` or `pr`, ask one more question about the **supervisor** (read the `what` and
+   `impact` of `control.factory.supervisor`): when a run hits a blocker no known repair covers and that is not the user's to
+   decide, a short supervisor worker may find the cause and fix the environment or tooling, instead of the run stopping; it costs
+   money on every call. Ask: "Keep the supervisor on with its defaults (2 calls per run, 1.5 dollars per call), change its limits,
+   or turn it off?" Four answers: **Keep the defaults** (recommended), **More calls** (ask for the number), **No limit** (sets
+   `factory.supervisorCalls` to 0 and, with it, `factory.supervisorBudgetUsd` stays at its value unless the user also wants no cap
+   of its own, which is 0; warn that the whole run is then bounded only by `budgetUsd` in `.claude/orchestrator.json`, and offer to
+   set that), or **Off** (`factory.supervisor` to `off`: such a blocker stops the run). Record any change as `overrides`
+   (`factory.supervisor`, `factory.supervisorCalls`, `factory.supervisorBudgetUsd`). On a no, install no factory piece; running
+   this setup again adds it later.
 2. **Round 2: strictness.** List the controls (the catalog entries of kind `control`) with the profile's defaults
    (see the catalog `values`, and `docs/workflow-profiles.md`). Leave out the `factory.*` controls unless the answer to
    Round 1b was yes. Ask: keep the defaults, or change some? Only ask about the controls the user wants to change;

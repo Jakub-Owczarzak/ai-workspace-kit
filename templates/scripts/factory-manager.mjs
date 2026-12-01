@@ -18,7 +18,7 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renam
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { claudeAutonomyArgs, resetInstant, usageLimitIn } from './autonomy.mjs';
-import { borrowLocalFiles, runCost, runStatus } from './factory-guard.mjs';
+import { borrowLocalFiles, canonicalRoot, runCost, runStatus } from './factory-guard.mjs';
 
 export const MANAGER_DIR = join('.claude', 'factory', 'manager');
 export const DEFAULT_BUDGET = 15;
@@ -38,13 +38,13 @@ export const DEFAULT_PROMPT = '/wk-run-factory Run PLAN.md to the END without pa
 
 /** `--budget`, `--model`, `--prompt`, `--root`, `--claude` (the program) and `--help`. Returns { options, problems }. */
 export function parseArgs(argv) {
-  const options = { root: process.cwd(), budget: DEFAULT_BUDGET, model: DEFAULT_MODEL, prompt: DEFAULT_PROMPT, claude: 'claude', prefix: '', wait: true, maxWaits: 3, maxWaitHours: 6, totalBudget: 0, sessionBuckets: null, help: false };
+  const options = { root: canonicalRoot(process.cwd()), budget: DEFAULT_BUDGET, model: DEFAULT_MODEL, prompt: DEFAULT_PROMPT, claude: 'claude', prefix: '', wait: true, maxWaits: 3, maxWaitHours: 6, totalBudget: 0, sessionBuckets: null, help: false };
   const problems = [];
   for (let at = 0; at < argv.length; at += 1) {
     const flag = argv[at];
     const value = () => argv[++at];
     if (flag === '--help' || flag === '-h') options.help = true;
-    else if (flag === '--root') options.root = resolve(value() ?? '');
+    else if (flag === '--root') options.root = canonicalRoot(value() ?? '');
     else if (flag === '--model') options.model = value() ?? '';
     else if (flag === '--prompt') options.prompt = value() ?? '';
     else if (flag === '--claude') options.claude = value() ?? '';

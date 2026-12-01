@@ -15,7 +15,7 @@ describe('command line', () => {
   it('--local runs in local mode this once, without changing the caller environment', () => {
     const env = { FACTORY_MODE: 'pr', OTHER: 'x' };
     const parsed = parseArgs(['--root', 'some/dir', '--local'], env);
-    assert.equal(parsed.root, 'some/dir');
+    assert.equal(parsed.root, canonicalRoot('some/dir'), 'the folder is spelled the way the file system spells it');
     assert.deepEqual(parsed.env, { FACTORY_MODE: 'local', OTHER: 'x' });
     assert.equal(env.FACTORY_MODE, 'pr', 'the given environment is not changed');
   });
@@ -24,7 +24,7 @@ describe('command line', () => {
     const env = { FACTORY_MODE: 'pr' };
     const parsed = parseArgs([], env);
     assert.equal(parsed.env, env);
-    assert.equal(parsed.root, process.cwd());
+    assert.equal(parsed.root, canonicalRoot(process.cwd()));
   });
 });
 
@@ -64,6 +64,7 @@ describe('MCP servers for a clean-start worker', () => {
 });
 
 import { stackSection, withStackSection } from './factory-run.mjs';
+import { canonicalRoot } from './factory-guard.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const DRIVER = join(HERE, 'factory-run.mjs');
@@ -101,7 +102,7 @@ const kind = step.handoff ?? (role === 'reviewer' || role === 'sources' ? 'none'
 if (kind !== 'none') {
   const lines = ['Changed: ' + (changed.join(', ') || 'nothing'), 'Ran: node check.mjs: exit 0'];
   if (kind !== 'incomplete') lines.push('Done when:', '- done: done (checked)');
-  lines.push('Notes: none', '', kind === 'blocked' ? 'Status: blocked: which format do you want?' : 'Status: done');
+  lines.push('Notes: none', '', kind === 'blocked' ? 'Status: blocked: ' + (step.question ?? 'which format do you want?') : 'Status: done');
   fs.mkdirSync(path.dirname(handoff), { recursive: true });
   fs.writeFileSync(handoff, lines.join('\\n') + '\\n');
 }
@@ -154,7 +155,7 @@ function makeProject({ names = ['Alpha', 'Beta'], scenario = {}, worker = {}, wi
     if (review) workers.reviewer = { ...workers.builder, command: review.same ? command : [...command, '--reviewer'], ...review.worker };
     // `limits` defaults to one builder attempt here, so a test sees one failure as one stop; the retry tests ask for more.
     for (const [role, extra] of Object.entries(extraWorkers)) workers[role] = { ...workers.builder, ...extra };
-    writeFileSync(join(root, '.claude', 'orchestrator.json'), JSON.stringify({ workers, limits }, null, 2));
+    writeFileSync(join(root, '.claude', 'orchestrator.json'), JSON.stringify({ workers, limits, supervisor: false }, null, 2));
   }
   git(root, 'init', '-q', '-b', 'main');
   git(root, 'config', 'user.email', 'test@example.invalid');
@@ -374,13 +375,28 @@ process.exit(code);
     assert.match(replaced, /^Body\n/);
   });
 
-  it('refuses when the base branch is not on the remote, and pushes nothing', async () => {
+  it('pushes the branch the run started on by itself when it is not on the remote and pushConfirm is auto (arm 2 of the main-view experiment stopped here)', async () => {
     const project = prProject();
     git(project.root, 'switch', '-q', '-c', 'feature/start');
     const result = await project.runPr();
-    assert.equal(result.status, 'stopped');
-    assert.match(readFileSync(join(project.root, '.claude', 'factory', 'report.md'), 'utf8'), /The base branch feature\/start is not on the remote/);
+    assert.equal(result.status, 'done', project.output.join('\n'));
+    assert.ok(remoteHas(project, 'feature/start'), 'the start branch is on the remote');
+    assert.equal(project.gh().prs.length, 2);
+    assert.match(project.output.join('\n'), /The branch this run started on \(feature\/start\) was not on the remote: pushed it, as the base of the first pull request\./);
+  });
+
+  it('with pushConfirm ask it does not push the start branch without a yes, says why, and pushes it after --push-approved', async () => {
+    const project = prProject();
+    git(project.root, 'switch', '-q', '-c', 'feature/start');
+    const first = await project.runPr({}, { FACTORY_PUSH_CONFIRM: 'ask' });
+    assert.equal(first.status, 'stopped');
+    assert.match(readFileSync(join(project.root, '.claude', 'factory', 'report.md'), 'utf8'), /The base branch feature\/start is not on the remote[\s\S]*factory\.pushConfirm is ask/);
     assert.equal(project.gh().prs.length, 0);
+    assert.notEqual(spawnSync('git', ['--git-dir', project.remote, 'rev-parse', '--verify', 'feature/start']).status, 0, 'nothing pushed');
+    assert.match(project.output.join('\n'), /feature\/start is not on the remote yet\. factory\.pushConfirm is ask, so the run will stop before the first pull request unless you start it with --push-approved/, 'the preflight says so at the start');
+    const second = await project.runPr({ pushApproved: true }, { FACTORY_PUSH_CONFIRM: 'ask' });
+    assert.equal(second.status, 'done', JSON.stringify(second));
+    assert.ok(remoteHas(project, 'feature/start'));
   });
 
   it('stops when the start branch has local commits that were never pushed (seen live: they leaked into the first PR)', async () => {
@@ -944,6 +960,159 @@ describe('a run with fake workers', () => {
 describe('what stops the run, with a report and nothing committed', () => {
   const reportOf = (project) => readFileSync(join(project.root, '.claude', 'factory', 'report.md'), 'utf8');
 
+  // Recovery: a stop a script can repair is repaired and the run goes on (RECOVERIES in factory-run.mjs).
+  const REINSTALL = 'npm test cannot run because node_modules is broken; may I reinstall dependencies (npm install)?';
+  const withLockfile = (project) => {
+    writeFileSync(join(project.root, 'package-lock.json'), '{}');
+    git(project.root, 'add', '-A');
+    git(project.root, 'commit', '-q', '--amend', '--no-edit');
+  };
+  const fakeRestore = () => {
+    const calls = [];
+    return { calls, run: (program, args, options) => { calls.push({ program, args, cwd: options.cwd }); return { status: 0, stderr: '' }; } };
+  };
+
+  it('repairs a builder that asks to reinstall the dependencies and finishes without the owner', async () => {
+    const project = makeProject({ names: ['Alpha'], scenario: { '1:builder:1': { handoff: 'blocked', question: REINSTALL } } });
+    withLockfile(project);
+    const restore = fakeRestore();
+    const result = await project.run({ recoveryRun: restore.run });
+    assert.equal(result.status, 'done', project.output.join('\n'));
+    assert.deepEqual(restore.calls.map((call) => [call.program, call.args]), [['npm', ['ci']]]);
+    const prompts = project.calls().filter((call) => call.role === 'builder').map((call) => call.prompt);
+    assert.equal(prompts.length, 2, 'the builder was run again once');
+    assert.match(prompts[1], /The user's answers to your earlier questions[\s\S]*restored from package-lock\.json[\s\S]*Do not install or upgrade packages yourself/);
+    assert.match(project.output.join('\n'), /Recovered \(dependencies\): the dependencies were restored from package-lock\.json/);
+    assert.equal(existsSync(join(project.root, '.claude', 'factory', 'report.md')), false, 'the stop report was moved aside');
+    assert.match(readFileSync(join(project.root, '.claude', 'factory', 'recoveries.jsonl'), 'utf8'), /"fix":"dependencies"/);
+  });
+  it('answers a builder that only asks whether it may run a command, and installs nothing', async () => {
+    const project = makeProject({ names: ['Alpha'], scenario: { '1:builder:1': { handoff: 'blocked', question: 'may I run npm test again after the change?' } } });
+    const restore = fakeRestore();
+    const result = await project.run({ recoveryRun: restore.run });
+    assert.equal(result.status, 'done', project.output.join('\n'));
+    assert.equal(restore.calls.length, 0);
+    assert.match(project.output.join('\n'), /Recovered \(command-permission\)/);
+  });
+  it('runs a worker again that finished without its handoff, once', async () => {
+    const project = makeProject({ names: ['Alpha'], scenario: { '1:builder:1': { handoff: 'none' } } });
+    const result = await project.run();
+    assert.equal(result.status, 'done', project.output.join('\n'));
+    assert.equal(project.calls().filter((call) => call.role === 'builder').length, 2);
+    assert.match(project.output.join('\n'), /Recovered \(worker-retry\)/);
+  });
+  it('does not answer a product question, and stops when the same stop comes back after its repair', async () => {
+    const product = makeProject({ names: ['Alpha'], scenario: { '1:builder:1': { handoff: 'blocked', question: 'should I use a modal or a page for the sort sheet?' } } });
+    const stopped = await product.run({ recoveryRun: fakeRestore().run });
+    assert.equal(stopped.status, 'stopped');
+    assert.equal(product.calls().filter((call) => call.role === 'builder').length, 1);
+    assert.equal(existsSync(join(product.root, '.claude', 'factory', 'recoveries.jsonl')), false);
+    const again = makeProject({ names: ['Alpha'], scenario: { '1:builder:1': { handoff: 'blocked', question: REINSTALL }, '1:builder:2': { handoff: 'blocked', question: REINSTALL } } });
+    withLockfile(again);
+    const restore = fakeRestore();
+    const result = await again.run({ recoveryRun: restore.run });
+    assert.equal(result.status, 'stopped');
+    assert.equal(restore.calls.length, 1, 'the repair is tried once');
+    assert.equal(again.calls().filter((call) => call.role === 'builder').length, 2);
+    assert.match(again.output.join('\n'), /No further recovery: "dependencies" was already tried 1 time/);
+    assert.equal(existsSync(join(again.root, '.claude', 'factory', 'report.md')), true, 'the second stop is reported');
+  });
+
+  // The supervisor: a stop the table does not know and that is not the owner's goes to one short worker (supervisorPrompt).
+  const withSupervisor = (project) => {
+    const config = join(project.root, '.claude', 'orchestrator.json');
+    writeFileSync(config, JSON.stringify({ ...JSON.parse(readFileSync(config, 'utf8')), supervisor: true }));
+    git(project.root, 'add', '-A');
+    git(project.root, 'commit', '-q', '--amend', '--no-edit');
+  };
+  const supervisorCalls = (project) => project.allCalls().filter((call) => call.role === 'supervisor');
+  const FIXED = { handoff: 'none', stdout: ['Status: fixed: removed the stale lock file the first worker left; npm run check passes again'] };
+
+  it('hands a stop it does not know to the supervisor and goes on when it is fixed', async () => {
+    const project = makeProject({ names: ['Alpha'], scenario: { '1:builder:1': { exit: 3 }, 'supervisor:supervisor:1': FIXED } });
+    withSupervisor(project);
+    const result = await project.run();
+    assert.equal(result.status, 'done', project.output.join('\n'));
+    assert.deepEqual(project.allCalls().filter((call) => call.role !== 'writer').map((call) => call.role), ['builder', 'supervisor', 'builder']);
+    assert.match(supervisorCalls(project)[0].prompt, /exit code 3/);
+    assert.match(supervisorCalls(project)[0].prompt, /You are the supervisor of an unattended factory run/);
+    const text = project.output.join('\n');
+    assert.match(text, /Supervisor 1 of 2: looking into/);
+    assert.match(text, /Recovered \(supervisor\): removed the stale lock file/);
+    const factory = join(project.root, '.claude', 'factory');
+    assert.match(readFileSync(join(factory, 'recoveries.jsonl'), 'utf8'), /"fix":"supervisor"/);
+    assert.match(readFileSync(join(factory, 'usage.jsonl'), 'utf8'), /"role":"supervisor"/);
+    assert.match(readFileSync(join(factory, 'supervisor', 'result-1.md'), 'utf8'), /Verdict: fixed/);
+  });
+  it('leaves the run stopped, with its diagnosis, when the supervisor cannot fix it', async () => {
+    const project = makeProject({ names: ['Alpha'], scenario: { '1:builder': { exit: 3 }, 'supervisor:supervisor:1': { handoff: 'none', stdout: ['Status: not fixed: the e2e port is held by a process outside this run'] } } });
+    withSupervisor(project);
+    const result = await project.run();
+    assert.equal(result.status, 'stopped');
+    assert.equal(supervisorCalls(project).length, 1);
+    assert.match(project.output.join('\n'), /Supervisor 1: not fixed: the e2e port is held by a process outside this run\. The run stays stopped/);
+    assert.match(readFileSync(join(project.root, '.claude', 'factory', 'supervisor', 'result-1.md'), 'utf8'), /Verdict: not fixed/);
+    assert.equal(existsSync(join(project.root, '.claude', 'factory', 'report.md')), true, 'the stop report stays');
+  });
+  it('treats a supervisor that gives no verdict as not fixed', async () => {
+    const project = makeProject({ names: ['Alpha'], scenario: { '1:builder': { exit: 3 }, 'supervisor:supervisor:1': { handoff: 'none', stdout: ['I looked around.'] } } });
+    withSupervisor(project);
+    assert.equal((await project.run()).status, 'stopped');
+    assert.match(readFileSync(join(project.root, '.claude', 'factory', 'supervisor', 'result-1.md'), 'utf8'), /Verdict: no verdict/);
+  });
+  it('never takes a question about what to build, or any stop that is the owner\'s', async () => {
+    const project = makeProject({ names: ['Alpha'], scenario: { '1:builder:1': { handoff: 'blocked', question: 'which colour should the CTA be?' } } });
+    withSupervisor(project);
+    assert.equal((await project.run()).status, 'stopped');
+    assert.equal(supervisorCalls(project).length, 0);
+  });
+  it('is called twice at most in a run, and says so', async () => {
+    const project = makeProject({ names: ['Alpha'], scenario: { '1:builder': { exit: 3 }, 'supervisor:supervisor:1': FIXED, 'supervisor:supervisor:2': FIXED } });
+    withSupervisor(project);
+    const result = await project.run();
+    assert.equal(result.status, 'stopped');
+    assert.equal(supervisorCalls(project).length, 2);
+    assert.equal(project.allCalls().filter((call) => call.role === 'builder').length, 3);
+    assert.match(project.output.join('\n'), /The supervisor was already called 2 times in this run: the run stays stopped\./);
+  });
+  it('takes its limits from the controls: the number of calls, no limit, the cost cap, and off', async () => {
+    const scenario = { '1:builder': { exit: 3 }, 'supervisor:supervisor:1': FIXED, 'supervisor:supervisor:2': FIXED, 'supervisor:supervisor:3': FIXED };
+    const one = makeProject({ names: ['Alpha'], scenario });
+    withSupervisor(one);
+    assert.equal((await one.run({ env: { ...ENV, FACTORY_SUPERVISOR_CALLS: '1' } })).status, 'stopped');
+    assert.equal(supervisorCalls(one).length, 1, 'factory.supervisorCalls = 1');
+    assert.match(one.output.join('\n'), /Supervisor 1 of 1: looking into/);
+
+    // No limit (0): it is still never called a third time for the same blocker, so a run cannot loop on one problem.
+    const free = makeProject({ names: ['Alpha'], scenario });
+    withSupervisor(free);
+    assert.equal((await free.run({ env: { ...ENV, FACTORY_SUPERVISOR_CALLS: '0', FACTORY_SUPERVISOR_BUDGET_USD: '0' } })).status, 'stopped');
+    assert.equal(supervisorCalls(free).length, 2);
+    assert.match(free.output.join('\n'), /Supervisor 1 of any number: looking into .* \(no cap of its own\)/);
+    assert.match(free.output.join('\n'), /The supervisor already tried this blocker 2 times and it came back: the run stays stopped\./);
+    assert.doesNotMatch(free.output.join('\n'), /was already called/);
+
+    const off = makeProject({ names: ['Alpha'], scenario });
+    withSupervisor(off);
+    assert.equal((await off.run({ env: { ...ENV, FACTORY_SUPERVISOR: 'off' } })).status, 'stopped');
+    assert.equal(supervisorCalls(off).length, 0, 'factory.supervisor = off');
+
+    const dollars = makeProject({ names: ['Alpha'], scenario });
+    withSupervisor(dollars);
+    await dollars.run({ env: { ...ENV, FACTORY_SUPERVISOR_CALLS: '1' } });
+    assert.match(dollars.output.join('\n'), /\(at most 1\.5 dollars\)/, 'the default cost cap');
+  });
+  it('moves the stop report of an earlier start aside when the run finishes', async () => {
+    const project = makeProject({ names: ['Alpha'], scenario: { '1:builder:1': { handoff: 'blocked', question: 'which colour should the CTA be?' } } });
+    assert.equal((await project.run()).status, 'stopped');
+    assert.equal(existsSync(join(project.root, '.claude', 'factory', 'report.md')), true);
+    mkdirSync(join(project.root, '.claude', 'factory', 'answers'), { recursive: true });
+    writeFileSync(join(project.root, '.claude', 'factory', 'answers', '1.md'), 'Use blue.\n');
+    assert.equal((await project.run()).status, 'done');
+    assert.equal(existsSync(join(project.root, '.claude', 'factory', 'report.md')), false, 'no old "Factory stopped" is left behind a finished run');
+    assert.match(readFileSync(join(project.root, '.claude', 'factory', 'report.stale.md'), 'utf8'), /Factory stopped/);
+  });
+
   it('a builder that is blocked: its question goes into the report and nothing is committed', async () => {
     const project = makeProject({ scenario: { '1:builder:1': { handoff: 'blocked' } } });
     const result = await project.run();
@@ -957,9 +1126,11 @@ describe('what stops the run, with a report and nothing committed', () => {
     const crashed = makeProject({ scenario: { '1:builder:1': { exit: 3 } } });
     assert.equal((await crashed.run()).status, 'stopped');
     assert.match(reportOf(crashed), /exit(ed)? (code )?3/i);
-    const silent = makeProject({ scenario: { '1:builder:1': { handoff: 'none' } } });
+    // A worker that leaves no handoff once is run again (recovery); one that changes nothing and writes none twice stops the run.
+    const silent = makeProject({ scenario: { '1:builder': { handoff: 'none' } } });
     assert.equal((await silent.run()).status, 'stopped');
     assert.match(reportOf(silent), /handoff/i);
+    assert.equal(silent.calls().filter((call) => call.role === 'builder').length, 2, 'the first call and one repair: a worker that does nothing twice in a row is not run a third time');
   });
 
   it('a worker that runs past its time limit is stopped and the run stops', async () => {
@@ -1724,6 +1895,18 @@ describe('the review', () => {
     assert.equal(git(project.root, 'show', 'HEAD:1.txt'), 'fixed again', 'the committed content is the reviewed content');
   });
 
+  it('commits after three fix rounds when only non-blocking [bug] findings remain, and lists them under Known gaps', async () => {
+    const report = 'Other findings\n1. [bug] The chip row sits 1 px higher than the reference.\n\nBlocking: 0';
+    const project = makeProject({ names: ['Alpha'], review: {}, scenario: { '1:reviewer': { say: report } } });
+    const result = await project.run({ env: REVIEW_ENV });
+    assert.equal(result.status, 'done', project.output.join('\n'));
+    assert.equal(project.calls().filter((call) => call.role === 'reviewer').length, 4, 'the review ran after each of three fix rounds');
+    assert.equal(project.calls().filter((call) => call.role === 'fixer').length, 3);
+    assert.match(project.output.join('\n'), /1 \[bug\] finding\(s\) are not blocking and stay after 3 fix rounds/);
+    assert.notEqual(git(project.root, 'log', '--format=%s', 'main..HEAD'), '', 'the bucket is committed');
+    const prText = readFileSync(join(project.root, '.claude', 'factory', 'pr-1.md'), 'utf8');
+    assert.match(prText, /Known gaps[\s\S]*Left after 3 fix rounds \(not blocking, not fixed\): \[bug\] The chip row sits 1 px higher than the reference\./);
+  });
   it('stops after three fix rounds when the review never comes clean, and commits nothing', async () => {
     const project = makeProject({ names: ['Alpha'], review: {}, scenario: { '1:reviewer': { say: 'Blocking: 2' } } });
     const result = await project.run({ env: REVIEW_ENV });
@@ -1742,12 +1925,17 @@ describe('the review', () => {
     assert.equal(git(project.root, 'log', '--format=%s', 'main..HEAD'), '');
   });
 
-  it('stops when the report has no "Blocking: <number>" line, and a second run reviews again without rebuilding', async () => {
+  it('repairs a report without a "Blocking: <number>" line by reviewing again, without rebuilding', async () => {
     const project = makeProject({ names: ['Alpha'], review: {}, scenario: { '1:reviewer:1': { say: 'looks fine to me' } } });
+    assert.equal((await project.run({ env: REVIEW_ENV })).status, 'done');
+    assert.match(project.output.join('\n'), /Recovered \(worker-retry\)/);
+    assert.deepEqual(project.calls().map((call) => call.role), ['builder', 'reviewer', 'reviewer']);
+  });
+  it('stops when the reviewer never gives a "Blocking: <number>" line, after two repairs', async () => {
+    const project = makeProject({ names: ['Alpha'], review: {}, scenario: { '1:reviewer': { say: 'looks fine to me' } } });
     assert.equal((await project.run({ env: REVIEW_ENV })).status, 'stopped');
     assert.match(reportOf(project), /Blocking: <number>/);
-    assert.equal((await project.run({ env: REVIEW_ENV })).status, 'done');
-    assert.deepEqual(project.calls().map((call) => call.role), ['builder', 'reviewer', 'reviewer']);
+    assert.deepEqual(project.calls().map((call) => call.role), ['builder', 'reviewer', 'reviewer', 'reviewer']);
   });
 
   it('a failing reviewer process stops the run', async () => {
@@ -1779,14 +1967,14 @@ describe('the review', () => {
   });
 
   it('reads the Blocking line and the [bug] findings of a report', () => {
-    assert.deepEqual(parseReview('x\n1. [bug] a\n2. [nit] b\n- [bug] c\n\nBlocking: 3\n'), { blocking: 3, bugs: 2, preExisting: [] });
+    assert.deepEqual(parseReview('x\n1. [bug] a\n2. [nit] b\n- [bug] c\n\nBlocking: 3\n'), { blocking: 3, bugs: 2, bugLines: ['1. [bug] a', '- [bug] c'], preExisting: [] });
     assert.equal(parseReview('no count here').blocking, null);
     assert.equal(parseReview('Blocking: 1\nthen\nBlocking: 0').blocking, 0, 'the last line counts');
   });
 
   it('does not count a [bug] repeated in an "Earlier findings" check or under "Not checked" (seen live: a fixed bug kept the loop going)', () => {
     const report = '**Earlier findings**\n1. [bug] Accents dropped: still fixed.\n\nBlocking findings\nNone.\n\nOther findings\n1. [nit] naming.\n\nNot checked:\n- [bug] could not run the tests\n\nBlocking: 0';
-    assert.deepEqual(parseReview(report), { blocking: 0, bugs: 0, preExisting: [] });
+    assert.deepEqual(parseReview(report), { blocking: 0, bugs: 0, bugLines: [], preExisting: [] });
     assert.equal(parseReview('Earlier findings\n- not fixed: x\n\nOther findings\n1. [bug] `a.js:1` still wrong.\n\nBlocking: 0').bugs, 1, 'a finding repeated under Other findings counts');
   });
 
@@ -1981,8 +2169,20 @@ describe('the command line and the source', () => {
   it('pushes only in the pull request step, and never skips a hook, forces, merges or deploys', () => {
     const source = readFileSync(DRIVER, 'utf8');
     const pushes = source.split('\n').filter((line) => /\[['"]push['"]/.test(line));
-    assert.equal(pushes.length, 1, 'one git push call');
-    assert.match(pushes[0], /git\(root, \['push', '-u', 'origin', item\.branch\]\)/);
+    // Three pushes, all inside pushAndOpen (the pull request step): the bucket branch, the branch the run started on when it is not on
+    // the remote, and that branch again when the remote one lacks the commit the run started from. Never forced, never a protected branch.
+    assert.equal(pushes.length, 3, 'three git push calls');
+    const sourceLines = source.split('\n');
+    const first = sourceLines.findIndex((line) => line.startsWith('export function pushAndOpen('));
+    const last = sourceLines.findIndex((line, index) => index > first && /^(export )?(async )?function /.test(line));
+    for (const line of pushes) {
+      const at = sourceLines.indexOf(line);
+      assert.ok(at > first && at < last, `a git push outside pushAndOpen: ${line.trim()}`);
+    }
+    const forms = [/git\(root, \['push', '-u', 'origin', start\]\)/, /git\(root, \['push', 'origin', start\]\)/, /git\(root, \['push', '-u', 'origin', item\.branch\]\)/];
+    for (const form of forms) assert.equal(pushes.filter((line) => form.test(line)).length, 1, String(form));
+    assert.match(source, /isProtectedBranch\(start, pre\.defaultBranch\)/, 'the start branch is only pushed when it is not protected');
+    assert.doesNotMatch(source, /\['push'[^\]]*--force/);
     assert.doesNotMatch(source, /--no-verify|--force|-f['"]/);
     assert.doesNotMatch(source, /['"]pr['"],\s*['"]merge['"]/, 'never merges a pull request');
     // The only git merges: the restack of a feature branch on the one below it, and the abort of a conflicting one.
@@ -2285,6 +2485,19 @@ describe('MCP sources: raw results captured by the script before the first bucke
       assert.equal(sourceCalls(project).length, 1);
       assert.doesNotMatch(project.output.join('\n'), /reused|could have been reused/);
     });
+  });
+
+  // A worker that cannot use the MCP server (no login) is told apart from one that "did not make the call".
+  it('says that the MCP server needs a login, not only that the worker made no call', async () => {
+    const init = JSON.stringify({ type: 'system', subtype: 'init', mcp_servers: [{ name: 'figma-main-view', status: 'needs-auth' }] });
+    const project = makeProject({ names: ['Alpha'], scenario: { 'sources:sources:1': { stdout: [init] }, 'sources:sources:2': { stdout: [init] } } });
+    withSources(project);
+    const result = await project.run();
+    assert.equal(result.status, 'stopped');
+    const text = project.output.join('\n');
+    assert.match(text, /the MCP server "figma-main-view" is not logged in \(needs-auth\) for this worker, and a headless worker cannot log in/);
+    assert.match(text, /"server" in \.claude\/sources\.json/);
+    assert.doesNotMatch(text, /the worker did not make the call/);
   });
 
   // `- Design nodes:` of a bucket block: its prompts carry only the saved design under those nodes; nothing is deleted.

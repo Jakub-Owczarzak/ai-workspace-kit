@@ -214,6 +214,42 @@
       "touches": [".claude/workflow.json"]
     },
     {
+      "id": "control.factory.supervisor",
+      "kind": "control",
+      "control": "factory.supervisor",
+      "since": "0.6.0",
+      "title": "Factory: supervisor for blockers nothing else repairs",
+      "what": "Whether a run that hits a blocker no known repair covers hands it to a short supervisor worker instead of stopping. Only used when the factory is on.",
+      "impact": "on (the default): the supervisor reproduces the failure, names the cause with evidence, fixes only the environment or the tooling (never product code, tests, the plan, git history, a package install other than restoring the lockfile, or a budget) and shows the failing command working; the run then goes on. It costs money on every call, within the limits below and the run's own budget. It never takes what is yours to decide: the budget, the default branch, merges, logins, questions about what to build. off: such a blocker stops the run, as before.",
+      "values": {
+        "on": "A blocker no repair covers goes to the supervisor before the run stops",
+        "off": "The run stops at such a blocker"
+      },
+      "touches": [".claude/workflow.json"]
+    },
+    {
+      "id": "control.factory.supervisorCalls",
+      "kind": "control",
+      "control": "factory.supervisorCalls",
+      "since": "0.6.0",
+      "title": "Factory: supervisor calls per run",
+      "what": "How many times the supervisor may be called in one run.",
+      "impact": "A number; the default is 2. 0 means no limit: it is called for every such blocker until the run finishes, the run's budget is spent, or the same blocker comes back twice after being fixed (it is never called a third time for the same one). Set budgetUsd in .claude/orchestrator.json too when you choose no limit.",
+      "valueHint": "number of calls per run, 0 = no limit",
+      "touches": [".claude/workflow.json"]
+    },
+    {
+      "id": "control.factory.supervisorBudgetUsd",
+      "kind": "control",
+      "control": "factory.supervisorBudgetUsd",
+      "since": "0.6.0",
+      "title": "Factory: cost cap of one supervisor call",
+      "what": "The most one supervisor call may cost, in dollars.",
+      "impact": "A number; the default is 1.5. 0 means no cap of its own: only the supervisor worker's own per-call cap in .claude/orchestrator.json and the run's budgetUsd apply.",
+      "valueHint": "dollars per call, 0 = no cap of its own",
+      "touches": [".claude/workflow.json"]
+    },
+    {
       "id": "control.claude.runChecks",
       "kind": "control",
       "control": "claude.runChecks",

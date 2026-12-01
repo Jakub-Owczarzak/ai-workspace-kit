@@ -70,6 +70,46 @@ The manager verifies a bucket with one command, `node scripts/factory-guard.mjs 
 handoff check and the project's commands and keeps what really ran in `.claude/factory/evidence/<id>.md`: a claim that a bucket was
 verified can be checked against that file.
 
+## Recovery: a stop that a script can repair is repaired
+
+A run stops for what only a person can decide: the budget, the default branch, a login, a conflict between the plan and the design,
+a product question. It should not stop for a broken install or a worker that left something out. When the driver
+(`scripts/factory-run.mjs`) ends in a stop, it looks the reason up in a short table (`RECOVERIES`), repairs what it knows, logs the
+repair (the output and `.claude/factory/recoveries.jsonl`), moves the stop report to `report.recovered.md` and starts again from the
+saved state:
+
+| Stop | Repair | Limit |
+|---|---|---|
+| The builder asks to reinstall the dependencies (`npm install`, `node_modules` broken) | Restores them from the lockfile only (`npm ci`, or `pnpm`, `yarn`, `bun` with `--frozen-lockfile`): nothing is added or upgraded. The builder is told to go on and not to install itself | 1 |
+| The builder asks whether it may run a project command (tests, lint, the e2e command) | Answers yes for the commands of `AGENTS.md`; installing packages and git stay forbidden | 2 |
+| A worker finished without its handoff, or the reviewer left out its `Blocking:` line, or the review was not recorded | Runs the worker again | 2 |
+
+**The supervisor, for the stops the table does not know.** A stop that is not in the table and is not the owner's (the budget, the
+default branch, merges, a login, a question about what to build, a conflict between the plan and the design) goes to one short
+worker, `workers.supervisor` in `.claude/orchestrator.json` (the fixer, then the builder, when it is not there). It must reproduce the
+failure, name the cause with the evidence, change the environment or the tooling with the smallest change, and show the failing
+command working. It may not change product code, tests, the plan, the design files or the git history, install or upgrade a package
+(it may restore the dependencies from the lockfile), or raise a budget. It ends with `Status: fixed: …`, `Status: not fixed: …` or
+`Status: needs the owner: …`; on `fixed` the run starts again, otherwise it stays stopped and its diagnosis is in
+`.claude/factory/supervisor/result-<n>.md`. At most 2 calls per run, each capped at 1.5 dollars and counted in the run's cost. It is on
+unless `"supervisor": false` is set. When its fix is something a script could repeat, it writes a "Proposed recovery" to
+`.claude/factory/supervisor/proposals.md`: that is how the table grows. The manager (`/wk-run-factory`) follows the same
+procedure, written in section 4 of its skill. A stop report of an earlier start is moved to `report.stale.md` when the run finishes.
+
+**The branch the run started on is pushed by the run when that is allowed.** It is the base of the first pull request, so it must be on
+the remote. When it is not (or the remote one lacks the commit the run started from), the driver pushes it, with a plain push and
+never forced, if it is not a protected branch (never `main`, `master` or the default branch) and `factory.pushConfirm` is `auto`
+(or you started the run with `--push-approved`). With `ask` and no yes, or for a protected branch, it stops and says why.
+
+**Findings that are not blocking do not end a run.** After the 3 fix rounds, a review that reports `Blocking: 0` and leaves only `[bug]`
+findings no longer stops the bucket: it is committed, and those findings are listed under Known gaps of its pull request ("Left after 3
+fix rounds (not blocking, not fixed)") for the owner to read at the merge. A blocking finding after 3 rounds still stops the run.
+
+Four repairs at most in one run. When a repair fails, or the same stop comes back after its repair, the run stops with the reason
+it stopped for the first time. A question about what to build ("which colour", "modal or page") is never answered here: it needs a
+person or the plan's Decision policy. The scripts also turn `--root` into the canonical spelling of the folder, because on Windows
+`c:/Users/x` and `C:/Users/x` are one folder and a tool that loads a module under both (vitest does) fails every test file.
+
 ## Design values that arrive as an outline
 
 A design node the server calls too large comes back as an outline with no fills or text styles. The script asks for its parts

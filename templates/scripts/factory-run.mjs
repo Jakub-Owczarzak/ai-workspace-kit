@@ -55,7 +55,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { appendFileSync, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { basename, delimiter, dirname, isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { borrowLocalFiles, budgetProblem, buildReport, bucketE2e, cleanCiLog, e2eCommand, handoffPath, handoffProblems, isProtectedBranch, planExcerpt, preflight, projectCommands, recordBaseline, writeFactoryText, writeReport } from './factory-guard.mjs';
+import { borrowLocalFiles, budgetProblem, buildReport, bucketE2e, canonicalRoot, cleanCiLog, e2eCommand, handoffPath, handoffProblems, isProtectedBranch, planExcerpt, preflight, projectCommands, recordBaseline, writeFactoryText, writeReport } from './factory-guard.mjs';
 import { loadWorkflowConfig } from './workflow-config.mjs';
 import { designPairs, designWarnings, filesRead, listImages, onlyFilter, parseDesignLine, verifyReview } from './design-guard.mjs';
 import { SPEC_FILE, connectSources, exportDesignReferences, parseNodesLine, parseSourcesLine, saveSpec, scopeSpec, specSummary, whyNotCovered } from './figma-spec.mjs';
@@ -63,6 +63,254 @@ import { makeAutonomous, usageLimitIn, usageLimitStop } from './autonomy.mjs';
 import { CAPTURE_DIR, MAX_DEPTH, MAX_FOLLOW_UPS, MAX_TRIES, SAVED_DIR, captureResult, childPlan, ensureExcluded, iconsInSources, iconsMissingFromPlan, isSparse, loadSources, publishCaptures, retrievalPrompt, reuseSources, validateCapture, writeCapture } from './mcp-capture.mjs';
 
 const FACTORY_DIR = join('.claude', 'factory');
+
+// ── Recovery: a run that stops for a reason a script can repair repairs it and goes on ───────────────────────────────────────────
+// A stop is for what only a person can decide (the budget, the default branch, a login, a conflict between the plan and the design).
+// A broken install, a worker that asked "may I run npm ci?" or left out its handoff is not that. When the run ends in a stop, the
+// reason is looked up here: a known one is repaired, the repair is logged (the output and .claude/factory/recoveries.jsonl), the
+// stop report is moved aside and the run starts again from its saved state. Each repair has a limit, and the run stops for good when
+// the repair fails or the same stop comes back, with the reason it first stopped for.
+const MAX_RECOVERIES = 4;
+const DEPENDENCY_LOCKS = [
+  ['package-lock.json', 'npm', ['ci']],
+  ['pnpm-lock.yaml', 'pnpm', ['install', '--frozen-lockfile']],
+  ['yarn.lock', 'yarn', ['install', '--frozen-lockfile']],
+  ['bun.lock', 'bun', ['install', '--frozen-lockfile']],
+  ['bun.lockb', 'bun', ['install', '--frozen-lockfile']],
+];
+const blockedQuestion = (reason) => String(reason ?? '').match(/^Bucket (\S+): the builder is blocked: ([\s\S]*)$/);
+
+/** Puts back what the lockfile says (never adds or upgrades a package). `run` is injectable. Returns { ok, note }. */
+export function restoreDependencies(root, { run = spawnSync } = {}) {
+  const lock = DEPENDENCY_LOCKS.find(([file]) => existsSync(join(root, file)));
+  if (!lock) return { ok: false, note: 'the project has no lockfile to restore the dependencies from' };
+  const [file, program, args] = lock;
+  const result = run(program, args, { cwd: root, encoding: 'utf8', shell: process.platform === 'win32', timeout: 15 * 60_000, windowsHide: true });
+  if (result.status !== 0) {
+    const tail = String(result.stderr ?? '').trim().split(/\r?\n/).slice(-2).join(' ').slice(0, 200);
+    return { ok: false, note: `${program} ${args.join(' ')} failed (exit ${result.status ?? 'none'})${tail ? `: ${tail}` : ''}` };
+  }
+  return { ok: true, note: `the dependencies were restored from ${file} (${program} ${args.join(' ')}).` };
+}
+
+const writeAnswer = (root, id, text) => writeFactoryText(join(root, FACTORY_DIR, 'answers', `${String(id).replace(/[^\w.-]+/g, '-')}.md`), `${text}\n`);
+const COMMANDS_ANSWER = 'Yes. You may run any command of the Commands block of AGENTS.md (checks, tests, the e2e command) as often as you need. Do not install or upgrade packages yourself, and do not use git.';
+
+/** The known repairable stops. `matches(reason)` says whether one applies; `apply({ root, reason, run })` repairs and returns { ok, note }. */
+export const RECOVERIES = [
+  {
+    name: 'dependencies',
+    limit: 1,
+    matches: (reason) => /re-?install|\bnpm (ci|install)\b|\bnode_modules\b|\bdependenc|\b(yarn|pnpm|bun) install\b/i.test(blockedQuestion(reason)?.[2] ?? ''),
+    apply: ({ root, reason, run }) => {
+      const restored = restoreDependencies(root, { run });
+      if (restored.ok) writeAnswer(root, blockedQuestion(reason)[1], `${restored.note.charAt(0).toUpperCase()}${restored.note.slice(1)} ${COMMANDS_ANSWER}`);
+      return restored;
+    },
+  },
+  {
+    name: 'command-permission',
+    limit: 2,
+    // Both a request for permission and a command in the same question: "should I use a modal or a page?" is a product question and
+    // is never answered here.
+    matches: (reason) => /\b(may i|can i|should i|am i allowed|is it (ok|okay|allowed|fine)|do you want me to|permission)\b[\s\S]*\b(run|execute|rerun|re-run|start)\b[\s\S]*\b(npm|npx|yarn|pnpm|command|tests?|lint|typecheck|e2e|build|script|playwright|vitest|server)\b/i.test(blockedQuestion(reason)?.[2] ?? ''),
+    apply: ({ root, reason }) => {
+      writeAnswer(root, blockedQuestion(reason)[1], COMMANDS_ANSWER);
+      return { ok: true, note: 'the builder asked for permission to run a project command and was told it may.' };
+    },
+  },
+  {
+    name: 'worker-retry',
+    limit: 2,
+    matches: (reason) => /finished without writing its handoff file|has no "Blocking: <number>" line|the review could not be recorded/i.test(String(reason ?? '')),
+    apply: () => ({ ok: true, note: 'a worker left out something the run needs (its handoff, or the review line) and is run again.' }),
+  },
+];
+
+// ── The supervisor: what the table does not know ────────────────────────────────────────────────────────────────────────────────
+// A stop the table cannot repair and that is not the owner's goes to one short worker whose only job is to find out why the run
+// cannot go on, and to put right what is broken in the environment or the tooling. It has to show evidence (the failing command, the
+// same command working after the change). It may not change product code, tests, the plan or git history, raise the budget, or
+// answer a question about what to build. At most two calls per run, each capped at 1.5 dollars, counted in the run's cost.
+// The calls per run and the cost of a call are controls of .claude/workflow.json (factory.supervisor, factory.supervisorCalls, factory.supervisorBudgetUsd; 0 = no limit
+// and no cap of its own). The same blocker is never handed to the supervisor more than twice, whatever the limit, so that a run with no limit
+// cannot loop on one problem.
+const SUPERVISOR_SAME_BLOCKER = 2;
+// What is the owner's, never the supervisor's: the budget, the default branch, merges, a login or credential, a question about what
+// to build (the builder's own question goes to the plan's Decision policy), and a conflict between the plan and the design.
+const OWNERS_STOP = /budget|protected branch|default branch|force-?push|merge|token|credential|log ?in\b|logged in|needs-auth|usage limit|the builder is blocked|still finds problems|still failing after|the fix did not change the failure|spec conflict|conflict between the written spec|only you|no Intent Anchor|has no plan|PLAN\.md/i;
+
+/** Whether a stop is the owner's to decide: the supervisor leaves it alone. */
+export const isOwnersStop = (reason) => OWNERS_STOP.test(String(reason ?? ''));
+
+/** The worker command with its per-call budget (--max-budget-usd) cut down to `cap` dollars, when it has one. */
+export function withBudgetCap(command, cap) {
+  const at = command.indexOf('--max-budget-usd');
+  if (at === -1 || at + 1 >= command.length) return command;
+  const current = Number(command[at + 1]);
+  return command.map((part, index) => (index === at + 1 ? String(Number.isFinite(current) ? Math.min(current, cap) : cap) : part));
+}
+
+function moveStopReport(root, name = 'report.recovered.md') {
+  const report = join(root, FACTORY_DIR, 'report.md');
+  if (!existsSync(report)) return;
+  copyFileSync(report, join(root, FACTORY_DIR, name));
+  rmSync(report);
+}
+
+/** The instructions of the supervisor worker. */
+export function supervisorPrompt({ reason, report, root }) {
+  return [
+    '# You are the supervisor of an unattended factory run',
+    '',
+    'The run stopped for a reason no known repair covers. Find out why, and put right what is broken, so that it can start again from its saved state. You are not a builder: you do not write the product.',
+    '',
+    '## Why it stopped',
+    '',
+    String(reason ?? '').trim() || '(no reason was recorded)',
+    '',
+    '## The stop report',
+    '',
+    String(report ?? '').slice(0, 6000) || '(no report)',
+    '',
+    '## Where to look',
+    '',
+    `Project folder: ${root}`,
+    `- .claude/factory/report.md, driver-state.json (the buckets and their steps), usage.jsonl (cost), handoff/ (what each worker said), logs/ (the stream of each worker: look at the end), evidence/ (what the checks ran)`,
+    '- AGENTS.md (the project commands), PLAN.md (read only)',
+    '',
+    '## How to work',
+    '',
+    '1. Do not trust a message, not even the stop reason or a worker\'s own diagnosis: they have been wrong. Reproduce the failure yourself: run the command that failed and read its real output.',
+    '2. Find the cause. Name it in one sentence with the evidence (the command and the line of its output that shows it).',
+    '3. Fix it with the smallest change in the environment or the tooling: a command to run again, a stale process or folder, a setting of the run, a file the run itself wrote. Change one thing at a time.',
+    '4. Run the failing command again and show that it now works. A fix without that proof is not a fix.',
+    '',
+    '## What you may not do',
+    '',
+    '- Change product code, tests, PLAN.md, the design files, or the git history; use `git add`, `commit`, `checkout`, `switch`, `reset`, `stash`, `merge`, `rebase` or `push`.',
+    '- Install, add or upgrade a package, except restoring the dependencies from the lockfile (`npm ci` or the lockfile equivalent).',
+    '- Raise a budget, read or print a token or a key, or delete anything outside the folders of this run.',
+    '- Decide something about what to build, or answer a conflict between the plan and the design: that is the owner\'s. Say so.',
+    '',
+    '## How to finish',
+    '',
+    'End your last message with exactly one of these lines, and nothing after it:',
+    '- `Status: fixed: <the cause, the change, and the proof that the failing command now works>`',
+    '- `Status: not fixed: <the cause if you found it, and why you could not repair it>`',
+    '- `Status: needs the owner: <the one question or action that only the owner can do>`',
+    '',
+    'If your fix is something a script could repeat for the same cause, also write one paragraph "Proposed recovery: <the stop message it matches> -> <the command that repairs it>" to `.claude/factory/supervisor/proposals.md` (append, with a shell command). That is how the known repairs grow.',
+    '',
+  ].join('\n');
+}
+
+/**
+ * Hands a stop that no repair knows to the supervisor worker. Returns true when it says the cause is fixed and the run should start
+ * again; false leaves the run stopped, with the supervisor's diagnosis in .claude/factory/supervisor/. `use` counts the calls.
+ */
+export async function superviseStop({ root, env = process.env, out, result, use }) {
+  if (isOwnersStop(result.reason)) return false;
+  const orchestrator = loadOrchestratorConfig(root);
+  const settings = loadWorkflowConfig(root, env);
+  const control = (name) => settings.controls[name].value;
+  // "supervisor": false in orchestrator.json is the older switch and still turns it off.
+  if (orchestrator.supervisor === false || control('factory.supervisor') === 'off') return false;
+  const limit = Math.max(0, Number(control('factory.supervisorCalls')) || 0);
+  const cap = Math.max(0, Number(control('factory.supervisorBudgetUsd')) || 0);
+  const times = use.get('supervisor') ?? 0;
+  if (limit > 0 && times >= limit) {
+    out(`The supervisor was already called ${times} times in this run: the run stays stopped. (factory.supervisorCalls sets the limit; 0 means no limit.)`);
+    return false;
+  }
+  const blocker = `supervisor-blocker:${String(result.reason).slice(0, 160)}`;
+  if ((use.get(blocker) ?? 0) >= SUPERVISOR_SAME_BLOCKER) {
+    out(`The supervisor already tried this blocker ${SUPERVISOR_SAME_BLOCKER} times and it came back: the run stays stopped.`);
+    return false;
+  }
+  const worker = workerFor(orchestrator.workers, 'supervisor');
+  if (!worker) return false;
+  const over = budgetProblem(root, orchestrator.budgetUsd);
+  if (over) {
+    out(`No supervisor: ${over}`);
+    return false;
+  }
+  use.set('supervisor', times + 1);
+  use.set(blocker, (use.get(blocker) ?? 0) + 1);
+  const number = times + 1;
+  const dir = join(root, FACTORY_DIR, 'supervisor');
+  let report = '';
+  try {
+    report = readFileSync(join(root, FACTORY_DIR, 'report.md'), 'utf8');
+  } catch {
+    // The stop may have left no report.
+  }
+  out(`Supervisor ${number} of ${limit > 0 ? limit : 'any number'}: looking into "${String(result.reason).slice(0, 160)}" (${cap > 0 ? `at most ${cap} dollars` : 'no cap of its own'}).`);
+  const promptFile = writeFactoryText(join(dir, `prompt-${number}.md`), supervisorPrompt({ reason: result.reason, report, root }));
+  const given = { ...worker, command: cap > 0 ? withBudgetCap(worker.command, cap) : worker.command };
+  const cleanPaths = { mcp: join(root, FACTORY_DIR, 'clean', 'mcp-supervisor.json'), settings: join(root, FACTORY_DIR, 'clean', 'settings.json') };
+  const clean = cleanStartFor(given, 'fixer', cleanPaths);
+  for (const [key, text] of Object.entries(clean.files)) writeFactoryText(cleanPaths[key], text);
+  const values = { '{prompt_file}': promptFile, '{handoff}': '', '{bucket}': 'supervisor', '{role}': 'supervisor', '{cwd}': root };
+  const args = clean.command.map((part) => Object.entries(values).reduce((text, [key, value]) => text.replaceAll(key, value), part));
+  const outcome = await runWorker({ root, args, timeoutSeconds: given.timeoutSeconds, env: { ...clean.env, ...given.env }, maxOutputChars: orchestrator.limits.maxOutputChars });
+  writeFactoryText(join(dir, `log-${number}.log`), outcome.output);
+  const parsed = parseWorkerOutput(outcome.output);
+  appendFileSync(join(root, FACTORY_DIR, 'usage.jsonl'), `${JSON.stringify({ at: new Date().toISOString(), bucket: 'supervisor', role: 'supervisor', round: number, tool: given.tool, side: given.side, exit: outcome.exit, timedOut: outcome.timedOut, seconds: outcome.seconds, cleanStart: clean.applied, usage: parsed.usage })}\n`);
+  const verdicts = [...String(outcome.output).matchAll(/Status:\s*(fixed|not[ -]fixed|needs[ -]the[ -]owner|needs-owner)\b:?\s*([^"\\\r\n]*)/gi)];
+  const last = verdicts.at(-1);
+  const kind = last ? (/^fixed$/i.test(last[1]) ? 'fixed' : /needs/i.test(last[1]) ? 'needs the owner' : 'not fixed') : 'no verdict';
+  const said = (last?.[2] ?? '').trim();
+  writeFactoryText(join(dir, `result-${number}.md`), `# Supervisor ${number}\n\nStop: ${result.reason}\n\nVerdict: ${kind}\n\n${said}\n`);
+  if (kind !== 'fixed') {
+    out(`Supervisor ${number}: ${kind}${said ? `: ${said}` : ''}. The run stays stopped (see .claude/factory/supervisor/result-${number}.md).`);
+    return false;
+  }
+  moveStopReport(root);
+  appendFileSync(join(root, FACTORY_DIR, 'recoveries.jsonl'), `${JSON.stringify({ at: new Date().toISOString(), fix: 'supervisor', reason: String(result.reason).slice(0, 300), note: said.slice(0, 500) })}\n`);
+  out(`Recovered (supervisor): ${said || 'fixed'}. The run starts again from its saved state.`);
+  return true;
+}
+
+/** The repair for the reason a run stopped, or null. */
+export function recoveryFor(reason) {
+  return RECOVERIES.find((recovery) => recovery.matches(reason)) ?? null;
+}
+
+/**
+ * Repairs the stop `result` when the table knows it. `use` counts the repairs of this process. Returns true when the run should start
+ * again. Anything it cannot repair, or has repaired too often, is left stopped with its report.
+ */
+export async function recoverFromStop({ root, out, result, use, run = spawnSync }) {
+  const fix = recoveryFor(result.reason);
+  if (!fix) return false;
+  const times = use.get(fix.name) ?? 0;
+  // The supervisor counts its own calls (and blockers) under keys of its own: they are not repairs of the table.
+  const total = [...use].filter(([key]) => !key.startsWith('supervisor')).reduce((sum, [, count]) => sum + count, 0);
+  if (times >= fix.limit || total >= MAX_RECOVERIES) {
+    out(`No further recovery: "${fix.name}" was already tried ${times} time(s) and the run stopped for the same kind of reason again.`);
+    return false;
+  }
+  use.set(fix.name, times + 1);
+  let done;
+  try {
+    done = await fix.apply({ root, reason: result.reason, run });
+  } catch (error) {
+    done = { ok: false, note: error.message };
+  }
+  if (!done.ok) {
+    out(`The run stays stopped: recovery "${fix.name}" did not work (${done.note}).`);
+    return false;
+  }
+  const report = join(root, FACTORY_DIR, 'report.md');
+  if (existsSync(report)) {
+    copyFileSync(report, join(root, FACTORY_DIR, 'report.recovered.md'));
+    rmSync(report);
+  }
+  appendFileSync(join(root, FACTORY_DIR, 'recoveries.jsonl'), `${JSON.stringify({ at: new Date().toISOString(), fix: fix.name, reason: String(result.reason).slice(0, 300), note: done.note })}\n`);
+  out(`Recovered (${fix.name}): ${done.note} The run starts again from its saved state.`);
+  return true;
+}
 const MAX_FIX_ROUNDS = 3;
 // In autonomous mode a builder that reports `blocked` gets this many answers from the plan's Decision policy before the owner is asked.
 const MAX_AUTO_ANSWERS = 1;
@@ -231,7 +479,8 @@ export function prFacts({ root, state, ids, baseline = {}, agentsText = '', e2eO
     gaps.push(...review.split(/\r?\n/).filter((line) => /^\s*(?:\d+\.|[-*])\s*\[nit\]/i.test(line)).map((line) => `${label}${line.trim().replace(/^(?:\d+\.|[-*])\s*/, '')}`));
     const notChecked = review.match(/^Not checked:?[ \t]*([\s\S]*?)(?=^\s*Blocking:|$(?![\s\S]))/im)?.[1] ?? '';
     gaps.push(...notChecked.split(/\r?\n/).map((line) => line.trim().replace(/^[-*]\s*/, '')).filter(Boolean).map((line) => `${label}Not checked by the reviewer: ${line}`));
-    gaps.push(...(bucket.preExisting ?? []).map((line) => `${label}In code this change did not touch (not fixed): ${line.replace(/^(?:\d+\.|[-*])\s*/, '')}`));
+    gaps.push(...(bucket.leftBugs ?? []).map((line) => `${label}Left after ${MAX_FIX_ROUNDS} fix rounds (not blocking, not fixed): ${line}`));
+  gaps.push(...(bucket.preExisting ?? []).map((line) => `${label}In code this change did not touch (not fixed): ${line.replace(/^(?:\d+\.|[-*])\s*/, '')}`));
     gaps.push(...handoffSection(handoff, 'Notes').filter((line) => /instruction|untrusted/i.test(line)).map((line) => `${label}Text that tried to give orders: ${line}`));
     // A question the plan's Decision policy settled (autonomous run): the owner did not decide it, so the owner reads it here.
     gaps.push(...handoffSection(handoff, 'Notes').map((line) => line.trim().replace(/^[-*]\s*/, '')).filter((line) => /^Decision:/i.test(line)).map((line) => `${label}Decided by the run, not by the owner: ${line.replace(/^Decision:\s*/i, '')}`));
@@ -329,7 +578,7 @@ export function loadOrchestratorConfig(root) {
   // Off by default ("mcp"): the sources step is unchanged.
   const sourcesVia = data?.sourcesVia;
   if (sourcesVia !== undefined && !['rest', 'mcp'].includes(sourcesVia)) problems.push('.claude/orchestrator.json, "sourcesVia" must be "rest" or "mcp" (the default).');
-  return { workers, limits, autonomy: autonomy === 'full' ? 'full' : 'off', carryLocalFiles: data?.carryLocalFiles === true, commitDesignSources: data?.commitDesignSources === true, sourcesVia: sourcesVia === 'rest' ? 'rest' : 'mcp', reuseSources: data?.reuseSources !== false, budgetUsd: Number(budgetUsd) > 0 ? Number(budgetUsd) : null, problems };
+  return { workers, limits, autonomy: autonomy === 'full' ? 'full' : 'off', carryLocalFiles: data?.carryLocalFiles === true, commitDesignSources: data?.commitDesignSources === true, sourcesVia: sourcesVia === 'rest' ? 'rest' : 'mcp', reuseSources: data?.reuseSources !== false, supervisor: data?.supervisor !== false, budgetUsd: Number(budgetUsd) > 0 ? Number(budgetUsd) : null, problems };
 }
 
 // ---- Clean start -----------------------------------------------------------------------------------------------
@@ -469,7 +718,7 @@ function programProblems(workers, root) {
 
 // The fixer falls back to the builder; the writer of the PR text to the reviewer, then the builder; the worker that reads the
 // MCP sources (scripts/mcp-capture.mjs) to the builder.
-const workerFor = (workers, role) => workers[role] ?? (role === 'fixer' || role === 'sources' ? workers.builder : role === 'writer' ? (workers.reviewer ?? workers.builder) : undefined);
+const workerFor = (workers, role) => workers[role] ?? (role === 'fixer' || role === 'sources' ? workers.builder : role === 'supervisor' ? (workers.fixer ?? workers.builder) : role === 'writer' ? (workers.reviewer ?? workers.builder) : undefined);
 
 const scopeNotes = new Set();
 const nodeOfCall = (call) => (call.args?.nodeId ? String(call.args.nodeId).replace('-', ':') : null);
@@ -726,7 +975,8 @@ export function parseReview(text, scope = null) {
     .filter((line, index, all) => outside(line) && all.indexOf(line) === index).map((line) => line.trim());
   const said = matches.length ? Number(matches.at(-1)[1]) : null;
   const blocking = said === null ? null : Math.max(0, said - blockingItems.filter(outside).length);
-  return { blocking, bugs: bugItems.filter((line) => !outside(line)).length, preExisting };
+  const bugLines = bugItems.filter((line) => !outside(line)).map((line) => line.trim());
+  return { blocking, bugs: bugLines.length, bugLines, preExisting };
 }
 
 const EQUIVALENT = { cacheWrite: 1.25, cacheRead: 0.1, output: 5 };
@@ -904,13 +1154,18 @@ function runWorker({ root, args, timeoutSeconds, env = {}, maxOutputChars = DEFA
  * Builds every pending bucket of PLAN.md in local mode. Returns `{ status, problems?, reason?, built? }` where status is
  * `done`, `stopped` (a report was written) or `not-ready` (nothing was changed). `out(line)` prints progress.
  */
-export async function runFactory({ root, env = process.env, out = console.log, pushApproved = false, sourcesOnly = false, ghCommand = ['gh'], ciWaitMs = 60000, ciTimeoutMs = 3600000 }) {
+export async function runFactory({ root, env = process.env, out = console.log, pushApproved = false, sourcesOnly = false, ghCommand = ['gh'], ciWaitMs = 60000, ciTimeoutMs = 3600000, recoveryRun = spawnSync }) {
   try {
     // A red CI run sends the bucket back through fix, checks, review and commit (status `ci-fix`), then the run goes on.
     // The user's yes to push covers one push: a fix needs its own when factory.pushConfirm is ask.
     let approved = pushApproved;
+    const recoveriesUsed = new Map();
     for (;;) {
       const result = await run({ root, env, out, pushApproved: approved, sourcesOnly, ghCommand, ciWaitMs, ciTimeoutMs });
+      if (result.status === 'stopped' && await recoverFromStop({ root, out, result, use: recoveriesUsed, run: recoveryRun })) continue;
+      if (result.status === 'stopped' && await superviseStop({ root, env, out, result, use: recoveriesUsed })) continue;
+      // A stop report of an earlier start of this run is not true of a run that finished.
+      if (result.status === 'done') moveStopReport(root, 'report.stale.md');
       if (result.status !== 'ci-fix') return result;
       approved = false;
     }
@@ -1099,6 +1354,9 @@ async function run({ root, env, out, pushApproved, sourcesOnly = false, ghComman
       if (result.timedOut) return { problem: `the worker ran past its time limit of ${given.timeoutSeconds} s and was stopped.` };
       if (result.exit !== 0) return { problem: `the worker failed (exit code ${result.exit}).` };
       const captured = captureResult(result.output, call.tool);
+      // The worker's own start-up record names a server it could not use: say that, not only "no result".
+      const unusable = !captured ? String(result.output).match(/"name":"([^"]+)","status":"(needs-auth|failed)"/) : null;
+      if (unusable) return { problem: `the MCP server "${unusable[1]}" is ${unusable[2] === 'needs-auth' ? 'not logged in (needs-auth)' : 'not reachable (failed)'} for this worker, and a headless worker cannot log in. Log in once under that server name (run claude, then /mcp, Authenticate), or name a server that is already logged in with "server" in .claude/sources.json.` };
       if (!captured) return { problem: `the worker did not make the call (no ${call.tool} result in its output).` };
       if (captured.isError) return { problem: `the call failed: ${captured.error ?? captured.text.slice(0, 200)}` };
       const problems = validateCapture(captured.text, call.tool);
@@ -1544,7 +1802,14 @@ async function run({ root, env, out, pushApproved, sourcesOnly = false, ghComman
       // The latest review's list stands (old code is never fixed here, and each round words the same finding anew).
       if (review.preExisting.length) entry.preExisting = review.preExisting.map((line) => line.replace(/^(?:\d+\.|[-*])\s*/, ''));
       if (review.preExisting.length) out(`Bucket ${id}: ${review.preExisting.length} finding(s) in code this bucket did not change; listed for you, not fixed.`);
-      if (review.blocking > 0 || review.bugs > 0) {
+      // After the fix rounds, [bug] findings that are not blocking do not end the run: the change is committed and they are listed under
+    // Known gaps of the pull request, for the owner to read at the merge. A blocking finding still stops it.
+    const leftOver = review.blocking === 0 && review.bugs > 0 && entry.reviewRounds >= MAX_FIX_ROUNDS;
+    if (leftOver) {
+      entry.leftBugs = review.bugLines.map((line) => line.replace(/^(?:\d+\.|[-*])\s*/, ''));
+      out(`Bucket ${id}: ${review.bugs} [bug] finding(s) are not blocking and stay after ${MAX_FIX_ROUNDS} fix rounds: they go to Known gaps of the pull request.`);
+    }
+    if ((review.blocking > 0 || review.bugs > 0) && !leftOver) {
         entry.lastReview = findings;
         if (entry.reviewRounds >= MAX_FIX_ROUNDS) return stopAndRestart(`Bucket ${id}: the review still finds problems after ${MAX_FIX_ROUNDS} fix rounds (${review.blocking} blocking, ${review.bugs} [bug]).`, lastText);
         entry.reviewRounds += 1;
@@ -1677,14 +1942,30 @@ export function pushAndOpen({ root, state, pre, control, pushApproved, host, out
   for (const item of plan) {
     if (isProtectedBranch(item.branch, pre.defaultBranch)) return { stop: { reason: `Push refused: ${item.branch} is a protected branch.`, details: '' } };
   }
+  // The branch the run started on is the base of the first pull request. When it is not on the remote, the run pushes it itself, like the
+  // bucket branches, if that is allowed: it is not a protected branch (never the default branch), and factory.pushConfirm is auto or the owner
+  // already said yes. With `ask` and no yes, or for a protected branch, it stops and says what to do.
+  const mayPushStart = !isProtectedBranch(start, pre.defaultBranch) && (control('factory.pushConfirm') !== 'ask' || pushApproved);
   if (git(root, ['ls-remote', '--exit-code', '--heads', 'origin', start]).status !== 0) {
-    return { stop: { reason: `The base branch ${start} is not on the remote, so the first pull request has nothing to target.`, details: '', next: `What to do next: push ${start} yourself (the script never pushes the branch you started on), then start the script again.` } };
+    const pushedStart = mayPushStart ? git(root, ['push', '-u', 'origin', start]) : null;
+    if (pushedStart?.status !== 0) {
+      const why = isProtectedBranch(start, pre.defaultBranch) ? `${start} is a protected branch, so the run does not push it` : control('factory.pushConfirm') === 'ask' && !pushApproved ? 'factory.pushConfirm is ask' : 'the push failed';
+      return { stop: { reason: `The base branch ${start} is not on the remote, so the first pull request has nothing to target.`, details: pushedStart?.stderr ?? '', next: `What to do next: push ${start} yourself (${why}), then start the script again.` } };
+    }
+    out(`The branch this run started on (${start}) was not on the remote: pushed it, as the base of the first pull request.`);
   }
   // The commit the run started from must be on the remote base, or the first pull request would carry commits that are
   // not this plan's (local commits on the start branch that were never pushed).
   if (state.startCommit) {
-    const fetched = git(root, ['fetch', '--quiet', 'origin', start]);
-    if (fetched.status !== 0 || git(root, ['merge-base', '--is-ancestor', state.startCommit, 'FETCH_HEAD']).status !== 0) {
+    let fetched = git(root, ['fetch', '--quiet', 'origin', start]);
+    let contains = fetched.status === 0 && git(root, ['merge-base', '--is-ancestor', state.startCommit, 'FETCH_HEAD']).status === 0;
+    // Local commits of the start branch that were never pushed: pushed too, when pushing the start branch is allowed (a plain push, never forced).
+    if (!contains && mayPushStart && fetched.status === 0 && git(root, ['push', 'origin', start]).status === 0) {
+      out(`${start} on the remote was behind the commit this run started from: pushed it, as the base of the first pull request.`);
+      fetched = git(root, ['fetch', '--quiet', 'origin', start]);
+      contains = fetched.status === 0 && git(root, ['merge-base', '--is-ancestor', state.startCommit, 'FETCH_HEAD']).status === 0;
+    }
+    if (!contains) {
       return { stop: { reason: `${start} on the remote does not contain the commit this run started from (${state.startCommit.slice(0, 7)}), so the first pull request would carry commits that are not this plan's.`, details: `${fetched.stderr ?? ''}`, next: `What to do next: push ${start} yourself (the script never pushes the branch you started on), then start the script again.` } };
     }
   }
@@ -1976,7 +2257,9 @@ function assess({ root, handoff, agentsText, baseline, planText, id, e2eOn, skip
  */
 export function parseArgs(argv, env = process.env) {
   const at = argv.indexOf('--root');
-  const root = at !== -1 && argv[at + 1] ? argv[at + 1] : process.cwd();
+  // The folder as the file system spells it: on Windows `c:/Users/x` and `C:/Users/x` are one folder, but a tool that loads a module
+  // under both spellings (vitest does) runs it twice and every test file fails to collect.
+  const root = canonicalRoot(at !== -1 && argv[at + 1] ? argv[at + 1] : process.cwd());
   return { root, env: argv.includes('--local') ? { ...env, FACTORY_MODE: 'local' } : env, pushApproved: argv.includes('--push-approved'), sourcesOnly: argv.includes('--sources-only') };
 }
 
