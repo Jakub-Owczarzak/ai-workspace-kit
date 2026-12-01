@@ -1,7 +1,7 @@
 import { afterEach, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { publishCaptures, reuseSources, writeCapture } from './mcp-capture.mjs';
@@ -76,7 +76,8 @@ describe('reuseSources', () => {
     const { main, second, sources } = setup();
     const result = reuseSources(second, sources, { fileKey: KEY, version: '4242' });
     assert.equal(result.reused, true);
-    assert.equal(result.from, main);
+    // The same folder, however the system spells it: /var is /private/var on macOS, and a Windows temp folder has a short and a long name.
+    assert.equal(realpathSync.native(result.from), realpathSync.native(main));
     assert.deepEqual(result.dirs, [join('design', 'sources', 'figma')]);
     assert.equal(readFileSync(join(second, 'design', 'sources', 'figma', 'a.txt'), 'utf8'), TREE);
     assert.equal(readFileSync(join(second, 'design', 'sources', 'figma', 'b.txt'), 'utf8'), OUTLINE);
