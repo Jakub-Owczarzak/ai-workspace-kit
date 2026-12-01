@@ -55,7 +55,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { appendFileSync, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { basename, delimiter, dirname, isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { borrowLocalFiles, budgetProblem, buildReport, bucketE2e, canonicalRoot, cleanCiLog, e2eCommand, handoffPath, handoffProblems, isProtectedBranch, planExcerpt, preflight, projectCommands, recordBaseline, stackSection, withStackSection, writeFactoryText, writeReport } from './factory-guard.mjs';
+import { borrowLocalFiles, budgetProblem, buildReport, bucketE2e, canonicalRoot, cleanCiLog, e2eCommand, handoffPath, handoffProblems, isProtectedBranch, planExcerpt, preflight, projectCommands, recordBaseline, setStep, stackSection, withStackSection, writeEvidence, writeFactoryText, writeReport } from './factory-guard.mjs';
 import { loadWorkflowConfig } from './workflow-config.mjs';
 import { designPairs, designWarnings, filesRead, listImages, onlyFilter, parseDesignLine, parseScreenshotsLine, verifyReview } from './design-guard.mjs';
 import { SPEC_FILE, connectSources, exportDesignReferences, parseNodesLine, parseSourcesLine, saveSpec, scopeSpec, specSummary, whyNotCovered } from './figma-spec.mjs';
@@ -122,8 +122,31 @@ export const RECOVERIES = [
   {
     name: 'worker-retry',
     limit: 2,
-    matches: (reason) => /finished without writing its handoff file|has no "Blocking: <number>" line|the review could not be recorded/i.test(String(reason ?? '')),
+    matches: (reason) => /finished without writing its handoff file|the fixer worker finished but changed no files and wrote no handoff|has no "Blocking: <number>" line|the review could not be recorded/i.test(String(reason ?? '')),
     apply: () => ({ ok: true, note: 'a worker left out something the run needs (its handoff, or the review line) and is run again.' }),
+  },
+  {
+    // The reviewer could not compare every reference with a build screenshot. The usual cause is a stale list of screenshots: the plan's
+    // screenshot filter changed, or the bucket was resumed at its review step, so the end-to-end test did not run again. Back to
+    // `verify` (logged in interventions.md): the test runs, the screenshots are collected anew and the review starts clean. If the
+    // same stop comes back the limit is reached and the supervisor looks at it.
+    name: 'shots-stale',
+    limit: 1,
+    matches: (reason) => /^Bucket \S+: the reviewer did not compare the whole design/i.test(String(reason ?? '')),
+    apply: ({ root, reason }) => {
+      // Only when a reference has no build screenshot at all ("No dark screenshot for ..."): that is what a stale list looks like. A
+      // reviewer that simply did not open a pair is not helped by running the end-to-end test again, so that stop goes on to the supervisor.
+      let report = '';
+      try {
+        report = readFileSync(join(root, FACTORY_DIR, 'report.md'), 'utf8');
+      } catch {
+        // No report: nothing says the screenshots are the cause.
+      }
+      if (!/No (?:dark|light) screenshot for [^\r\n]*never checked against the build/i.test(report)) return { ok: false, note: 'every reference has a build screenshot, so the list of screenshots is not the cause.' };
+      const id = String(reason).match(/^Bucket (\S+):/)?.[1];
+      const done = setStep(root, id, 'verify', 'the reviewer did not compare the whole design; the end-to-end test runs again so the screenshots are collected anew (automatic recovery shots-stale)');
+      return done.ok ? { ok: true, note: `bucket ${id} goes back to verify, so the end-to-end test runs again and the screenshots are collected anew.` } : { ok: false, note: done.problems.join(' ') };
+    },
   },
 ];
 
@@ -269,15 +292,17 @@ export async function superviseStop({ root, env = process.env, out, result, use 
   }
   use.set('supervisor', times + 1);
   use.set(blocker, (use.get(blocker) ?? 0) + 1);
-  const number = times + 1;
   const dir = join(root, FACTORY_DIR, 'supervisor');
+  // The count of calls is per process (a restart is a new run, with its own calls); the number of the files is not: it continues
+  // after the highest on disk, so a result of an earlier process is never overwritten.
+  const number = nextSupervisorNumber(dir);
   let report = '';
   try {
     report = readFileSync(join(root, FACTORY_DIR, 'report.md'), 'utf8');
   } catch {
     // The stop may have left no report.
   }
-  out(`Supervisor ${number} of ${limit > 0 ? limit : 'any number'}: looking into "${String(result.reason).slice(0, 160)}" (${cap > 0 ? `at most ${cap} dollars` : 'no cap of its own'}).`);
+  out(`Supervisor ${times + 1} of ${limit > 0 ? limit : 'any number'}: looking into "${String(result.reason).slice(0, 160)}" (${cap > 0 ? `at most ${cap} dollars` : 'no cap of its own'}).`);
   const promptFile = writeFactoryText(join(dir, `prompt-${number}.md`), supervisorPrompt({ reason: result.reason, report, root }));
   const given = { ...worker, command: cap > 0 ? withBudgetCap(worker.command, cap) : worker.command };
   const cleanPaths = { mcp: join(root, FACTORY_DIR, 'clean', 'mcp-supervisor.json'), settings: join(root, FACTORY_DIR, 'clean', 'settings.json') };
@@ -294,6 +319,8 @@ export async function superviseStop({ root, env = process.env, out, result, use 
   const kind = last ? (/^fixed$/i.test(last[1]) ? 'fixed' : /needs/i.test(last[1]) ? 'needs the owner' : /^send/i.test(last[1]) ? 'send to fixer' : 'not fixed') : 'no verdict';
   const said = (last?.[2] ?? '').trim();
   writeFactoryText(join(dir, `result-${number}.md`), `# Supervisor ${number}\n\nStop: ${result.reason}\n\nVerdict: ${kind}\n\n${said}\n`);
+  // One line per call, never rewritten: what stopped, what the supervisor concluded and what it cost.
+  appendFileSync(join(dir, 'history.jsonl'), `${JSON.stringify({ at: new Date().toISOString(), number, stop: String(result.reason).slice(0, 300), verdict: kind, said: said.slice(0, 500), usage: parsed.usage ?? null })}\n`);
   // The remedy is a change the supervisor may not make (a test, a screenshot, code) and the plan's Decision policy settles it: the
   // run starts again, and the fixer, which may make it, gets the instruction before the bucket is checked and reviewed again.
   if (kind === 'send to fixer' && said) {
@@ -311,6 +338,20 @@ export async function superviseStop({ root, env = process.env, out, result, use 
   appendFileSync(join(root, FACTORY_DIR, 'recoveries.jsonl'), `${JSON.stringify({ at: new Date().toISOString(), fix: 'supervisor', reason: String(result.reason).slice(0, 300), note: said.slice(0, 500) })}\n`);
   out(`Recovered (supervisor): ${said || 'fixed'}. The run starts again from its saved state.`);
   return true;
+}
+
+/** The number of the next supervisor call's files: one above the highest prompt, log or result already in `dir`. */
+export function nextSupervisorNumber(dir) {
+  let highest = 0;
+  try {
+    for (const file of readdirSync(dir)) {
+      const match = file.match(/^(?:prompt|log|result)-(\d+)\./);
+      if (match) highest = Math.max(highest, Number(match[1]));
+    }
+  } catch {
+    // No folder yet: the first call.
+  }
+  return highest + 1;
 }
 
 /** The repair for the reason a run stopped, or null. */
@@ -2178,14 +2219,18 @@ export async function watchCi({ root, state, control, host, out, ciWaitMs = 6000
   state.ci ??= {};
   state.ciAttempts ??= {};
   const noChecks = (result) => /no checks reported/i.test(`${result.stdout ?? ''}${result.stderr ?? ''}`);
+  // The wait for checks that have not started yet is paid once: when a pull request still has none after it, the repository has no CI
+  // and the pull requests after it are looked at once, without waiting (12 pull requests used to wait 12 minutes for nothing).
+  let noCiSeen = false;
   for (const branch of order) {
     const { number, url } = state.prs[branch];
     let result = host(['pr', 'checks', String(number), '--watch', '--interval', '10'], ciTimeoutMs);
-    if (noChecks(result)) {
+    if (noChecks(result) && !noCiSeen) {
       await new Promise((resolve) => { setTimeout(resolve, ciWaitMs); });
       result = host(['pr', 'checks', String(number), '--watch', '--interval', '10'], ciTimeoutMs);
     }
     if (noChecks(result)) {
+      noCiSeen = true;
       state.ci[branch] = 'none';
       out(`${branch}: no CI checks reported for ${url}, so there is no CI to watch.`);
       continue;
@@ -2233,13 +2278,28 @@ function assess({ root, handoff, agentsText, baseline, planText, id, e2eOn, skip
   if (flaws.length) return { kind: 'fix', summary: 'the handoff file', text: `The handoff file is not usable:\n${flaws.join('\n')}` };
 
   const failing = [];
+  // What really ran, kept as evidence (.claude/factory/evidence/<id>.md) whatever the outcome, so a reviewer never has to say
+  // "cannot verify" because a worker did not call the guard's verify command.
+  const ran = [];
+  const tailOf = (output) => output.trimEnd().split(/\r?\n/).slice(-12).join('\n').slice(-1500);
+  let ranShots = 0;
+  const finish = (verdict) => {
+    try {
+      writeEvidence(root, id, { results: ran, e2e: Boolean(verdict.e2eCommand) || ran.some((item) => item.name === 'e2e'), shots: ranShots, by: 'factory-run.mjs (the driver)' });
+    } catch {
+      // The evidence is a record: a failure to write it never changes the verdict.
+    }
+    return verdict;
+  };
   for (const name of CHECKS) {
     const command = projectCommands(agentsText)[name];
     if (!command) continue;
     const result = spawnSync(command, { cwd: root, shell: true, encoding: 'utf8', timeout: 600000 });
     const exit = result.status ?? 1;
     const before = baseline?.commands?.[name]?.exit ?? 0;
-    if (exit !== 0 && before === 0) failing.push({ command, exit, output: `${result.stdout ?? ''}${result.stderr ?? ''}` });
+    const output = `${result.stdout ?? ''}${result.stderr ?? ''}`;
+    ran.push({ name, command, exit, tail: tailOf(output), preExisting: exit !== 0 && before !== 0 });
+    if (exit !== 0 && before === 0) failing.push({ command, exit, output });
   }
   // The commands of the bucket's "Verify by" line (the rest of that line is the reviewer's checklist). A command the script
   // already ran as a check, or runs below as the e2e test, is not run twice.
@@ -2250,11 +2310,13 @@ function assess({ root, handoff, agentsText, baseline, planText, id, e2eOn, skip
     if (already.has(command)) continue;
     const result = spawnSync(command, { cwd: root, shell: true, encoding: 'utf8', timeout: 600000 });
     const exit = result.status ?? 1;
-    if (exit !== 0) failing.push({ command: `${command} (from "Verify by")`, exit, output: `${result.stdout ?? ''}${result.stderr ?? ''}` });
+    const output = `${result.stdout ?? ''}${result.stderr ?? ''}`;
+    ran.push({ name: `verify by: ${command}`, command, exit, tail: tailOf(output), preExisting: false });
+    if (exit !== 0) failing.push({ command: `${command} (from "Verify by")`, exit, output });
   }
   if (failing.length) {
     const body = failing.map((item) => `$ ${item.command}  (exit ${item.exit})\n${cleanCiLog(item.output, { lines: 40 })}`).join('\n\n');
-    return { kind: 'fix', summary: failing.map((item) => item.command).join(', '), text: body };
+    return finish({ kind: 'fix', summary: failing.map((item) => item.command).join(', '), text: body });
   }
 
   // The end-to-end test, after the unit checks pass, with fresh screenshots kept per bucket.
@@ -2262,16 +2324,17 @@ function assess({ root, handoff, agentsText, baseline, planText, id, e2eOn, skip
   let ranE2e = null;
   if (e2eRuns) {
     const command = e2eCommand(agentsText);
-    if (!command) return { kind: 'halt', reason: 'the bucket says E2E: yes and tests.e2e is on, but AGENTS.md names no e2e command (a command line ending in `# e2e`).', details: '' };
+    if (!command) return finish({ kind: 'halt', reason: 'the bucket says E2E: yes and tests.e2e is on, but AGENTS.md names no e2e command (a command line ending in `# e2e`).', details: '' });
     const outDir = join(root, E2E_OUT);
     if (existsSync(outDir)) for (const file of readdirSync(outDir)) if (/\.png$/i.test(file)) rmSync(join(outDir, file), { force: true });
     const result = spawnSync(command, { cwd: root, shell: true, encoding: 'utf8', timeout: 1200000 });
     const exit = result.status ?? 1;
     const output = `${result.stdout ?? ''}${result.stderr ?? ''}`;
+    ran.push({ name: 'e2e', command, exit, tail: tailOf(output), preExisting: false });
     if (exit !== 0) {
       const missing = missingPlatform(output);
-      if (missing) return { kind: 'halt', reason: `the end-to-end test cannot run on this machine: ${missing} is missing.`, details: cleanCiLog(output, { lines: 40 }) };
-      return { kind: 'fix', summary: `${command} (end-to-end)`, text: `$ ${command}  (exit ${exit}, the end-to-end test)\n${cleanCiLog(output, { lines: 60 })}` };
+      if (missing) return finish({ kind: 'halt', reason: `the end-to-end test cannot run on this machine: ${missing} is missing.`, details: cleanCiLog(output, { lines: 40 }) });
+      return finish({ kind: 'fix', summary: `${command} (end-to-end)`, text: `$ ${command}  (exit ${exit}, the end-to-end test)\n${cleanCiLog(output, { lines: 60 })}` });
     }
     const shotsDir = join(root, FACTORY_DIR, 'shots', String(id).replace(/[^\w.-]+/g, '-'));
     rmSync(shotsDir, { recursive: true, force: true });
@@ -2283,6 +2346,7 @@ function assess({ root, handoff, agentsText, baseline, planText, id, e2eOn, skip
     if (pngs.length) mkdirSync(shotsDir, { recursive: true });
     for (const file of pngs) copyFileSync(join(outDir, file), join(shotsDir, file));
     ranE2e = command;
+    ranShots = pngs.length;
     shots = pngs.map((file) => join(FACTORY_DIR, 'shots', String(id).replace(/[^\w.-]+/g, '-'), file));
   }
 
@@ -2295,13 +2359,13 @@ function assess({ root, handoff, agentsText, baseline, planText, id, e2eOn, skip
   // A handoff that leaves out a changed file is a paperwork problem, not a failed build: a fixer corrects the handoff (or undoes a
   // change that should not be there), so the bucket is not built again.
   if (unlisted.length) {
-    return {
+    return finish({
       kind: 'fix',
       summary: `the handoff does not list ${unlisted.length} changed file${unlisted.length === 1 ? '' : 's'}`,
       text: `The handoff file does not list these changed files:\n${unlisted.map((file) => `- ${file}`).join('\n')}\n\nList each one in a Changed line by its full path from the project folder; a short form such as "en.json, pl.json" does not count. If one of them is a change that should not be there, undo it instead. Then write the handoff file again (the whole report).`,
-    };
+    });
   }
-  return { kind: 'ok', shots, e2eCommand: ranE2e };
+  return finish({ kind: 'ok', shots, e2eCommand: ranE2e });
 }
 
 // ---- Command line ----------------------------------------------------------------------------------------------

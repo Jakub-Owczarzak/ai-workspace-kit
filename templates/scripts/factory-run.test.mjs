@@ -247,7 +247,10 @@ process.exit(code);
     const result = await project.runPr();
     assert.equal(result.status, 'done', JSON.stringify(result));
     assert.ok(project.output.some((line) => /no CI checks reported/.test(line)));
-    assert.equal(project.gh().calls.filter((call) => call[1] === 'checks').length, 4, 'two looks per pull request');
+    // The wait for checks that have not started is paid once: the first pull request is looked at twice, the next once (the
+    // repository has no CI, so waiting again for each of 12 pull requests would be 12 minutes of nothing).
+    assert.equal(project.gh().calls.filter((call) => call[1] === 'checks').length, 3, 'two looks for the first pull request, one for the next');
+    assert.equal(project.output.filter((line) => /no CI checks reported/.test(line)).length, 2, 'both pull requests are reported as having no CI');
   });
 
   it('stops with a report when CI is still red at the cap of fix attempts', async () => {
@@ -3113,6 +3116,17 @@ describe('autonomous mode: "autonomy": "full" in .claude/orchestrator.json', () 
     const result = await project.run();
     assert.equal(result.status, 'not-ready');
     assert.match(`${JSON.stringify(result)}\n${project.output.join('\n')}`, /"autonomy" must be "full" or "off"/);
+  });
+});
+
+describe('evidence written by the driver itself', () => {
+  it('records what the checks ran for a bucket whose builder never called the guard, so the reviewer has it', async () => {
+    const project = makeProject({ names: ['Alpha'] });
+    const result = await project.run();
+    assert.equal(result.status, 'done', project.output.join('\n'));
+    const evidence = readFileSync(join(project.root, '.claude', 'factory', 'evidence', '1.md'), 'utf8');
+    assert.match(evidence, /by factory-run\.mjs \(the driver\)\. Result: all passed\./);
+    assert.match(evidence, /Handoff: complete and done/);
   });
 });
 

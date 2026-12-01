@@ -806,6 +806,7 @@ function parseArguments(argv) {
     else if (argv[index] === '--default-branch' && next) options.defaultBranch = argv[(index += 1)];
     else if (argv[index] === '--lines' && next) options.lines = Number(argv[(index += 1)]);
     else if (argv[index] === '--bucket' && next) options.bucket = argv[(index += 1)];
+    else if (argv[index] === '--step' && next) options.step = argv[(index += 1)];
     else if (argv[index] === '--e2e') options.e2e = true;
     else if (argv[index] === '--stack') options.stack = true;
     else if (argv[index] === '--start' && next) options.start = argv[(index += 1)];
@@ -1184,14 +1185,25 @@ export function verifyBucket(root, bucket, { e2e = false, run = defaultRun, time
       }
     }
   }
-  const failing = results.filter((result) => result.exit !== 0 && !result.preExisting);
   const sourceProblems = unsavedSources(root);
+  const { ok, evidence } = writeEvidence(root, bucket, { handoff, results, sourceProblems, e2e, shots });
+  return { ok, results, handoffProblems: handoff, sourceProblems, evidence, shots: e2e ? shots : null };
+}
+
+/**
+ * Writes .claude/factory/evidence/<id>.md from the results of a verification and says whether it passed. The guard's `verify`
+ * command and the driver (which runs the same checks itself while it assesses a bucket) both use it, so a reviewer always finds
+ * the record of what really ran and never has to say "cannot verify" because the builder did not call the guard.
+ * `results` are { name, command, exit, tail, preExisting }. A failed run is recorded as "NOT passed".
+ */
+export function writeEvidence(root, bucket, { handoff = [], results = [], sourceProblems = [], e2e = false, shots = 0, by = 'factory-guard.mjs verify' } = {}) {
+  const failing = results.filter((result) => result.exit !== 0 && !result.preExisting);
   const ok = handoff.length === 0 && failing.length === 0 && sourceProblems.length === 0;
   const evidence = join(root, FACTORY_DIR, 'evidence', `${safeId(bucket)}.md`);
   const text = [
     `# Verification of bucket ${bucket}`,
     '',
-    `Recorded ${new Date().toISOString()} by factory-guard.mjs verify. Result: ${ok ? 'all passed' : 'NOT passed'}.`,
+    `Recorded ${new Date().toISOString()} by ${by}. Result: ${ok ? 'all passed' : 'NOT passed'}.`,
     '',
     `Handoff: ${handoff.length ? handoff.join(' ') : 'complete and done'}`,
     ...(sourceProblems.length ? ['', `Design sources: ${sourceProblems.join(' ')}`] : []),
@@ -1205,7 +1217,46 @@ export function verifyBucket(root, bucket, { e2e = false, run = defaultRun, time
   } catch {
     // Not writable: the result is still printed.
   }
-  return { ok, results, handoffProblems: handoff, sourceProblems, evidence, shots: e2e ? shots : null };
+  return { ok, evidence };
+}
+
+/** The steps of a bucket in the driver's state, in order. */
+export const BUCKET_STEPS = ['build', 'verify', 'review', 'commit', 'done'];
+
+/**
+ * Sets the step of one bucket in .claude/factory/driver-state.json (the driver's own file, not the guard's state.json) and logs
+ * the change, with the reason, in .claude/factory/interventions.md. It is the one allowed way to send a bucket back (for
+ * example to `verify`, so the end-to-end test runs again and the screenshots are collected anew); nobody edits the JSON by hand.
+ * Only the step changes. Run it while the driver is not running: the driver rewrites its state file after every step.
+ */
+export function setStep(root, bucket, step, reason, { now = () => new Date() } = {}) {
+  const problems = [];
+  if (!bucket) problems.push('--bucket <id> is needed.');
+  if (!BUCKET_STEPS.includes(step)) problems.push(`--step must be one of ${BUCKET_STEPS.join(', ')}.`);
+  if (!String(reason ?? '').trim()) problems.push('--reason "<why>" is needed: the change is logged with it.');
+  if (problems.length) return { ok: false, problems };
+  const file = join(root, FACTORY_DIR, 'driver-state.json');
+  let state;
+  try {
+    state = JSON.parse(readFileSync(file, 'utf8'));
+  } catch {
+    return { ok: false, problems: [`${file} cannot be read: there is no run state to change.`] };
+  }
+  const entry = state.buckets?.[bucket];
+  if (!entry) return { ok: false, problems: [`there is no bucket ${bucket} in ${file}.`] };
+  const from = entry.step;
+  entry.step = step;
+  writeFileSync(file, `${JSON.stringify(state, null, 2)}\n`);
+  const log = join(root, FACTORY_DIR, 'interventions.md');
+  let before = '';
+  try {
+    before = readFileSync(log, 'utf8');
+  } catch {
+    before = '# Manual interventions in this run\n\nEach line is a change a person or the supervisor made on purpose.\n\n';
+  }
+  mkdirSync(dirname(log), { recursive: true });
+  writeFileSync(log, `${before}- ${now().toISOString()} bucket ${bucket}: step ${from} -> ${step}. Reason: ${String(reason).trim()}\n`);
+  return { ok: true, from, to: step, log };
 }
 
 function explainPreflight(result) {
@@ -1362,6 +1413,16 @@ function main(argv) {
       for (const check of result.results.filter((item) => item.exit !== 0 && !item.preExisting)) console.log(`--- ${check.name}, last lines ---\n${check.tail}`);
       console.log(`evidence: ${result.evidence}`);
       return result.ok ? 0 : 1;
+    }
+    case 'set-step': {
+      const result = setStep(options.root, options.bucket, options.step, options.reason);
+      if (!result.ok) {
+        for (const problem of result.problems) console.error(`set-step: ${problem}`);
+        console.error('usage: set-step --bucket <id> --step <build|verify|review|commit|done> --reason "<why>"');
+        return 2;
+      }
+      console.log(`bucket ${options.bucket}: step ${result.from} -> ${result.to} (logged in ${result.log}). Start the driver again to continue from there.`);
+      return 0;
     }
     case 'borrow-local-files': {
       const copied = borrowLocalFiles(options.root);
