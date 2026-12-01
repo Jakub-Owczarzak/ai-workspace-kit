@@ -720,6 +720,9 @@ export function preflight(root, { env = process.env, run } = {}) {
     if (result.pushConfirm === 'ask') notes.push('factory.pushConfirm is ask: the factory stops for your yes before each push.');
     // The first pull request targets the default branch, so the branch the run starts on does not have to be on the remote (it is not pushed).
 
+    // Repository settings that break what happens after the run (round 5): read only, said now with the command that fixes each one.
+    if (result.host === 'github' && result.mode === 'pr') notes.push(...githubSettingNotes(root, ask));
+
     // Every bucket is done but pull requests of an earlier run are open: this is a resume at the CI step, not an error.
     const allDone = problems.some((problem) => problem.startsWith('Every bucket is done'));
     if (allDone && result.host === 'github' && problems.length === 1) {
@@ -1214,6 +1217,42 @@ export function writeEvidence(root, bucket, { handoff = [], results = [], source
     // Not writable: the result is still printed.
   }
   return { ok, evidence };
+}
+
+/**
+ * Notes about two repository settings of a GitHub project, read with `gh api` (nothing is changed):
+ * - a release workflow that opens a pull request fails with "GitHub Actions is not permitted to create or approve pull requests"
+ *   when the setting is off (round 5: the version was bumped, the release branch pushed, and no pull request opened);
+ * - merged branches are not deleted: neither the repository setting nor a workflow of the project does it, so they pile up, and the
+ *   next layer of a stack keeps a dead base.
+ * `ask(program, args)` runs a command and returns { status, stdout }. An answer that cannot be read adds no note.
+ */
+export function githubSettingNotes(root, ask) {
+  const notes = [];
+  const workflows = join(root, '.github', 'workflows');
+  let texts = [];
+  try {
+    texts = readdirSync(workflows).filter((file) => /\.ya?ml$/i.test(file)).map((file) => ({ file, text: readFileSync(join(workflows, file), 'utf8') }));
+  } catch {
+    // No workflows folder.
+  }
+  if (texts.some((item) => /gh pr create|create-pull-request/.test(item.text))) {
+    const permissions = ask('gh', ['api', 'repos/{owner}/{repo}/actions/permissions/workflow']);
+    let allowed = null;
+    try {
+      allowed = JSON.parse(permissions.stdout).can_approve_pull_request_reviews;
+    } catch {
+      allowed = null;
+    }
+    if (permissions.status === 0 && allowed === false) {
+      notes.push('GitHub Actions is not allowed to create pull requests in this repository, and a workflow of the project opens one (the release workflow): it will bump the version and then fail to open its pull request. To allow it: gh api -X PUT repos/{owner}/{repo}/actions/permissions/workflow -f default_workflow_permissions=read -F can_approve_pull_request_reviews=true (or Settings, Actions, General, "Allow GitHub Actions to create and approve pull requests").');
+    }
+  }
+  const repository = ask('gh', ['api', 'repos/{owner}/{repo}', '--jq', '.delete_branch_on_merge']);
+  if (repository.status === 0 && String(repository.stdout).trim() === 'false' && !texts.some((item) => /git\/refs\/heads|delete-branch|delete_branch/i.test(item.text))) {
+    notes.push('Merged branches are not deleted in this repository (neither the setting "Automatically delete head branches" nor a workflow does it): they pile up, and the next layer of a stack keeps a dead base. To switch the setting on: gh repo edit --delete-branch-on-merge. The kit also has a workflow for it (option workflow.delete-merged-branch).');
+  }
+  return notes;
 }
 
 /** The steps of a bucket in the driver's state, in order. */

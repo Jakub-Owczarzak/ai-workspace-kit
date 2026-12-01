@@ -5,7 +5,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, it } from 'node:test';
-import { BUCKET_STEPS, setStep, writeEvidence } from './factory-guard.mjs';
+import { BUCKET_STEPS, githubSettingNotes, setStep, writeEvidence } from './factory-guard.mjs';
 import { RECOVERIES, nextSupervisorNumber, recoveryFor } from './factory-run.mjs';
 
 const roots = [];
@@ -133,6 +133,54 @@ describe('repair rows added after round 5', () => {
   it('worker-retry runs a fixer again that changed no files and wrote no handoff, but not a builder', () => {
     assert.equal(recoveryFor('Bucket 12: the fixer worker finished but changed no files and wrote no handoff (after 2 attempts).')?.name, 'worker-retry');
     assert.equal(recoveryFor('Bucket 10: the builder worker finished but changed no files and wrote no handoff (after 2 attempts).'), null, 'a builder that wrote nothing twice is not helped by a third call');
+  });
+});
+
+describe('githubSettingNotes: the repository settings that broke round 5 are said before a run', () => {
+  const RELEASE = 'name: Release Bump\njobs:\n  x:\n    steps:\n      - run: gh pr create --base main --head release/next\n';
+  const DELETE = 'name: Delete Merged Branch\njobs:\n  x:\n    steps:\n      - run: gh api -X DELETE repos/o/r/git/refs/heads/$BRANCH\n';
+  // A stand-in for `gh api`: `permissions` is the JSON of the Actions workflow permissions, `deleteBranch` the value of delete_branch_on_merge.
+  const gh = ({ permissions = '{"can_approve_pull_request_reviews":true}', deleteBranch = 'true', status = 0 } = {}) => (program, args) => {
+    assert.equal(program, 'gh');
+    if (args.includes('repos/{owner}/{repo}/actions/permissions/workflow')) return { status, stdout: permissions };
+    if (args.includes('.delete_branch_on_merge')) return { status, stdout: `${deleteBranch}\n` };
+    return { status: 1, stdout: '' };
+  };
+
+  it('says it when Actions may not create pull requests and a workflow of the project opens one, with the command that allows it', () => {
+    const root = tempRoot({ '.github/workflows/release_bump.yaml': RELEASE });
+    const notes = githubSettingNotes(root, gh({ permissions: '{"can_approve_pull_request_reviews":false}' }));
+    assert.equal(notes.length, 1);
+    assert.match(notes[0], /not allowed to create pull requests/);
+    assert.match(notes[0], /gh api -X PUT repos\/\{owner\}\/\{repo\}\/actions\/permissions\/workflow .*can_approve_pull_request_reviews=true/);
+  });
+
+  it('says nothing about it when Actions may create pull requests, or no workflow opens one', () => {
+    assert.deepEqual(githubSettingNotes(tempRoot({ '.github/workflows/release_bump.yaml': RELEASE }), gh()), []);
+    assert.deepEqual(githubSettingNotes(tempRoot({ '.github/workflows/ci.yml': 'name: ci\n' }), gh({ permissions: '{"can_approve_pull_request_reviews":false}' })), []);
+  });
+
+  it('says that merged branches are not deleted when neither the setting nor a workflow does it', () => {
+    const notes = githubSettingNotes(tempRoot(), gh({ deleteBranch: 'false' }));
+    assert.equal(notes.length, 1);
+    assert.match(notes[0], /Merged branches are not deleted/);
+    assert.match(notes[0], /gh repo edit --delete-branch-on-merge/);
+    assert.match(notes[0], /workflow\.delete-merged-branch/);
+  });
+
+  it('says nothing about branches when the setting is on or a workflow of the project deletes them', () => {
+    assert.deepEqual(githubSettingNotes(tempRoot(), gh({ deleteBranch: 'true' })), []);
+    assert.deepEqual(githubSettingNotes(tempRoot({ '.github/workflows/delete_merged_branch.yaml': DELETE }), gh({ deleteBranch: 'false' })), []);
+  });
+
+  it('adds no note when gh cannot answer (no access to the settings), and never changes anything', () => {
+    assert.deepEqual(githubSettingNotes(tempRoot({ '.github/workflows/release_bump.yaml': RELEASE }), gh({ status: 1, permissions: '', deleteBranch: '' })), []);
+    const calls = [];
+    githubSettingNotes(tempRoot({ '.github/workflows/release_bump.yaml': RELEASE }), (program, args) => {
+      calls.push(args);
+      return { status: 0, stdout: '{}' };
+    });
+    assert.ok(calls.every((args) => args[0] === 'api' && !args.includes('-X') && !args.includes('--method')), 'only reads');
   });
 });
 
