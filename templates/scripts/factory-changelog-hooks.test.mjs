@@ -70,6 +70,34 @@ describe('changelogMode', () => {
   });
 });
 
+describe('the husky layout: a shim in .husky/_ and the real hook in .husky/pre-commit (round 6: the entry was written twice)', () => {
+  const SHIM = '#!/usr/bin/env sh\n. "$(dirname "$0")/h"\n';
+  const husky = (realHook) => {
+    const root = project({ '.husky/_/pre-commit': SHIM, '.husky/_/h': '# runs the real hook\n', '.husky/pre-commit': realHook, 'CHANGELOG.md': CHANGELOG, 'scripts/changelog.mjs': SCRIPT });
+    git(root, ['config', 'core.hooksPath', '.husky/_']);
+    return root;
+  };
+
+  it('reads the real hook behind the shim: a hook that adds the changelog line itself is mode hook, so the driver writes nothing', () => {
+    const root = husky('npm test\nnode scripts/changelog.mjs add --changelog CHANGELOG.md\n');
+    const status = hooksStatus(root);
+    assert.equal(status.hasHook, true);
+    assert.match(status.text, /changelog\.mjs add/, 'the text of the real hook is part of the hook');
+    assert.equal(changelogMode(root), 'hook');
+  });
+
+  it('is script mode when the hooks are active but the real hook does not write the changelog', () => {
+    assert.equal(changelogMode(husky('npm test\n')), 'script');
+  });
+
+  it('does not mistake a shim for a hook that writes the changelog, and does not read a real hook when the shim is missing', () => {
+    const root = project({ '.husky/pre-commit': 'node scripts/changelog.mjs add\n', 'CHANGELOG.md': CHANGELOG, 'scripts/changelog.mjs': SCRIPT });
+    git(root, ['config', 'core.hooksPath', '.husky/_']);
+    assert.equal(hooksStatus(root).hasHook, false, 'no shims generated: git runs nothing');
+    assert.equal(changelogMode(root), 'script', 'the driver writes the entry, because git will not run the hook');
+  });
+});
+
 describe('repairHooks', () => {
   const husky = (extra = {}) => {
     const root = project({ '.husky/pre-commit': 'node scripts/changelog.mjs add\n', ...extra });

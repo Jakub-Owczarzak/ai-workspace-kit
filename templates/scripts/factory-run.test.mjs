@@ -3138,6 +3138,16 @@ if (command === 'add') {
     assert.match(project.output.join('\n'), /the changelog entry was written by the script, because git has no hook that writes it/);
   });
 
+  it('puts the changelog back when the hook refuses the commit, so a restart writes the entry once and not twice (round 6)', async () => {
+    const project = withChangelog();
+    writeFileSync(join(project.root, '.git', 'hooks', 'pre-commit'), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+    const result = await project.run();
+    assert.equal(result.status, 'stopped', project.output.join('\n'));
+    const changed = spawnSync('git', ['diff', 'HEAD', '--name-only', '--', 'CHANGELOG.md'], { cwd: project.root, encoding: 'utf8' }).stdout.trim();
+    assert.equal(changed, '', 'CHANGELOG.md is back at its committed text, in the index and in the folder');
+    assert.match(project.output.join('\n'), /the changelog entry was written by the script/);
+  });
+
   it('uses the bump a bucket asks for with a Changelog line', async () => {
     const project = withChangelog();
     const plan = join(project.root, 'PLAN.md');

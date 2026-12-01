@@ -1163,7 +1163,19 @@ export function hooksStatus(root) {
   const configured = git(root, ['config', 'core.hooksPath']).stdout.trim();
   const fromGit = git(root, ['rev-parse', '--git-path', 'hooks']).stdout.trim();
   const folder = configured ? (isAbsolute(configured) ? configured : join(root, configured)) : (isAbsolute(fromGit) ? fromGit : join(root, fromGit));
-  return { configured, folder, file: join(folder, 'pre-commit'), hasHook: existsSync(join(folder, 'pre-commit')) };
+  const file = join(folder, 'pre-commit');
+  const hasHook = existsSync(file);
+  // Husky keeps its generated shims in `.husky/_` and the real hook beside it in `.husky/pre-commit`: the shim only says
+  // `. "$(dirname "$0")/h"`, which runs that real hook. What the hook does is in the real file, so its text is read too.
+  const real = basename(folder) === '_' ? join(dirname(folder), 'pre-commit') : null;
+  let text = '';
+  try {
+    text = hasHook ? readFileSync(file, 'utf8') : '';
+    if (hasHook && real && existsSync(real)) text += `\n${readFileSync(real, 'utf8')}`;
+  } catch {
+    text = '';
+  }
+  return { configured, folder, file, hasHook, text };
 }
 
 /**
@@ -1173,11 +1185,7 @@ export function hooksStatus(root) {
  */
 export function changelogMode(root) {
   const status = hooksStatus(root);
-  try {
-    if (status.hasHook && /changelog/i.test(readFileSync(status.file, 'utf8'))) return 'hook';
-  } catch {
-    // Unreadable hook: not a hook that writes the changelog.
-  }
+  if (status.hasHook && /changelog/i.test(status.text)) return 'hook';
   return changelogScript(root) && /^##\s+Unreleased\b/im.test(safeRead(join(root, 'CHANGELOG.md'))) ? 'script' : 'off';
 }
 
@@ -2039,8 +2047,12 @@ async function run({ root, env, out, pushApproved, sourcesOnly = false, ghComman
         commitEnv.CHANGELOG_ENTRY = `${env.CHANGELOG_ENTRY ?? process.env.CHANGELOG_ENTRY ?? name} (bucket ${id}, CI fix ${entry.ciFixes})`;
       }
       const subject = entry.ciFix ? `${name}: fix CI (factory bucket ${id})` : `${name} (factory bucket ${id})`;
-      if (changelogMode(root) === 'script') addChangelogEntry(root, commitEnv, out, id);
+      const scriptWritesChangelog = changelogMode(root) === 'script';
+      if (scriptWritesChangelog) addChangelogEntry(root, commitEnv, out, id);
       const committed = git(root, ['commit', '--quiet', '-m', subject, '-m', `${entry.ciFix ? 'Fixed' : 'Built'} by the script-driven factory. Handoff: ${handoffRelative.replaceAll('\\', '/')}`], commitEnv);
+      // A commit the hook refused must not leave the entry the driver wrote in the index: the next start would write it again, and the
+      // project's duplicate check would refuse that commit too (round 6). The changelog goes back to its committed text.
+      if (committed.status !== 0 && scriptWritesChangelog) git(root, ['checkout', 'HEAD', '--', 'CHANGELOG.md']);
       if (committed.status !== 0) return stop(`Bucket ${id}: git commit failed (a commit hook refused, or git reported an error).`, `${committed.stdout}${committed.stderr}`);
       // The commit hook may add a changelog line, so the committed tree is not the reviewed one. When that line is the only
       // difference, the same review is recorded for the committed tree (the index now equals HEAD); any other difference gets no record.
