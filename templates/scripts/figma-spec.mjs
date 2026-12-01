@@ -371,7 +371,7 @@ export async function fetchNodes({ fileKey, nodes, token, fetchImpl = globalThis
   if (!response.ok) throw new Error(explain(response.status, await response.text().catch(() => '')));
   const answer = await response.json();
   const missing = nodes.filter((id) => !answer.nodes?.[id]?.document);
-  if (missing.length) throw new Error(`Figma has no node ${missing.join(', ')} in this file: check the Sources line.`);
+  if (missing.length) throw new Error(`Figma has no node ${missing.join(', ')} in this file: check the Sources line and the "Design nodes" lines.`);
   return answer;
 }
 
@@ -380,9 +380,12 @@ export async function fetchNodes({ fileKey, nodes, token, fetchImpl = globalThis
  * Returns { skipped: true } when the plan names no source, { ok: true, spec, raw } on success, or
  * { ok: false, reason, next } when the run cannot start without a person (a missing or rejected token).
  */
-export async function connectSources({ planText, env = process.env, fetchImpl, apiBase, now } = {}) {
+export async function connectSources({ planText, env = process.env, fetchImpl, apiBase, now, extraNodes = [] } = {}) {
   const sources = parseSourcesLine(planText);
   if (!sources) return { skipped: true };
+  // The nodes a bucket names under "Design nodes" or "Design images" that the Sources line does not cover (and that are not inside a
+  // frame it covers) are read with it: one saved design for the whole plan, so a bucket never works without its own values.
+  const extras = [...new Set(extraNodes.map((id) => String(id).replace('-', ':')).filter((id) => NODE_ID.test(id)))].filter((id) => !sources.nodes.includes(id));
   if (!sources.fileKey || !sources.nodes.length) {
     return {
       ok: false,
@@ -399,15 +402,61 @@ export async function connectSources({ planText, env = process.env, fetchImpl, a
     };
   }
   try {
-    const raw = await fetchNodes({ fileKey: sources.fileKey, nodes: sources.nodes, token, fetchImpl, apiBase });
-    const spec = buildSpec({ fileKey: sources.fileKey, nodes: sources.nodes, answer: raw, fetchedAt: now });
-    return { ok: true, spec, raw };
+    const nodes = [...sources.nodes, ...extras];
+    const raw = await fetchNodes({ fileKey: sources.fileKey, nodes, token, fetchImpl, apiBase });
+    const spec = buildSpec({ fileKey: sources.fileKey, nodes, answer: raw, fetchedAt: now });
+    return { ok: true, spec, raw, extraNodes: extras };
   } catch (error) {
     return {
       ok: false,
       reason: `Sources: ${error.message}`,
       next: `Fix the cause named above (the token is read from ${TOKEN_ENV}), then start the script again.`,
     };
+  }
+}
+
+/**
+ * Every design node the plan names anywhere: the ids of each bucket's "Design nodes:" line and the node ids of each "Design images:"
+ * line (`57:15730 = free-phone-360-dark`). A "Design nodes: all" line names none. Colon form, in order, without repeats.
+ */
+export function planDesignNodes(planText) {
+  const ids = [];
+  for (const line of String(planText ?? '').split(/\r?\n/)) {
+    if (/^\s*-\s*Design nodes:/i.test(line)) {
+      if (/^\W*all\b/i.test(line.replace(/^\s*-\s*Design nodes:/i, ''))) continue;
+      for (const id of line.replace(/^\s*-\s*Design nodes:/i, '').match(/\d+[:-]\d+/g) ?? []) ids.push(id.replace('-', ':'));
+    } else if (/^\s*-\s*Design images:/i.test(line)) {
+      for (const match of line.matchAll(/(\d+[:-]\d+)\s*=/g)) ids.push(match[1].replace('-', ':'));
+    }
+  }
+  return [...new Set(ids)];
+}
+
+/**
+ * The design nodes of the plan that the saved spec does not have (a node inside a saved frame counts as saved). With no saved spec
+ * every node of the plan is missing.
+ */
+export function missingDesignNodes(planText, spec) {
+  const wanted = planDesignNodes(planText);
+  if (!wanted.length) return [];
+  if (!spec) return wanted;
+  return scopeSpec(spec, wanted).missing;
+}
+
+/**
+ * The extra nodes for connectSources: the nodes the saved spec was read with before (so a refresh never drops one) and the nodes
+ * of the plan it does not have yet. connectSources leaves out the ones the Sources line already names.
+ */
+export function extraNodesFor(planText, spec) {
+  return [...new Set([...(spec?.source?.nodes ?? []), ...missingDesignNodes(planText, spec)])];
+}
+
+/** The saved spec of a project, or null when there is none or it cannot be read. */
+export function readSavedSpec(root) {
+  try {
+    return JSON.parse(readFileSync(join(root, SPEC_FILE), 'utf8'));
+  } catch {
+    return null;
   }
 }
 
@@ -474,7 +523,7 @@ async function main() {
   }
   const root = resolve(process.argv[2] ?? '.');
   const planText = readFileSync(join(root, 'PLAN.md'), 'utf8');
-  const result = await connectSources({ planText });
+  const result = await connectSources({ planText, extraNodes: extraNodesFor(planText, readSavedSpec(root)) });
   if (result.skipped) return console.log('The plan has no "- Sources: figma ..." line: nothing to read.');
   if (!result.ok) {
     console.error(`${result.reason}\n${result.next}`);

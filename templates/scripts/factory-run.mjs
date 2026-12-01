@@ -58,7 +58,7 @@ import { fileURLToPath } from 'node:url';
 import { borrowLocalFiles, budgetProblem, buildReport, bucketE2e, canonicalRoot, cleanCiLog, e2eCommand, handoffPath, handoffProblems, isProtectedBranch, planExcerpt, preflight, projectCommands, recordBaseline, setStep, stackSection, withStackSection, writeEvidence, writeFactoryText, writeReport } from './factory-guard.mjs';
 import { loadWorkflowConfig } from './workflow-config.mjs';
 import { designPairs, designWarnings, filesRead, listImages, onlyFilter, parseDesignLine, parseScreenshotsLine, verifyReview } from './design-guard.mjs';
-import { SPEC_FILE, connectSources, exportDesignReferences, parseNodesLine, parseSourcesLine, saveSpec, scopeSpec, specSummary, whyNotCovered } from './figma-spec.mjs';
+import { SPEC_FILE, connectSources, exportDesignReferences, extraNodesFor, missingDesignNodes, parseNodesLine, parseSourcesLine, readSavedSpec, saveSpec, scopeSpec, specSummary, whyNotCovered } from './figma-spec.mjs';
 import { makeAutonomous, usageLimitIn, usageLimitStop } from './autonomy.mjs';
 import { CAPTURE_DIR, MAX_DEPTH, MAX_FOLLOW_UPS, MAX_TRIES, SAVED_DIR, captureResult, childPlan, ensureExcluded, iconsInSources, iconsMissingFromPlan, isSparse, loadSources, publishCaptures, retrievalPrompt, reuseSources, validateCapture, writeCapture } from './mcp-capture.mjs';
 
@@ -1353,10 +1353,15 @@ async function run({ root, env, out, pushApproved, sourcesOnly = false, ghComman
   // The design sources the plan names (a `- Sources: figma <key> nodes ...` header line): the exact values are read from Figma
   // once, before any bucket, and saved as design/figma-spec.json for the workers. No model is involved, so no number is retyped.
   // A plan without the line skips this. A missing or rejected token is the one stop the run makes before it starts.
-  if (!state.sources) {
+  // The same read happens again, with the missing nodes, when a bucket (added or changed after the first read) names design nodes the
+  // saved design does not have: the plan's nodes are one list, so no bucket works without its own values, and a node Figma does not
+  // have stops the run here, before any bucket, instead of being a warning that a builder never sees.
+  const savedSpec = readSavedSpec(root);
+  const lacking = state.sources ? missingDesignNodes(planText, savedSpec) : [];
+  if (!state.sources || lacking.length) {
     const sourceEnv = { ...process.env, ...env };
-    const connected = await connectSources({ planText, env: sourceEnv, apiBase: sourceEnv.FIGMA_API_BASE });
-    if (connected.ok === false) return stop(connected.reason, '', `What to do next: ${connected.next}`);
+    const connected = await connectSources({ planText, env: sourceEnv, apiBase: sourceEnv.FIGMA_API_BASE, extraNodes: extraNodesFor(planText, savedSpec) });
+    if (connected.ok === false) return stop(lacking.length ? `${connected.reason} (${lacking.length} design node${lacking.length === 1 ? '' : 's'} of the plan ${lacking.length === 1 ? 'is' : 'are'} not in the saved design: ${lacking.join(', ')}.)` : connected.reason, '', `What to do next: ${connected.next}`);
     if (connected.ok) {
       const saved = saveSpec(root, connected);
       // `version` and `lastModified` come with the REST answer: they prove a saved copy of the file is still the file (reuseSources).
