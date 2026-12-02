@@ -208,6 +208,14 @@ and a note when there is none. The preflight notes an Intent Anchor without a `C
 for every bucket after the "Verify by" commands, and a failure goes to a fixer. A check that already fails before the run
 sends nothing back, so make it look at new and changed files only.
 
+Time limits: a bucket may carry a `- Time limit: 45 min` line (or `h`, `s`), which applies to each of its build and fix
+calls. Without one the worker's `timeoutSeconds` applies, raised to at most twice that when the finished builds of other
+buckets came close to it. The next builder or fixer after a time-out is told how long the last one ran, what it did last
+and where its log is. Each check has its own limit (`limits.checkTimeoutSeconds`, default 600; `limits.e2eTimeoutSeconds`,
+default 1200) and leaves its whole output in `.claude/factory/logs/<bucket>-check-<name>.log`. After two time-outs of a
+bucket the supervisor is asked for the cause and a split. The preflight warns about a pending bucket with far more numbered
+steps and design nodes than any finished one.
+
 ## Unattended runs (autonomous mode)
 
 A run can go from the approved plan to the pull requests without anyone answering a question. The plan carries a

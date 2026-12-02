@@ -63,7 +63,7 @@ describe('MCP servers for a clean-start worker', () => {
   });
 });
 
-import { stackSection, takeSupervisorNote, withStackSection } from './factory-run.mjs';
+import { stackSection, takeSupervisorNote, timeLimitFor, withStackSection } from './factory-run.mjs';
 import { canonicalRoot } from './factory-guard.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -102,6 +102,7 @@ if (step.orphanServer) {
   const middle = "require('node:child_process').spawn(process.execPath, ['-e', " + JSON.stringify(server) + "], { detached: true, stdio: 'ignore' }).unref();";
   execFileSync(process.execPath, ['-e', middle]);
 }
+for (const text of step.early ?? []) console.log(text);
 if (step.sleepMs) await new Promise((resolve) => setTimeout(resolve, step.sleepMs));
 const writes = step.writes ?? (role === 'builder' ? { [bucket + '.txt']: 'built ' + bucket } : {});
 for (const [file, text] of Object.entries(writes)) fs.writeFileSync(file, text);
@@ -1597,13 +1598,14 @@ describe('limits, retries and escalation', () => {
     const write = (data) => writeFileSync(join(base, '.claude', 'orchestrator.json'), JSON.stringify(data));
     const workers = { builder: { command: ['x'], side: 'local' } };
     write({ workers });
-    assert.deepEqual(loadOrchestratorConfig(base).limits, { maxPromptTokens: null, maxAttempts: 2, maxOutputChars: 200000 });
+    const defaults = { maxPromptTokens: null, maxAttempts: 2, maxOutputChars: 200000, checkTimeoutSeconds: 600, e2eTimeoutSeconds: 1200 };
+    assert.deepEqual(loadOrchestratorConfig(base).limits, defaults);
     write({ workers, limits: { maxAttempts: 1, maxPromptTokens: 20000 } });
-    assert.deepEqual(loadOrchestratorConfig(base).limits, { maxPromptTokens: 20000, maxAttempts: 1, maxOutputChars: 200000 });
+    assert.deepEqual(loadOrchestratorConfig(base).limits, { ...defaults, maxPromptTokens: 20000, maxAttempts: 1 });
     write({ workers, limits: { maxAttempts: 0, maxPromptTokens: 'many' } });
     const bad = loadOrchestratorConfig(base);
     assert.equal(bad.problems.filter((problem) => /limits\./.test(problem)).length, 2);
-    assert.deepEqual(bad.limits, { maxPromptTokens: null, maxAttempts: 2, maxOutputChars: 200000 });
+    assert.deepEqual(bad.limits, defaults);
   });
 });
 
@@ -1700,6 +1702,55 @@ describe('recovery: a second run after each kind of stop', () => {
     const byRole = Object.fromEntries(project.calls().map((call) => [call.role, call.prompt]));
     assert.match(byRole.builder, /Nobody answers during an unattended run/);
     assert.doesNotMatch(byRole.reviewer, /Nobody answers during an unattended run/);
+  });
+});
+
+describe('after a time-out', () => {
+  const usedTool = JSON.stringify({ type: 'assistant', message: { id: 'm1', content: [{ type: 'tool_use', name: 'Bash', input: { command: 'npx playwright test' } }] } });
+  const planLine = (project, line) => {
+    const plan = readFileSync(join(project.root, 'PLAN.md'), 'utf8').replace('- Done when: file 1.txt exists (Alpha).', `- Done when: file 1.txt exists (Alpha).\n${line}`);
+    writeFileSync(join(project.root, 'PLAN.md'), plan);
+    git(project.root, 'commit', '-q', '-a', '-m', 'plan');
+  };
+
+  it('tells the next builder that the last attempt ran out of time, what it did last and where its log is', async () => {
+    const project = makeProject({ names: ['Alpha'], scenario: { '1:builder:1': { early: [usedTool], sleepMs: 60000 } }, worker: { timeoutSeconds: 4 }, limits: { maxAttempts: 2 } });
+    assert.equal((await project.run()).status, 'done', project.output.join('\n'));
+    const [first, second] = project.calls().map((call) => call.prompt);
+    assert.doesNotMatch(first, /ran out of time/);
+    assert.match(second, /The last attempt ran out of time[\s\S]*1-builder-1\.log[\s\S]*Bash: npx playwright test/);
+  });
+
+  it('gives a bucket with a "Time limit:" line that much time', async () => {
+    const project = makeProject({ names: ['Alpha'], scenario: { '1:builder:1': { sleepMs: 5000 } }, worker: { timeoutSeconds: 3 } });
+    planLine(project, '- Time limit: 40 s');
+    assert.equal((await project.run()).status, 'done', project.output.join('\n'));
+  });
+
+  it('ends a check that runs past its limit, and gives the fixer the log of its whole output', async () => {
+    const project = makeProject({ names: ['Alpha'], limits: { maxAttempts: 1, checkTimeoutSeconds: 3 }, scenario: { '1:builder:1': { writes: { SLOW: 'x', '1.txt': 'built 1' } }, '1:fixer:1': { removes: ['SLOW'] } } });
+    writeFileSync(join(project.root, 'check.mjs'), 'import { existsSync } from \'node:fs\';\nif (existsSync(\'SLOW\')) { console.log(\'waiting for the browser\'); await new Promise((resolve) => setTimeout(resolve, 8000)); }\n');
+    git(project.root, 'commit', '-q', '-a', '-m', 'check');
+    assert.equal((await project.run()).status, 'done', project.output.join('\n'));
+    const fixer = project.calls().find((call) => call.role === 'fixer');
+    assert.match(fixer.prompt, /stopped after 3 s[\s\S]*Full output: .*1-check-test\.log/);
+  });
+
+  it('asks the supervisor for the cause and a split after two time-outs of a bucket', async () => {
+    const project = makeProject({ names: ['Alpha'], settings: { supervisor: true }, worker: { timeoutSeconds: 3 }, limits: { maxAttempts: 2 }, scenario: { '1:builder': { sleepMs: 60000 }, 'supervisor:supervisor:1': { handoff: 'none', stdout: ['Status: not fixed: the bucket is too large'] } } });
+    assert.equal((await project.run()).status, 'stopped');
+    const { prompt } = project.allCalls().find((call) => call.role === 'supervisor');
+    assert.match(prompt, /## Time-outs[\s\S]*Bucket 1: 2 worker calls ran out of time[\s\S]*1-builder-2\.log[\s\S]*split/);
+  });
+
+  it('works out a time limit: the plan line first, else raised from the finished buckets, never above twice the setting', () => {
+    const done = (bucket, seconds, extra = {}) => ({ bucket, role: 'builder', exit: 0, timedOut: false, seconds, ...extra });
+    assert.equal(timeLimitFor({ planText: '- Time limit: 45 min', configured: 900 }).seconds, 2700);
+    assert.equal(timeLimitFor({ planText: '- Time limit: 1 h', configured: 900 }).seconds, 3600);
+    assert.equal(timeLimitFor({ planText: '', configured: 900 }).seconds, 900);
+    assert.equal(timeLimitFor({ planText: '', configured: 900, records: [done('1', 800), done('2', 700)] }).seconds, 1800);
+    assert.equal(timeLimitFor({ planText: '', configured: 900, records: [done('1', 100), done('2', 120)] }).seconds, 900);
+    assert.equal(timeLimitFor({ planText: '', configured: 900, records: [done('1', 800, { timedOut: true }), done('2', 100)] }).seconds, 900);
   });
 });
 

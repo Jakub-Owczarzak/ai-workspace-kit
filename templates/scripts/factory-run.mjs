@@ -210,6 +210,19 @@ function moveStopReport(root, name = 'report.recovered.md') {
   rmSync(report);
 }
 
+/** What the supervisor is told about buckets whose workers ran out of time more than once and have not finished since. */
+function timeoutSection(root) {
+  let buckets = {};
+  try {
+    buckets = readState(root)?.buckets ?? {};
+  } catch {
+    return [];
+  }
+  const lines = Object.entries(buckets).filter(([, entry]) => entry.lastTimeout && entry.timeouts?.length >= 2)
+    .map(([id, entry]) => `- Bucket ${id}: ${entry.timeouts.length} worker calls ran out of time (${entry.timeouts.map((item) => `${item.role} after ${item.seconds} s`).join(', ')}). Last log: ${entry.lastTimeout.log}`);
+  return lines.length ? ['## Time-outs', '', ...lines, '', 'Read the end of that log and name in one sentence what the time went on (a command it waited for, a port in use, too much work for one call), with the line that shows it. Then append to `.claude/factory/supervisor/proposals.md` either a split of the bucket into smaller ones, each with its own "Done when", or the "Time limit:" line it needs. The owner changes PLAN.md, not you.', ''] : [];
+}
+
 /** The instructions of the supervisor worker. */
 export function supervisorPrompt({ reason, report, root }) {
   return [
@@ -225,6 +238,7 @@ export function supervisorPrompt({ reason, report, root }) {
     '',
     String(report ?? '').slice(0, 6000) || '(no report)',
     '',
+    ...timeoutSection(root),
     '## Where to look',
     '',
     `Project folder: ${root}`,
@@ -416,7 +430,7 @@ const DEFAULT_LOCAL_PROMPT_TOKENS = 25000;
 // `maxPromptTokens: null` means the default above for a local worker and no limit for a paid one.
 // `maxOutputChars` is how much of the end of a worker's output is kept (the usage figures and the log come from it). A
 // worker that records every turn (claude with --output-format stream-json) can need more than the default.
-const DEFAULT_LIMITS = { maxPromptTokens: null, maxAttempts: 2, maxOutputChars: 200000 };
+const DEFAULT_LIMITS = { maxPromptTokens: null, maxAttempts: 2, maxOutputChars: 200000, checkTimeoutSeconds: 600, e2eTimeoutSeconds: 1200 };
 const CHECKS = ['lint', 'typecheck', 'test'];
 const E2E_OUT = 'e2e-out';
 // Roles that only read: they get the read-only tools and must leave the tree as it was.
@@ -1375,8 +1389,44 @@ function freePorts(ports, since) {
   });
 }
 
-/** Starts one worker as a fresh process (no shell) and waits for it, with a time limit. Never throws. */
-function runWorker({ root, args, timeoutSeconds, env = {}, maxOutputChars = DEFAULT_LIMITS.maxOutputChars }) {
+/**
+ * How long one builder or fixer call of a bucket may take: its "Time limit:" line, else the setting, raised (never above
+ * twice the setting) when the finished builds of other buckets came close to it. `from` says which rule decided.
+ */
+export function timeLimitFor({ planText = '', configured, records = [], bucket }) {
+  const line = String(planText).match(/^[ \t]*(?:[-*][ \t]*)?(?:\*\*)?Time limit:?(?:\*\*)?:?[ \t]*(\d+(?:\.\d+)?)[ \t]*(h|hours?|min|minutes?|s|sec|seconds?)?\b/im);
+  if (line) {
+    const unit = (line[2] ?? 's')[0].toLowerCase();
+    return { seconds: Math.round(Number(line[1]) * (unit === 'h' ? 3600 : unit === 'm' ? 60 : 1)), from: 'plan' };
+  }
+  const times = records.filter((record) => record.role === 'builder' && record.exit === 0 && !record.timedOut && record.bucket !== String(bucket) && record.seconds > 0)
+    .map((record) => record.seconds).sort((a, b) => a - b);
+  if (times.length < 2) return { seconds: configured, from: 'setting' };
+  const wanted = Math.round(Math.max(3 * times[Math.floor((times.length - 1) / 2)], 1.5 * times.at(-1)));
+  const seconds = Math.min(2 * configured, Math.max(configured, wanted));
+  return { seconds, from: seconds > configured ? 'history' : 'setting' };
+}
+
+/** The last things a worker did, read from its JSON event stream (Claude Code or OpenCode), else its last lines of text. */
+function lastActions(output) {
+  const lines = String(output ?? '').split(/\r?\n/).filter((line) => line.trim());
+  const used = [];
+  for (const line of lines) {
+    if (!line.startsWith('{')) continue;
+    try {
+      const event = JSON.parse(line);
+      const calls = event.type === 'assistant' ? (event.message?.content ?? []).filter((block) => block.type === 'tool_use').map((block) => [block.name, block.input])
+        : event.type === 'tool_use' && event.part?.tool ? [[event.part.tool, event.part.state?.input]] : [];
+      for (const [name, input] of calls) used.push(`${name}: ${String(input?.command ?? input?.file_path ?? input?.filePath ?? input?.pattern ?? '').replace(/\s+/g, ' ').slice(0, 200)}`);
+    } catch {
+      // A line cut off at the start of the kept output.
+    }
+  }
+  return used.length ? used.slice(-8) : lines.filter((line) => !line.startsWith('{')).slice(-5).map((line) => line.slice(0, 200));
+}
+
+/** Starts one worker as a fresh process (no shell, unless a command line is given) and waits for it, with a time limit. Never throws. */
+function runWorker({ root, args, timeoutSeconds, env = {}, maxOutputChars = DEFAULT_LIMITS.maxOutputChars, shell = false }) {
   return new Promise((resolve) => {
     const started = Date.now();
     let settled = false;
@@ -1423,7 +1473,7 @@ function runWorker({ root, args, timeoutSeconds, env = {}, maxOutputChars = DEFA
     const ownGroup = process.platform !== 'win32';
     try {
       // The worker gets the driver's environment plus the `env` of its config (which wins on a name both have).
-      child = spawn(args[0], args.slice(1), { cwd: root, env: { ...process.env, ...env }, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, detached: ownGroup });
+      child = spawn(args[0], args.slice(1), { cwd: root, env: { ...process.env, ...env }, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, detached: ownGroup, shell });
     } catch (error) {
       finish(1, String(error.message));
       return;
@@ -1906,6 +1956,15 @@ async function run({ root, env, out, pushApproved, sourcesOnly = false, ghComman
       const openReview = (role === 'builder' || role === 'escalation') && entry.openReview && existsSync(entry.openReview)
         ? ['## The last review of this bucket still had open findings', '', 'Check each against the current files (some may be fixed already), fix those that are not, and say in the handoff what you did with each. Leave findings tagged [pre-existing]: they are about old code. Where the user\'s answers disagree with a finding, the answers win.', '', readFileSync(entry.openReview, 'utf8').trim(), '']
         : [];
+      const changesCode = role === 'builder' || role === 'escalation' || role === 'fixer';
+      const limit = changesCode ? timeLimitFor({ planText: planExcerpt(planText, id), configured: worker.timeoutSeconds, records: readUsageRecords(root), bucket: id }) : { seconds: worker.timeoutSeconds, from: 'setting' };
+      if (limit.from !== 'setting' && !announced.has(`limit-${id}`)) {
+        announced.add(`limit-${id}`);
+        out(`Bucket ${id}: time limit ${limit.seconds} s per build or fix call (${limit.from === 'plan' ? 'its "Time limit:" line' : 'raised, because finished builds came close to the setting'}).`);
+      }
+      const ranOut = changesCode && entry.lastTimeout
+        ? ['## The last attempt ran out of time', '', `The ${entry.lastTimeout.role} was stopped after ${entry.lastTimeout.seconds} s. Its work so far is in the files. Its whole log: ${entry.lastTimeout.log}. The last things it did:`, '', ...entry.lastTimeout.actions.map((action) => `- ${action}`), '', 'Do not wait for the same long step in the same way again.', '']
+        : [];
       const savedSources = savedSourcesText(root, {
         nodes: parseNodesLine(planExcerpt(planText, id)),
         note: (text) => {
@@ -1929,6 +1988,7 @@ async function run({ root, env, out, pushApproved, sourcesOnly = false, ghComman
         '- Do not edit CHANGELOG.md and do not run git add, git commit or the changelog skill: the script writes the changelog entry and makes the commit.',
         '- In the handoff, write every file you changed or created on a `Changed:` line by its full path from the project folder, for example `src/locale/locales/pl.json`, never as `pl.json` or `en.json, pl.json`. The script compares the paths letter for letter and sends a changed file it cannot find in that list back to a fixer.',
         '- You may run the project commands below (checks, build, e2e) as often as you need, and you never need permission for that. Report `Status: blocked: <question>` only for a question that needs the user (a product decision or information that is not in the plan or the project), never for permission to run a command.',
+        ...(changesCode ? [`- This call is stopped after ${limit.seconds} s. Run a long command (an end-to-end suite) for the specs of this bucket first, with a time limit of its own and its output in a file under .claude/factory/logs/, and read that file.`] : []),
         '- Project commands:',
         commands,
         '',
@@ -1945,6 +2005,7 @@ async function run({ root, env, out, pushApproved, sourcesOnly = false, ghComman
         '',
         [intentAnchorText(planText), planExcerpt(planText, id)].filter(Boolean).join('\n\n'),
         '',
+        ...ranOut,
         ...openReview,
         ...(answers ? answersSection : []),
       ].join('\n');
@@ -1985,7 +2046,7 @@ async function run({ root, env, out, pushApproved, sourcesOnly = false, ghComman
       const overBudget = budgetProblem(root, orchestrator.budgetUsd);
       if (overBudget) return { hard: true, reason: overBudget, details: '' };
       const workerStarted = Date.now();
-  const result = await runWorker({ root, args, timeoutSeconds: worker.timeoutSeconds, env: { ...clean.env, ...worker.env }, maxOutputChars: orchestrator.limits.maxOutputChars });
+      const result = await runWorker({ root, args, timeoutSeconds: limit.seconds, env: { ...clean.env, ...worker.env }, maxOutputChars: orchestrator.limits.maxOutputChars });
   if (result.timedOut) for (const line of freePorts(orchestrator.ports ?? [], workerStarted)) out(line);
       const logFile = join(root, FACTORY_DIR, 'logs', `${String(id).replace(/[^\w.-]+/g, '-')}-${role}-${number}.log`);
       mkdirSync(dirname(logFile), { recursive: true });
@@ -2002,7 +2063,14 @@ async function run({ root, env, out, pushApproved, sourcesOnly = false, ghComman
       // the state kept, and the bucket is built again from where it was when the script is started after the reset.
       const limited = usageLimitIn(result.output);
       if (limited) return { hard: true, usageLimit: true, reason: `${usageLimitStop(limited)} The ${role} worker was cut off. Start the script again after the reset: it builds this bucket again from the saved state.`, details: parsed.text || result.output };
-      if (result.timedOut) return { reason: `the ${role} worker ran past its time limit of ${worker.timeoutSeconds} s and was stopped.`, details: result.output };
+      if (result.timedOut) {
+        const log = join(FACTORY_DIR, 'logs', basename(logFile));
+        entry.timeouts = [...(entry.timeouts ?? []), { role, seconds: limit.seconds, log }];
+        entry.lastTimeout = { role, seconds: limit.seconds, log, actions: lastActions(result.output) };
+        writeState(root, state);
+        return { reason: `the ${role} worker ran past its time limit of ${limit.seconds} s and was stopped.`, details: result.output };
+      }
+      if (changesCode && result.exit === 0) delete entry.lastTimeout;
       if (result.exit !== 0) return { reason: `the ${role} worker failed (exit code ${result.exit}).`, details: result.output };
       if (treeBefore !== null && treeFingerprint(root) === treeBefore && handoffTime() === handoffBefore) {
         // A builder that is called again for a bucket that is already built (the run was started again after a stop in the fix or
@@ -2113,7 +2181,7 @@ async function run({ root, env, out, pushApproved, sourcesOnly = false, ghComman
           git(root, ['checkout', 'HEAD', '--', 'CHANGELOG.md']);
           out(`Bucket ${id}: CHANGELOG.md was changed by a worker; put back to its committed text, because the commit hook writes the entry.`);
         }
-        const verdict = assess({ root, handoff, agentsText, baseline, planText, id, e2eOn, skip: state.untrackedAtStart ?? [], layoutFailsAtStart: state.layoutFailsAtStart ?? [], only:[...(designLine?.only ?? []), ...parseScreenshotsLine(planExcerpt(planText, id))] });
+        const verdict = await assess({ limits: orchestrator.limits, ports: orchestrator.ports ?? [], out, root, handoff, agentsText, baseline, planText, id, e2eOn,skip: state.untrackedAtStart ?? [], layoutFailsAtStart: state.layoutFailsAtStart ?? [], only:[...(designLine?.only ?? []), ...parseScreenshotsLine(planExcerpt(planText, id))] });
         // The platform is missing (or the e2e command is): nothing a worker can fix, and the build is fine, so the next run
         // checks again from here instead of building the bucket afresh.
         if (verdict.kind === 'halt') return stop(`Bucket ${id}: ${verdict.reason}`, verdict.details, 'What to do next: provide what is named above, then start `node scripts/factory-run.mjs` again. It runs the checks and the end-to-end test of this bucket again; the build is kept.');
@@ -2544,7 +2612,7 @@ export async function watchCi({ root, state, control, host, out, ciWaitMs = 6000
  * The script's own verdict on a bucket after a worker call: `ok`, `blocked` (the worker asked a question), `fix` (send a
  * fixer the text) or `stop` (nothing a worker can fix).
  */
-function assess({ root, handoff, agentsText, baseline, planText, id, e2eOn, skip = [], only = [], layoutFailsAtStart = [] }) {
+async function assess({ root, handoff, agentsText, baseline, planText, id, e2eOn, skip = [], only = [], layoutFailsAtStart = [], limits = DEFAULT_LIMITS, ports = [], out = () => {} }) {
   if (!existsSync(handoff)) return { kind: 'stop', reason: `the worker finished without writing its handoff file (${handoff}).`, details: '' };
   const text = readFileSync(handoff, 'utf8');
   const blocked = text.match(/^Status:\s*blocked:?\s*(.*)$/im);
@@ -2566,15 +2634,24 @@ function assess({ root, handoff, agentsText, baseline, planText, id, e2eOn, skip
     }
     return verdict;
   };
+  // A check with a limit of its own, whose whole output is kept in a log a worker can read. A time-out ends its whole tree.
+  const check = async (label, command, seconds = limits.checkTimeoutSeconds) => {
+    const started = Date.now();
+    const result = await runWorker({ root, args: [command], shell: true, timeoutSeconds: seconds, maxOutputChars: 5000000 });
+    const exit = result.timedOut ? 1 : result.exit;
+    const note = result.timedOut ? `stopped after ${seconds} s, past its limit` : '';
+    const log = join(FACTORY_DIR, 'logs', `${String(id).replace(/[^\w.-]+/g, '-')}-check-${label}.log`);
+    writeFactoryText(join(root, log), `$ ${command}\n${result.output}${note ? `\n(${note})\n` : ''}`);
+    if (result.timedOut) for (const line of freePorts(ports, started)) out(line);
+    return { exit, output: result.output, note, log };
+  };
   for (const name of CHECKS) {
     const command = projectCommands(agentsText)[name];
     if (!command) continue;
-    const result = spawnSync(command, { cwd: root, shell: true, encoding: 'utf8', timeout: 600000 });
-    const exit = result.status ?? 1;
+    const { exit, output, note, log } = await check(name, command);
     const before = baseline?.commands?.[name]?.exit ?? 0;
-    const output = `${result.stdout ?? ''}${result.stderr ?? ''}`;
     ran.push({ name, command, exit, tail: tailOf(output), preExisting: exit !== 0 && before !== 0 });
-    if (exit !== 0 && before === 0) failing.push({ command, exit, output });
+    if (exit !== 0 && before === 0) failing.push({ command, exit, output, note, log });
   }
   // The commands of the bucket's "Verify by" line (the rest of that line is the reviewer's checklist). A command the script
   // already ran as a check, or runs below as the e2e test, is not run twice.
@@ -2583,24 +2660,20 @@ function assess({ root, handoff, agentsText, baseline, planText, id, e2eOn, skip
   for (const command of verifyBy(planExcerpt(planText, id)).commands) {
     if (failing.length) break;
     if (already.has(command)) continue;
-    const result = spawnSync(command, { cwd: root, shell: true, encoding: 'utf8', timeout: 600000 });
-    const exit = result.status ?? 1;
-    const output = `${result.stdout ?? ''}${result.stderr ?? ''}`;
+    const { exit, output, note, log } = await check(`verify-${ran.length}`, command);
     ran.push({ name: `verify by: ${command}`, command, exit, tail: tailOf(output), preExisting: false });
-    if (exit !== 0) failing.push({ command: `${command} (from "Verify by")`, exit, output });
+    if (exit !== 0) failing.push({ command: `${command} (from "Verify by")`, exit, output, note, log });
   }
   for (const command of layoutCommands(planText)) {
     if (failing.length) break;
     if (already.has(command) || verifyBy(planExcerpt(planText, id)).commands.includes(command)) continue;
-    const result = spawnSync(command, { cwd: root, shell: true, encoding: 'utf8', timeout: 600000 });
-    const exit = result.status ?? 1;
-    const output = `${result.stdout ?? ''}${result.stderr ?? ''}`;
+    const { exit, output, note, log } = await check(`layout-${ran.length}`, command);
     const preExisting = exit !== 0 && layoutFailsAtStart.includes(command);
     ran.push({ name: `layout check: ${command}`, command, exit, tail: tailOf(output), preExisting });
-    if (exit !== 0 && !preExisting) failing.push({ command: `${command} (from "Layout check")`, exit, output });
+    if (exit !== 0 && !preExisting) failing.push({ command: `${command} (from "Layout check")`, exit, output, note, log });
   }
   if (failing.length) {
-    const body = failing.map((item) => `$ ${item.command}  (exit ${item.exit})\n${cleanCiLog(item.output, { lines: 40 })}`).join('\n\n');
+    const body = failing.map((item) => `$ ${item.command}  (exit ${item.exit}${item.note ? `; ${item.note}` : ''})\n${cleanCiLog(item.output, { lines: 40 })}\nFull output: ${item.log}`).join('\n\n');
     return finish({ kind: 'fix', summary: failing.map((item) => item.command).join(', '), text: body });
   }
 
@@ -2612,14 +2685,12 @@ function assess({ root, handoff, agentsText, baseline, planText, id, e2eOn, skip
     if (!command) return finish({ kind: 'halt', reason: 'the bucket says E2E: yes and tests.e2e is on, but AGENTS.md names no e2e command (a command line ending in `# e2e`).', details: '' });
     const outDir = join(root, E2E_OUT);
     if (existsSync(outDir)) for (const file of readdirSync(outDir)) if (/\.png$/i.test(file)) rmSync(join(outDir, file), { force: true });
-    const result = spawnSync(command, { cwd: root, shell: true, encoding: 'utf8', timeout: 1200000 });
-    const exit = result.status ?? 1;
-    const output = `${result.stdout ?? ''}${result.stderr ?? ''}`;
+    const { exit, output, note, log } = await check('e2e', command, limits.e2eTimeoutSeconds);
     ran.push({ name: 'e2e', command, exit, tail: tailOf(output), preExisting: false });
     if (exit !== 0) {
       const missing = missingPlatform(output);
       if (missing) return finish({ kind: 'halt', reason: `the end-to-end test cannot run on this machine: ${missing} is missing.`, details: cleanCiLog(output, { lines: 40 }) });
-      return finish({ kind: 'fix', summary: `${command} (end-to-end)`, text: `$ ${command}  (exit ${exit}, the end-to-end test)\n${cleanCiLog(output, { lines: 60 })}` });
+      return finish({ kind: 'fix', summary: `${command} (end-to-end)`, text: `$ ${command}  (exit ${exit}, the end-to-end test${note ? `; ${note}` : ''})\n${cleanCiLog(output, { lines: 60 })}\nFull output: ${log}` });
     }
     const shotsDir = join(root, FACTORY_DIR, 'shots', String(id).replace(/[^\w.-]+/g, '-'));
     rmSync(shotsDir, { recursive: true, force: true });

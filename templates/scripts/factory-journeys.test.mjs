@@ -1,10 +1,27 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { conventionsNotes, journeyNotes } from './factory-guard.mjs';
+import { conventionsNotes, journeyNotes, sizeNotes } from './factory-guard.mjs';
 
 const buckets = [{ id: '1', name: 'Table', e2e: true }, { id: '2', name: 'Docs', e2e: false }];
 
 const plan = (anchor, block) => `## Intent Anchor\n\n**Goal:** x\n\n${anchor}\n\n## Bucket map\n\n## Current bucket\n\n**Bucket 1: Table**\n- Done when: x\n- E2E: yes\n${block}\n`;
+
+describe('sizeNotes', () => {
+  const block = (id, steps, frames = '') => `**Bucket ${id}: B${id}**\n- Steps:\n${Array.from({ length: steps }, (_, index) => `  ${index + 1}. step`).join('\n')}\n- Design nodes: ${frames}\n- Done when: x\n`;
+  const text = (blocks) => `## Current bucket\n\n${blocks.join('\n')}`;
+  const list = [{ id: '1', name: 'B1', pending: false }, { id: '2', name: 'B2', pending: true }];
+
+  it('warns when a pending bucket is much larger than the largest finished one', () => {
+    const notes = sizeNotes(text([block('1', 4, '36:1160'), block('2', 8, '51:12096, 51:10920')]), list);
+    assert.equal(notes.length, 1);
+    assert.match(notes[0], /Bucket 2 \(B2\).*10.*5.*split/);
+  });
+
+  it('is quiet for a bucket of about the same size, and when nothing is finished yet', () => {
+    assert.deepEqual(sizeNotes(text([block('1', 6), block('2', 7)]), list), []);
+    assert.deepEqual(sizeNotes(text([block('2', 20)]), [list[1]]), []);
+  });
+});
 
 describe('conventionsNotes', () => {
   it('notes an Intent Anchor without a Conventions line, also when a bucket mentions one', () => {
