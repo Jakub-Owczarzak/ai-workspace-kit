@@ -201,6 +201,13 @@ time-out, what still listens there and started after the worker is stopped, and 
 start prints when and why the run stopped last, keeps that report as `report.stale.md` and removes the older ones; times
 are shown in local time and in UTC.
 
+Builder, fixer and reviewer prompts carry a "Project conventions" block: the sections of `CLAUDE.md`, `AGENTS.md` and
+`README.md` whose heading names conventions, structure, architecture or where a new file goes (at most 6000 characters),
+and a note when there is none. The preflight notes an Intent Anchor without a `Conventions` line. A
+``**Layout check:** `node scripts/check-layout.mjs` `` line in the Intent Anchor (your own script or lint command) runs
+for every bucket after the "Verify by" commands, and a failure goes to a fixer. A check that already fails before the run
+sends nothing back, so make it look at new and changed files only.
+
 ## Unattended runs (autonomous mode)
 
 A run can go from the approved plan to the pull requests without anyone answering a question. The plan carries a
