@@ -9,7 +9,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { afterEach, describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { contextStats, renderContext, intentAnchorText, prFacts, changelogBump, cleanStartFor, findProgram, firstTurnTokens, handoffSection, loadOrchestratorConfig, markBucketDone, missingPlatform, parseArgs, parseReview, parseWorkerOutput, renderUsage, runFactory, savedSourcesText, verifyBy } from './factory-run.mjs';
+import { autoAnswerText, contextStats, renderContext,intentAnchorText, prFacts, changelogBump, cleanStartFor, findProgram, firstTurnTokens, handoffSection, loadOrchestratorConfig, markBucketDone, missingPlatform, parseArgs, parseReview, parseWorkerOutput, renderUsage, runFactory, savedSourcesText, verifyBy } from './factory-run.mjs';
 
 describe('command line', () => {
   it('--local runs in local mode this once, without changing the caller environment', () => {
@@ -1563,6 +1563,9 @@ describe('limits, retries and escalation', () => {
     const second = await project.run({ env });
     assert.equal(second.status, 'done', project.output.join('\n'));
     assert.equal(project.calls().filter((call) => call.role === 'builder').length, 2);
+    const [fresh, restarted] = project.calls().filter((call) => call.role === 'builder').map((call) => call.prompt);
+    assert.doesNotMatch(fresh, /something is wrong/);
+    assert.match(restarted, /The last review of this bucket still had open findings[\s\S]*\[bug\] something is wrong/);
     assert.ok(project.output.some((line) => /found nothing left to build/.test(line)));
   });
 
@@ -1679,14 +1682,24 @@ describe('recovery: a second run after each kind of stop', () => {
     assert.match(prompts[1], /The user's answers to your earlier questions[\s\S]*Use the JSON format, one file per bucket\./);
   });
 
-  it('the answers file goes to a builder or a fixer, never to the reviewer', async () => {
+  it('the answers file goes to the builder, and to the reviewer as decisions to judge against', async () => {
     const project = makeProject({ names: ['Alpha'], review: {} });
     mkdirSync(join(project.root, '.claude', 'factory', 'answers'), { recursive: true });
     writeFileSync(join(project.root, '.claude', 'factory', 'answers', '1.md'), 'Remember: the JSON format.\n');
     assert.equal((await project.run({ env: REVIEWED })).status, 'done');
     const byRole = Object.fromEntries(project.calls().map((call) => [call.role, call.prompt]));
-    assert.match(byRole.builder, /Remember: the JSON format\./);
-    assert.doesNotMatch(byRole.reviewer, /Remember: the JSON format\./);
+    assert.match(byRole.builder, /The user's answers to your earlier questions[\s\S]*Remember: the JSON format\./);
+    assert.match(byRole.reviewer, /Decisions given to the builder[\s\S]*does not excuse a bug[\s\S]*Remember: the JSON format\./);
+  });
+
+  it('the script\'s own answer of an unattended run is no decision, so the reviewer does not get it', async () => {
+    const project = makeProject({ names: ['Alpha'], review: {} });
+    mkdirSync(join(project.root, '.claude', 'factory', 'answers'), { recursive: true });
+    writeFileSync(join(project.root, '.claude', 'factory', 'answers', '1.md'), `${autoAnswerText('which format do you want?')}\n`);
+    assert.equal((await project.run({ env: REVIEWED })).status, 'done');
+    const byRole = Object.fromEntries(project.calls().map((call) => [call.role, call.prompt]));
+    assert.match(byRole.builder, /Nobody answers during an unattended run/);
+    assert.doesNotMatch(byRole.reviewer, /Nobody answers during an unattended run/);
   });
 });
 
