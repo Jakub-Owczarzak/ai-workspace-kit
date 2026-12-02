@@ -1557,6 +1557,27 @@ describe('limits, retries and escalation', () => {
     assert.match(reportOf(project), /changed no files and wrote no handoff/);
   });
 
+  it('stages a bucket that moved a file a second time, after a fix round (round 6, bucket 16)', async () => {
+    const project = makeProject({
+      names: ['Alpha'],
+      review: {},
+      scenario: {
+        '1:builder:1': { writes: { 'moved.txt': 'the same content\n' }, gitRemoves: ['old.txt'] },
+        '1:reviewer:1': { say: 'Plan used: yes\n\n1. [bug] something is wrong\n\nBlocking: 1' },
+        '1:fixer:1': { writes: { 'moved.txt': 'the same content\nfixed\n' } },
+      },
+    });
+    writeFileSync(join(project.root, 'old.txt'), 'the same content\n');
+    git(project.root, 'add', 'old.txt');
+    git(project.root, 'commit', '-q', '--amend', '--no-edit');
+    const result = await project.run({ env: { ...ENV, REVIEW_MODE: 'advisory' } });
+    assert.equal(result.status, 'done', `${JSON.stringify(result)}\n${project.output.join('\n')}`);
+    assert.equal(project.calls().filter((call) => call.role === 'fixer').length, 1, 'the review sent the bucket back once');
+    const changed = git(project.root, 'show', '--name-status', '--no-renames', '--format=', 'HEAD').split('\n');
+    assert.ok(changed.includes('D\told.txt'), changed.join('\n'));
+    assert.ok(changed.includes('A\tmoved.txt'), changed.join('\n'));
+  });
+
   it('does not count a repeated builder call as failed when the bucket is already built and its handoff says done (round 5, buckets 9 and 10)', async () => {
     // The first run ends in the review loop: the reviewer keeps finding a blocking problem, the run stops after the fix rounds, and
     // the bucket goes back to the build step. The second run calls the builder again, and it has nothing left to change.
