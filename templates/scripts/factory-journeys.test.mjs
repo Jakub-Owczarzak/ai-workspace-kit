@@ -1,10 +1,26 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { conventionsNotes, journeyNotes, sizeNotes } from './factory-guard.mjs';
+import { conventionsNotes, journeyNotes, planNameNotes, sizeNotes } from './factory-guard.mjs';
 
 const buckets = [{ id: '1', name: 'Table', e2e: true }, { id: '2', name: 'Docs', e2e: false }];
 
 const plan = (anchor, block) => `## Intent Anchor\n\n**Goal:** x\n\n${anchor}\n\n## Bucket map\n\n## Current bucket\n\n**Bucket 1: Table**\n- Done when: x\n- E2E: yes\n${block}\n`;
+
+describe('planNameNotes', () => {
+  const known = { files: ['src/features/valuation/dcfCalc.ts', 'package.json'], mentions: (name) => name === 'grahamNumber' };
+  const text = (steps) => `## Current bucket\n\n**Bucket 1: Table**\n- Steps: ${steps}\n- Done when: \`missingEverywhere()\` is not looked at here\n- TDD: no\n`;
+  const pending = [{ id: '1', name: 'Table', pending: true }];
+
+  it('names the files, folders and functions of the Steps that the code does not have', () => {
+    const notes = planNameNotes(text('1. Fix `dcfEngine()` in `src/engine/dcf.ts`.\n  2. Move it to `src/engine/`.'), pending, known);
+    assert.equal(notes.length, 1);
+    assert.match(notes[0], /Bucket 1 \(Table\).*`dcfEngine\(\)`.*`src\/engine\/dcf\.ts`.*`src\/engine\/`.*new/);
+  });
+
+  it('is quiet about what exists, what a step marks as new, commands and prose', () => {
+    assert.deepEqual(planNameNotes(text('1. Change `grahamNumber()` in `dcfCalc.ts` and `src/features/`, run `npm test`, keep `dark` mode.\n  2. Add a new `src/engine/dcf.ts`.\n  3. Call `src/engine/dcf.ts` from the table.'), pending, known), []);
+  });
+});
 
 describe('sizeNotes', () => {
   const block = (id, steps, frames = '') => `**Bucket ${id}: B${id}**\n- Steps:\n${Array.from({ length: steps }, (_, index) => `  ${index + 1}. step`).join('\n')}\n- Design nodes: ${frames}\n- Done when: x\n`;
