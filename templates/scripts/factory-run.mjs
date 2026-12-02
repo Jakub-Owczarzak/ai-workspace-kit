@@ -55,7 +55,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { appendFileSync, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { basename, delimiter, dirname, isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { borrowLocalFiles, budgetProblem, buildReport, bucketE2e, canonicalRoot, cleanCiLog, e2eCommand, handoffPath, handoffProblems, isProtectedBranch, planExcerpt, preflight, projectCommands, recordBaseline, setStep, stackSection, withStackSection, writeEvidence, writeFactoryText, writeReport } from './factory-guard.mjs';
+import { borrowLocalFiles, budgetProblem, buildReport, bucketE2e, canonicalRoot, cleanCiLog, e2eCommand, handoffPath, handoffProblems, isProtectedBranch, planExcerpt, preflight, projectCommands, recordBaseline, setStep, stackSection, whenText, withStackSection, writeEvidence, writeFactoryText, writeReport } from './factory-guard.mjs';
 import { loadWorkflowConfig } from './workflow-config.mjs';
 import { designPairs, designWarnings, filesRead, listImages, onlyFilter, parseDesignLine, parseScreenshotsLine, verifyReview } from './design-guard.mjs';
 import { SPEC_FILE, connectSources, exportDesignReferences, extraNodesFor, missingDesignNodes, parseNodesLine, parseSourcesLine, readSavedSpec, saveSpec, scopeSpec, specSummary, whyNotCovered } from './figma-spec.mjs';
@@ -562,6 +562,7 @@ export function prFacts({ root, state, ids, baseline = {}, agentsText = '', e2eO
     const notChecked = review.match(/^Not checked:?[ \t]*([\s\S]*?)(?=^\s*Blocking:|$(?![\s\S]))/im)?.[1] ?? '';
     gaps.push(...notChecked.split(/\r?\n/).map((line) => line.trim().replace(/^[-*]\s*/, '')).filter(Boolean).map((line) => `${label}Not checked by the reviewer: ${line}`));
     gaps.push(...(bucket.leftBugs ?? []).map((line) => `${label}Left after ${MAX_FIX_ROUNDS} fix rounds (not blocking, not fixed): ${line}`));
+    gaps.push(...(bucket.leftOut ?? []).map((file) => `${label}Not committed, because git tracks the file although .gitignore lists it: ${file}`));
   gaps.push(...(bucket.preExisting ?? []).map((line) => `${label}In code this change did not touch (not fixed): ${line.replace(/^(?:\d+\.|[-*])\s*/, '')}`));
     gaps.push(...handoffSection(handoff, 'Notes').filter((line) => /instruction|untrusted/i.test(line)).map((line) => `${label}Text that tried to give orders: ${line}`));
     // A question the plan's Decision policy settled (autonomous run): the owner did not decide it, so the owner reads it here.
@@ -660,7 +661,11 @@ export function loadOrchestratorConfig(root) {
   // Off by default ("mcp"): the sources step is unchanged.
   const sourcesVia = data?.sourcesVia;
   if (sourcesVia !== undefined && !['rest', 'mcp'].includes(sourcesVia)) problems.push('.claude/orchestrator.json, "sourcesVia" must be "rest" or "mcp" (the default).');
-  return { workers, limits, autonomy: autonomy === 'full' ? 'full' : 'off', carryLocalFiles: data?.carryLocalFiles === true, commitDesignSources: data?.commitDesignSources === true, sourcesVia: sourcesVia === 'rest' ? 'rest' : 'mcp', reuseSources: data?.reuseSources !== false, supervisor: data?.supervisor !== false, budgetUsd: Number(budgetUsd) > 0 ? Number(budgetUsd) : null, problems };
+  // `"ports": [4173]`: the ports of the project's preview and test servers. After a worker time-out, what still listens there
+  // and started after the worker is stopped.
+  const ports = data?.ports ?? [];
+  if (!Array.isArray(ports) || !ports.every((port) => Number.isInteger(port) && port > 0 && port < 65536)) problems.push('.claude/orchestrator.json, "ports" must be a list of port numbers, like [4173].');
+  return { workers, limits, ports: Array.isArray(ports) ? ports.filter(Number.isInteger) : [], autonomy: autonomy === 'full' ? 'full' : 'off',carryLocalFiles: data?.carryLocalFiles === true, commitDesignSources: data?.commitDesignSources === true, sourcesVia: sourcesVia === 'rest' ? 'rest' : 'mcp', reuseSources: data?.reuseSources !== false, supervisor: data?.supervisor !== false, budgetUsd: Number(budgetUsd) > 0 ? Number(budgetUsd) : null, problems };
 }
 
 // ---- Clean start -----------------------------------------------------------------------------------------------
@@ -1250,6 +1255,64 @@ function treeFingerprint(root) {
 
 // ---- Workers ---------------------------------------------------------------------------------------------------
 
+/**
+ * Ends a process and everything it started. Killing only the process itself leaves test runners and preview servers running
+ * (round 6). Windows follows the parent links while the process is still alive; elsewhere a worker leads its own process group.
+ */
+function killTree(pid) {
+  if (!pid) return;
+  if (process.platform === 'win32') {
+    spawnSync('taskkill', ['/PID', String(pid), '/T', '/F'], { windowsHide: true });
+    return;
+  }
+  for (const target of [-pid, pid]) {
+    try {
+      process.kill(target, 'SIGKILL');
+      return;
+    } catch {
+      // Not a group leader, or already gone.
+    }
+  }
+}
+
+/** The processes listening on a TCP port, each with the time it started (null when unknown). Null when this cannot be asked. */
+function portHolders(port) {
+  if (process.platform === 'win32') {
+    const script = `Get-NetTCPConnection -State Listen -LocalPort ${port} -ErrorAction SilentlyContinue | Select-Object -ExpandProperty OwningProcess -Unique | ForEach-Object { $s = (Get-Process -Id $_ -ErrorAction SilentlyContinue).StartTime; if ($s) { "$_ $($s.ToUniversalTime().ToString('o'))" } else { "$_ ?" } }`;
+    const found = spawnSync('powershell', ['-NoProfile', '-NonInteractive', '-Command', script], { encoding: 'utf8', windowsHide: true, timeout: 60000 });
+    if (found.error) return null;
+    return found.stdout.split(/\r?\n/).filter(Boolean).map((line) => {
+      const [pid, at] = line.trim().split(' ');
+      return { pid: Number(pid), started: Date.parse(at) || null };
+    });
+  }
+  const found = spawnSync('lsof', ['-nP', '-t', `-iTCP:${port}`, '-sTCP:LISTEN'], { encoding: 'utf8', timeout: 60000 });
+  if (found.error) return null;
+  return found.stdout.split(/\s+/).filter(Boolean).map((text) => {
+    // etime is [[days-]hours:]minutes:seconds, on Linux and macOS alike.
+    const parts = spawnSync('ps', ['-o', 'etime=', '-p', text], { encoding: 'utf8' }).stdout?.trim().split(/[-:]/).map(Number) ?? [];
+    const [seconds, minutes = 0, hours = 0, days = 0] = parts.reverse();
+    return { pid: Number(text), started: parts.length >= 2 ? Date.now() - (((days * 24 + hours) * 60 + minutes) * 60 + seconds) * 1000 : null };
+  });
+}
+
+/**
+ * After a worker time-out: stops what still listens on the project's listed ports and started after the worker did. Anything
+ * older (a server the user runs) is only named. Returns the lines to print.
+ */
+function freePorts(ports, since) {
+  return ports.flatMap((port) => {
+    const holders = portHolders(port);
+    if (holders === null) return [`Port ${port} could not be checked on this system.`];
+    return holders.map(({ pid, started }) => {
+      // A second of slack: process start times are not exact to the millisecond.
+      if (pid === process.pid || started === null || started < since - 1000) return `Port ${port}: process ${pid} holds it and did not start with this worker, so it was not stopped.`;
+      killTree(pid);
+      return `Port ${port}: process ${pid}, left behind by the worker, was stopped.`;
+    });
+  });
+}
+
 /** Starts one worker as a fresh process (no shell) and waits for it, with a time limit. Never throws. */
 function runWorker({ root, args, timeoutSeconds, env = {}, maxOutputChars = DEFAULT_LIMITS.maxOutputChars }) {
   return new Promise((resolve) => {
@@ -1263,6 +1326,8 @@ function runWorker({ root, args, timeoutSeconds, env = {}, maxOutputChars = DEFA
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      clearTimeout(giveUp);
+      for (const [signal, forward] of forwards) process.removeListener(signal, forward);
       resolve({ exit, timedOut, output: output + extra, seconds: Math.round((Date.now() - started) / 100) / 10, startTokens });
     };
     const watchStart = (chunk) => {
@@ -1280,16 +1345,37 @@ function runWorker({ root, args, timeoutSeconds, env = {}, maxOutputChars = DEFA
       }
     };
     let child;
+    let giveUp;
+    const forwards = [];
     const timer = setTimeout(() => {
       timedOut = true;
-      child?.kill();
+      killTree(child?.pid);
+      // A process that got away from the tree can still hold the output pipes: the run does not wait for it.
+      giveUp = setTimeout(() => {
+        child?.stdout?.destroy();
+        child?.stderr?.destroy();
+        finish(1);
+      }, 5000);
     }, timeoutSeconds * 1000);
+    // Outside Windows the worker has its own process group, so a Ctrl+C or a kill of the driver is passed on to it.
+    const ownGroup = process.platform !== 'win32';
     try {
       // The worker gets the driver's environment plus the `env` of its config (which wins on a name both have).
-      child = spawn(args[0], args.slice(1), { cwd: root, env: { ...process.env, ...env }, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
+      child = spawn(args[0], args.slice(1), { cwd: root, env: { ...process.env, ...env }, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, detached: ownGroup });
     } catch (error) {
       finish(1, String(error.message));
       return;
+    }
+    if (ownGroup) {
+      for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) {
+        const forward = () => {
+          killTree(child.pid);
+          process.removeListener(signal, forward);
+          process.kill(process.pid, signal);
+        };
+        forwards.push([signal, forward]);
+        process.on(signal, forward);
+      }
     }
     const keep = (chunk) => {
       output = (output + chunk).slice(-maxOutputChars);
@@ -1316,8 +1402,11 @@ export async function runFactory({ root, env = process.env, out = console.log, p
     // The user's yes to push covers one push: a fix needs its own when factory.pushConfirm is ask.
     let approved = pushApproved;
     const recoveriesUsed = new Map();
+    // Only the first pass is a new start: a repair or a CI fix of this process keeps its own reports.
+    let newStart = true;
     for (;;) {
-      const result = await run({ root, env, out, pushApproved: approved, sourcesOnly, ghCommand, ciWaitMs, ciTimeoutMs });
+      const result = await run({ root, env, out, pushApproved: approved, sourcesOnly, ghCommand, ciWaitMs, ciTimeoutMs, newStart });
+      newStart = false;
       if (result.status === 'stopped' && await recoverFromStop({ root, out, result, use: recoveriesUsed, run: recoveryRun })) continue;
       if (result.status === 'stopped' && await superviseStop({ root, env, out, result, use: recoveriesUsed })) continue;
       // A stop report of an earlier start of this run is not true of a run that finished.
@@ -1328,11 +1417,31 @@ export async function runFactory({ root, env = process.env, out = console.log, p
   } catch (error) {
     writeReport(root, { reason: `The driver hit an unexpected error: ${error.message}`, details: String(error.stack ?? '') });
     out(`Stopped: the driver hit an unexpected error: ${error.message}`);
+    out(`Time: ${whenText(new Date())}`);
     return { status: 'stopped', reason: error.message };
   }
 }
 
-async function run({ root, env, out, pushApproved, sourcesOnly = false, ghCommand, ciWaitMs, ciTimeoutMs }) {
+/**
+ * A new start says when and why the run stopped last, and removes the old stop reports, so none of them reads as the state
+ * of this run. The newest one stays as report.stale.md.
+ */
+function setOldStopReportsAside(root, out) {
+  const file = (name) => join(root, FACTORY_DIR, name);
+  const last = ['report.md', 'report.recovered.md']
+    .filter((name) => existsSync(file(name)))
+    .map((name) => {
+      const text = readFileSync(file(name), 'utf8');
+      return { text, time: Date.parse(text.match(/^Time: (\S+)/m)?.[1] ?? '') || 0, reason: text.match(/^Reason: (.*)$/m)?.[1] ?? 'no reason written' };
+    })
+    .sort((a, b) => b.time - a.time)[0];
+  for (const name of ['report.md', 'report.recovered.md', 'report.stale.md']) rmSync(file(name), { force: true });
+  if (!last) return;
+  writeFactoryText(file('report.stale.md'), last.text);
+  out(`The last stop${last.time ? ` was at ${whenText(new Date(last.time))}` : ''}: ${last.reason}`);
+}
+
+async function run({ root, env, out, pushApproved, sourcesOnly = false, ghCommand, ciWaitMs, ciTimeoutMs, newStart = false }) {
   const settings = loadWorkflowConfig(root, env);
   const control = (name) => settings.controls[name].value;
   const orchestrator = loadOrchestratorConfig(root);
@@ -1379,6 +1488,8 @@ async function run({ root, env, out, pushApproved, sourcesOnly = false, ghComman
     for (const problem of problems) out(`problem: ${problem}`);
     return { status: 'not-ready', problems };
   }
+  if (newStart) setOldStopReportsAside(root, out);
+  out(`Time: ${whenText(new Date())}`);
 
   const todo = [...pre.buckets];
   for (const [id, bucket] of inProgress) if (!todo.some((item) => item.id === id)) todo.unshift({ id, name: bucket.name });
@@ -1421,6 +1532,7 @@ async function run({ root, env, out, pushApproved, sourcesOnly = false, ghComman
     writeFactoryText(join(root, FACTORY_DIR, 'report.md'), buildReport({ reason, state: { attempts: state.ciAttempts ?? {} }, details: `${next}\n\n${details}`.trim() }));
     out(`Stopped: ${reason}`);
     out(`Report: ${join(FACTORY_DIR, 'report.md')}`);
+    out(`Time: ${whenText(new Date())}`);
     return { status: 'stopped', reason };
   };
 
@@ -1791,7 +1903,9 @@ async function run({ root, env, out, pushApproved, sourcesOnly = false, ghComman
       // The budget of the whole run is checked before every worker starts: a run stops at its cap, not after it.
       const overBudget = budgetProblem(root, orchestrator.budgetUsd);
       if (overBudget) return { hard: true, reason: overBudget, details: '' };
-      const result = await runWorker({ root, args, timeoutSeconds: worker.timeoutSeconds, env: { ...clean.env, ...worker.env }, maxOutputChars: orchestrator.limits.maxOutputChars });
+      const workerStarted = Date.now();
+  const result = await runWorker({ root, args, timeoutSeconds: worker.timeoutSeconds, env: { ...clean.env, ...worker.env }, maxOutputChars: orchestrator.limits.maxOutputChars });
+  if (result.timedOut) for (const line of freePorts(orchestrator.ports ?? [], workerStarted)) out(line);
       const logFile = join(root, FACTORY_DIR, 'logs', `${String(id).replace(/[^\w.-]+/g, '-')}-${role}-${number}.log`);
       mkdirSync(dirname(logFile), { recursive: true });
       writeFileSync(logFile, result.output);
@@ -1879,7 +1993,14 @@ async function run({ root, env, out, pushApproved, sourcesOnly = false, ghComman
     // The plan row and the staging come before the review: the review record is tied to the staged content, which must be
     // exactly what is committed.
     const stageBucket = () => {
-      const files = bucketFiles(root, state.untrackedAtStart ?? []);
+      const changed = bucketFiles(root, state.untrackedAtStart ?? []);
+      // A file the project tracks although its .gitignore lists it is a local setting as a rule (round 6: an edited
+      // .claude/orchestrator.json): it stays out of the bucket's commit. `git add` refuses it outright when its folder is ignored.
+      const ignoredTracked = new Set(git(root, ['ls-files', '-z', '--cached', '--ignored', '--exclude-standard']).stdout.split('\0').filter(Boolean));
+      const leftOut = changed.map((file) => file.replaceAll('\\', '/')).filter((file) => file !== 'PLAN.md' && ignoredTracked.has(file));
+      const files = changed.filter((file) => !leftOut.includes(file.replaceAll('\\', '/')));
+      if (leftOut.length && leftOut.join() !== entry.leftOut?.join()) out(`Bucket ${id}: changed but not committed, because git tracks ${leftOut.length === 1 ? 'this file' : 'these files'} although .gitignore lists ${leftOut.length === 1 ? 'it' : 'them'}: ${leftOut.join(', ')}. If the change belongs to the bucket, commit it yourself.`);
+      entry.leftOut = leftOut;
       // A CI fix leaves the plan row as it is: the bucket was marked done with its first commit.
       const planNow = readFileSync(join(root, 'PLAN.md'), 'utf8');
       const marked = entry.ciFix ? planNow : markBucketDone(planNow, id, `built by the driver, ${files.length} file${files.length === 1 ? '' : 's'}`);

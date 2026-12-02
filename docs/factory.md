@@ -193,6 +193,14 @@ branches, or a fix that leaves a failure exactly as it was, stops the run. Each 
 Verification and Known gaps sections from what it ran and found, so none of them is dropped or invented. Worker settings and other tools:
 [other-tools-checklist.md](other-tools-checklist.md).
 
+A file that git tracks although `.gitignore` lists it is a local setting as a rule: the driver leaves it out of the
+bucket's commit, says so, and lists it under Known gaps; a change to it does not stop the next start either. A worker
+that runs past its time limit is ended with everything it started (`taskkill /T` on Windows, its process group
+elsewhere). `"ports": [4173]` in `.claude/orchestrator.json` names the ports of your preview and test servers: after a
+time-out, what still listens there and started after the worker is stopped, and anything older is only named. A new
+start prints when and why the run stopped last, keeps that report as `report.stale.md` and removes the older ones; times
+are shown in local time and in UTC.
+
 ## Unattended runs (autonomous mode)
 
 A run can go from the approved plan to the pull requests without anyone answering a question. The plan carries a

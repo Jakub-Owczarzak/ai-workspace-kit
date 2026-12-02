@@ -98,7 +98,7 @@ the fixer first (once, for that bucket), then runs the bucket's checks and revie
 supervisor says `needs the owner`. At most 2 calls per run, each capped at 1.5 dollars and counted in the run's cost. It is on
 unless `"supervisor": false` is set. When its fix is something a script could repeat, it writes a "Proposed recovery" to
 `.claude/factory/supervisor/proposals.md`: that is how the table grows. The manager (`/wk-run-factory`) follows the same
-procedure, written in section 4 of its skill. A stop report of an earlier start is moved to `report.stale.md` when the run finishes.
+procedure, written in section 4 of its skill. A new start names the last stop and moves its report to `report.stale.md`.
 
 **The first pull request targets the default branch, so the branch the run started on is not pushed.** A stack whose first pull request
 targets a side branch folds into that branch when it is merged from the bottom up, and nothing reaches `main` (seen in round 5). The commits of

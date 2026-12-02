@@ -521,9 +521,18 @@ export function resetState(root) {
 
 // ---- The stop report ------------------------------------------------------------------------------------------
 
+/** A date as the clock of this machine shows it: "2026-12-02 08:22:52". */
+const localTime = (date) => {
+  const two = (number) => String(number).padStart(2, '0');
+  return `${date.getFullYear()}-${two(date.getMonth() + 1)}-${two(date.getDate())} ${two(date.getHours())}:${two(date.getMinutes())}:${two(date.getSeconds())}`;
+};
+
+/** A moment in local time and in UTC: the usage records are in UTC, and an hour between the two misled two reads (round 6). */
+export const whenText = (date) => `${localTime(date)} local, ${date.toISOString().slice(0, 19)}Z UTC`;
+
 /** Markdown for the user when the factory stops: why, what was tried, and the last real output. */
 export function buildReport({ reason, state = { attempts: {} }, details = '', now = new Date() }) {
-  const lines = ['# Factory stopped', '', `Time: ${now.toISOString()}`, `Reason: ${reason}`, ''];
+  const lines = ['# Factory stopped', '', `Time: ${now.toISOString()} (local ${localTime(now)})`, `Reason: ${reason}`, ''];
   lines.push('## CI fix attempts used');
   const keys = Object.keys(state.attempts ?? {});
   if (keys.length === 0) lines.push('- none');
@@ -680,7 +689,12 @@ export function preflight(root, { env = process.env, run } = {}) {
   });
   // A change to a tracked file is somebody's unfinished work and stops the run. A file git does not know (`??`) is a stray:
   // the script never stages what was untracked at the start, so it cannot end up in a bucket's commit. It is listed, not a stop.
-  const foreign = outside.filter((line) => !line.startsWith('??')).map((line) => line.slice(3).trim());
+  // A file git tracks although .gitignore lists it is never added to a bucket's commit, so an unstaged change to it does not
+  // stop the run either.
+  const ignoredTracked = new Set(ask('git', ['ls-files', '-z', '--cached', '--ignored', '--exclude-standard']).stdout.split('\0').filter(Boolean));
+  const local = outside.filter((line) => line.startsWith(' ') && ignoredTracked.has(line.slice(3).trim()));
+  const foreign = outside.filter((line) => !line.startsWith('??') && !local.includes(line)).map((line) => line.slice(3).trim());
+  if (local.length) notes.push(`Changed files that git tracks although .gitignore lists them: ${local.map((line) => line.slice(3).trim()).join(', ')}. They are not committed.`);
   const strays = outside.filter((line) => line.startsWith('??')).map((line) => line.slice(3).trim());
   if (foreign.length) {
     const shown = foreign.slice(0, 5).join(', ') + (foreign.length > 5 ? `, and ${foreign.length - 5} more` : '');
