@@ -216,6 +216,10 @@ default 1200) and leaves its whole output in `.claude/factory/logs/<bucket>-chec
 bucket the supervisor is asked for the cause and a split. The preflight warns about a pending bucket with far more numbered
 steps and design nodes than any finished one.
 
+It also warns about a file, folder or function in backticks on a pending bucket's "Steps" that the code does not have,
+unless a step marks it as new ("new", "create", "add"). Names written in plain prose are not checked. The design checks
+compare each table's column set and scroll width with its node in `design/figma-spec.json`, not only the screenshots.
+
 ## Unattended runs (autonomous mode)
 
 A run can go from the approved plan to the pull requests without anyone answering a question. The plan carries a

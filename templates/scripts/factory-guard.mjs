@@ -173,6 +173,44 @@ export function sizeNotes(planText, buckets = parseBucketMap(planText)) {
     .map((bucket) => `Bucket ${bucket.id} (${bucket.name}) looks larger than any finished bucket (${size(bucket)} steps and design nodes against ${largest} at most). Consider a split, or a "Time limit:" line; this is only a warning.`);
 }
 
+const CODE_FILE = /^[\w@.()[\]/-]+\.(?:[cm]?[jt]sx?|json|py|go|rs|java|kt|swift|css|scss|vue|svelte|rb|php|cs|ya?ml)$/;
+const CODE_FOLDER = /^[\w@.()[\]-]+(?:\/[\w@.()[\]-]+)*\/$/;
+// A call (`name()`), or a camelCase name: other words in backticks are too often not names in the code.
+const CODE_NAME = /^(?:[A-Za-z_$][\w$]*\(\)|[a-z]+[A-Z][\w$]*)$/;
+const MARKED_NEW = /\b(?:new|create[sd]?|adds?|added)\b/i;
+
+/**
+ * Names in backticks in the "Steps" of a pending bucket that the project does not have and no step marks as new: a plan
+ * that asks to change what is not there makes the builder ask, or build it twice. A note only, because a plan has other
+ * words in backticks too. `known` is `{ files, mentions(name) }`.
+ */
+export function planNameNotes(planText, buckets, known) {
+  const lines = String(planText ?? '').split(/\r?\n/);
+  const stepsOf = (bucket) => {
+    const block = findBucketBlock(lines, bucket.id);
+    if (!block) return [];
+    const body = lines.slice(block.start, block.end);
+    const at = body.findIndex((line) => /^\s*[-*]?\s*(?:\*\*)?Steps\b/i.test(line));
+    if (at === -1) return [];
+    let end = at + 1;
+    while (end < body.length && !/^(?:[-*]\s+(?:\*\*)?[A-Z][\w ]*:|\*\*)/.test(body[end])) end += 1;
+    // One piece per step: "marked new" holds for the step it is written in.
+    return body.slice(at, end).join('\n').split(/(?:^|\s)(?=\d{1,2}[.)]\s)|\n/m).filter(Boolean);
+  };
+  const names = (step) => [...step.matchAll(/`([^`\s]+)`/g)].map((match) => match[1].replaceAll('\\', '/').replace(/^\.\//, ''));
+  const planned = buckets.flatMap((bucket) => stepsOf(bucket).filter((step) => MARKED_NEW.test(step)).flatMap(names));
+  const exists = (name) => {
+    if (CODE_FOLDER.test(name)) return known.files.some((file) => `/${file}`.includes(`/${name}`));
+    if (CODE_FILE.test(name)) return known.files.some((file) => `/${file}`.endsWith(`/${name}`));
+    if (CODE_NAME.test(name)) return known.mentions(name.replace(/\(\)$/, ''));
+    return true;
+  };
+  return buckets.filter((bucket) => bucket.pending).flatMap((bucket) => {
+    const missing = [...new Set(stepsOf(bucket).flatMap(names).filter((name) => !planned.includes(name) && !exists(name)))];
+    return missing.length ? [`Bucket ${bucket.id} (${bucket.name}): its Steps name what the code does not have: ${missing.map((name) => `\`${name}\``).join(', ')}. Correct the plan, or write "new" in the step that creates it; this is only a warning.`] : [];
+  });
+}
+
 export function bucketPlanProblems(planText, buckets =parseBucketMap(planText).filter((bucket) => bucket.pending)) {
   const lines = String(planText ?? '').split(/\r?\n/);
   const problems = [];
@@ -695,6 +733,10 @@ export function preflight(root, { env = process.env, run } = {}) {
       problems.push(...bucketPlanProblems(planText, result.buckets));
       if (result.e2e !== 'off') notes.push(...journeyNotes(planText, result.buckets));
       notes.push(...conventionsNotes(planText), ...sizeNotes(planText));
+      const tracked = ask('git', ['ls-files', '-z']);
+      const files = tracked.status === 0 ? tracked.stdout.split('\0').filter(Boolean) : [];
+      // The plan and the documents name things too, so only the other files count as having a name.
+      if (files.length) notes.push(...planNameNotes(planText, result.buckets, { files, mentions: (name) => ask('git', ['grep', '-q', '-w', '-F', '-e', name, '--', '.', ':(exclude)*.md']).status === 0 }));
     }
   }
 
