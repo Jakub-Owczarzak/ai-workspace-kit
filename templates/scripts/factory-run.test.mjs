@@ -2,7 +2,7 @@
 // The driver is tested with FAKE workers: small node scripts that run as real child processes (so spawning, time limits,
 // handoff files and git are real) but never call a model. A scenario file says what each worker call does.
 import assert from 'node:assert/strict';
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
@@ -88,6 +88,20 @@ const prompt = fs.readFileSync(promptFile, 'utf8');
 fs.appendFileSync(path.join(dir, 'calls.jsonl'), JSON.stringify({ bucket, role, n, promptChars: prompt.length, prompt, cwd: process.cwd(), argv: process.argv.slice(2), testVar: process.env.FACTORY_TEST_VAR ?? null, cleanEnv: process.env.CLAUDE_CODE_DISABLE_CLAUDE_MDS ?? null, openCodeConfig: process.env.OPENCODE_CONFIG_CONTENT ?? null }) + '\\n');
 const step = scenario[bucket + ':' + role + ':' + n] ?? scenario[bucket + ':' + role] ?? scenario.default ?? {};
 if (step.firstTurnTokens) console.log(JSON.stringify({ type: 'assistant', message: { usage: { input_tokens: 2, cache_creation_input_tokens: step.firstTurnTokens - 2, cache_read_input_tokens: 0, output_tokens: 5 } } }));
+// A child the worker starts through a shell, keeping its output pipes (as a test runner does); it leaves its process id
+// next to the scenario. Through a shell, because Windows already ends a direct node child together with its node parent.
+if (step.spawnChild) {
+  const { spawn } = await import('node:child_process');
+  const script = path.join(dir, 'child.cjs');
+  fs.writeFileSync(script, "require('node:fs').writeFileSync(require('node:path').join(__dirname, 'child.pid'), String(process.pid)); setTimeout(() => {}, 30000);");
+  spawn('"' + process.execPath + '" "' + script + '"', { shell: true, stdio: 'inherit' });
+}
+// A server left behind: a middle process starts it and ends, so no process tree leads from the worker to it any more.
+if (step.orphanServer) {
+  const server = "require('node:net').createServer().listen(" + step.orphanServer + ", '127.0.0.1', () => require('node:fs').writeFileSync(" + JSON.stringify(path.join(dir, 'server.pid')) + ", String(process.pid))); setTimeout(() => process.exit(), 60000);";
+  const middle = "require('node:child_process').spawn(process.execPath, ['-e', " + JSON.stringify(server) + "], { detached: true, stdio: 'ignore' }).unref();";
+  execFileSync(process.execPath, ['-e', middle]);
+}
 if (step.sleepMs) await new Promise((resolve) => setTimeout(resolve, step.sleepMs));
 const writes = step.writes ?? (role === 'builder' ? { [bucket + '.txt']: 'built ' + bucket } : {});
 for (const [file, text] of Object.entries(writes)) fs.writeFileSync(file, text);
@@ -122,7 +136,7 @@ afterEach(() => {
 const git = (root, ...args) => execFileSync('git', args, { cwd: root, encoding: 'utf8' }).trim();
 
 /** A git project with a two-bucket plan, a project check, the builder template and a worker config. */
-function makeProject({ names = ['Alpha', 'Beta'], scenario = {}, worker = {}, withWorker = true, agents = true, review = null, gateScript = true, limits = { maxAttempts: 1 }, extraWorkers = {} } = {}) {
+function makeProject({ names = ['Alpha', 'Beta'], scenario = {}, worker = {}, withWorker = true, agents = true, review = null, gateScript = true, limits = { maxAttempts: 1 }, extraWorkers = {}, settings = {} } = {}) {
   const base = mkdtempSync(join(tmpdir(), 'factory-run-'));
   roots.push(base);
   const root = join(base, 'project');
@@ -155,7 +169,7 @@ function makeProject({ names = ['Alpha', 'Beta'], scenario = {}, worker = {}, wi
     if (review) workers.reviewer = { ...workers.builder, command: review.same ? command : [...command, '--reviewer'], ...review.worker };
     // `limits` defaults to one builder attempt here, so a test sees one failure as one stop; the retry tests ask for more.
     for (const [role, extra] of Object.entries(extraWorkers)) workers[role] = { ...workers.builder, ...extra };
-    writeFileSync(join(root, '.claude', 'orchestrator.json'), JSON.stringify({ workers, limits, supervisor: false }, null, 2));
+    writeFileSync(join(root, '.claude', 'orchestrator.json'), JSON.stringify({ workers, limits, supervisor: false, ...settings }, null, 2));
   }
   git(root, 'init', '-q', '-b', 'main');
   git(root, 'config', 'user.email', 'test@example.invalid');
@@ -209,6 +223,84 @@ describe('commit step: a file that is tracked and git-ignored', () => {
     const result = await project.run();
     assert.equal(result.status, 'done', `${JSON.stringify(result)}\n${project.output.join('\n')}`);
     assert.ok(!filesOfBucket(project.root, 1).includes('local/settings.json'));
+  });
+});
+
+describe('a worker time-out ends the whole process tree', () => {
+  const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  const alive = (pid) => {
+    try {
+      process.kill(pid, 0);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  const gone = async (pid) => {
+    for (let tries = 0; tries < 50 && alive(pid); tries += 1) await pause(100);
+    return !alive(pid);
+  };
+  const pidIn = (project, name) => Number(readFileSync(join(dirname(project.root), 'outside', name), 'utf8'));
+  const stopProcess = (pid) => {
+    try {
+      process.kill(pid);
+    } catch {
+      // Already gone.
+    }
+  };
+  const freePort = () => new Promise((resolve) => {
+    const server = createServer().listen(0, '127.0.0.1', () => {
+      const { port } = server.address();
+      server.close(() => resolve(port));
+    });
+  });
+
+  it('stops the children of the worker too, and does not wait for them', async () => {
+    const project = makeProject({ names: ['Alpha'], scenario: { '1:builder': { spawnChild: true, sleepMs: 60000 } }, worker: { timeoutSeconds: 4 } });
+    const started = Date.now();
+    const result = await project.run();
+    const child = pidIn(project, 'child.pid');
+    try {
+      assert.equal(result.status, 'stopped');
+      assert.ok(await gone(child), 'the child of the worker is gone');
+      assert.ok(Date.now() - started < 20000, 'the run did not wait for the child');
+    } finally {
+      stopProcess(child);
+    }
+  });
+
+  it('frees a listed port from a process left behind by the worker', async () => {
+    const port = await freePort();
+    const project = makeProject({ names: ['Alpha'], scenario: { '1:builder': { orphanServer: port, sleepMs: 60000 } }, worker: { timeoutSeconds: 6 }, settings: { ports: [port] } });
+    const result = await project.run();
+    const server = pidIn(project, 'server.pid');
+    try {
+      assert.equal(result.status, 'stopped');
+      assert.ok(await gone(server), `the left-over server is gone\n${project.output.join('\n')}`);
+      assert.ok(project.output.some((line) => line.includes(String(port)) && /stopped/.test(line)), project.output.join('\n'));
+    } finally {
+      stopProcess(server);
+    }
+  });
+
+  it('leaves a process that held a listed port before the worker started, and names it', async () => {
+    const port = await freePort();
+    const own = spawn(process.execPath, ['-e', `require('node:net').createServer().listen(${port}, '127.0.0.1', () => console.log('up')); setTimeout(() => process.exit(), 60000);`], { stdio: ['ignore', 'pipe', 'ignore'] });
+    try {
+      await new Promise((resolve) => own.stdout.once('data', resolve));
+      await pause(2500);
+      const project = makeProject({ names: ['Alpha'], scenario: { '1:builder': { sleepMs: 60000 } }, worker: { timeoutSeconds: 3 }, settings: { ports: [port] } });
+      await project.run();
+      assert.ok(alive(own.pid), 'a process the worker did not start is not stopped');
+      assert.ok(project.output.some((line) => line.includes(String(port)) && line.includes(String(own.pid)) && /not stopped/.test(line)), project.output.join('\n'));
+    } finally {
+      own.kill();
+    }
+  });
+
+  it('refuses a port list that is not a list of port numbers', () => {
+    const project = makeProject({ settings: { ports: ['4174'] } });
+    assert.match(loadOrchestratorConfig(project.root).problems.join('\n'), /"ports" must be/);
   });
 });
 

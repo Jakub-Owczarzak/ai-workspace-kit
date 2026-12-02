@@ -661,7 +661,11 @@ export function loadOrchestratorConfig(root) {
   // Off by default ("mcp"): the sources step is unchanged.
   const sourcesVia = data?.sourcesVia;
   if (sourcesVia !== undefined && !['rest', 'mcp'].includes(sourcesVia)) problems.push('.claude/orchestrator.json, "sourcesVia" must be "rest" or "mcp" (the default).');
-  return { workers, limits, autonomy: autonomy === 'full' ? 'full' : 'off', carryLocalFiles: data?.carryLocalFiles === true, commitDesignSources: data?.commitDesignSources === true, sourcesVia: sourcesVia === 'rest' ? 'rest' : 'mcp', reuseSources: data?.reuseSources !== false, supervisor: data?.supervisor !== false, budgetUsd: Number(budgetUsd) > 0 ? Number(budgetUsd) : null, problems };
+  // `"ports": [4173]`: the ports of the project's preview and test servers. After a worker time-out, what still listens there
+  // and started after the worker is stopped.
+  const ports = data?.ports ?? [];
+  if (!Array.isArray(ports) || !ports.every((port) => Number.isInteger(port) && port > 0 && port < 65536)) problems.push('.claude/orchestrator.json, "ports" must be a list of port numbers, like [4173].');
+  return { workers, limits, ports: Array.isArray(ports) ? ports.filter(Number.isInteger) : [], autonomy: autonomy === 'full' ? 'full' : 'off',carryLocalFiles: data?.carryLocalFiles === true, commitDesignSources: data?.commitDesignSources === true, sourcesVia: sourcesVia === 'rest' ? 'rest' : 'mcp', reuseSources: data?.reuseSources !== false, supervisor: data?.supervisor !== false, budgetUsd: Number(budgetUsd) > 0 ? Number(budgetUsd) : null, problems };
 }
 
 // ---- Clean start -----------------------------------------------------------------------------------------------
@@ -1251,6 +1255,64 @@ function treeFingerprint(root) {
 
 // ---- Workers ---------------------------------------------------------------------------------------------------
 
+/**
+ * Ends a process and everything it started. Killing only the process itself leaves test runners and preview servers running
+ * (round 6). Windows follows the parent links while the process is still alive; elsewhere a worker leads its own process group.
+ */
+function killTree(pid) {
+  if (!pid) return;
+  if (process.platform === 'win32') {
+    spawnSync('taskkill', ['/PID', String(pid), '/T', '/F'], { windowsHide: true });
+    return;
+  }
+  for (const target of [-pid, pid]) {
+    try {
+      process.kill(target, 'SIGKILL');
+      return;
+    } catch {
+      // Not a group leader, or already gone.
+    }
+  }
+}
+
+/** The processes listening on a TCP port, each with the time it started (null when unknown). Null when this cannot be asked. */
+function portHolders(port) {
+  if (process.platform === 'win32') {
+    const script = `Get-NetTCPConnection -State Listen -LocalPort ${port} -ErrorAction SilentlyContinue | Select-Object -ExpandProperty OwningProcess -Unique | ForEach-Object { $s = (Get-Process -Id $_ -ErrorAction SilentlyContinue).StartTime; if ($s) { "$_ $($s.ToUniversalTime().ToString('o'))" } else { "$_ ?" } }`;
+    const found = spawnSync('powershell', ['-NoProfile', '-NonInteractive', '-Command', script], { encoding: 'utf8', windowsHide: true, timeout: 60000 });
+    if (found.error) return null;
+    return found.stdout.split(/\r?\n/).filter(Boolean).map((line) => {
+      const [pid, at] = line.trim().split(' ');
+      return { pid: Number(pid), started: Date.parse(at) || null };
+    });
+  }
+  const found = spawnSync('lsof', ['-nP', '-t', `-iTCP:${port}`, '-sTCP:LISTEN'], { encoding: 'utf8', timeout: 60000 });
+  if (found.error) return null;
+  return found.stdout.split(/\s+/).filter(Boolean).map((text) => {
+    // etime is [[days-]hours:]minutes:seconds, on Linux and macOS alike.
+    const parts = spawnSync('ps', ['-o', 'etime=', '-p', text], { encoding: 'utf8' }).stdout?.trim().split(/[-:]/).map(Number) ?? [];
+    const [seconds, minutes = 0, hours = 0, days = 0] = parts.reverse();
+    return { pid: Number(text), started: parts.length >= 2 ? Date.now() - (((days * 24 + hours) * 60 + minutes) * 60 + seconds) * 1000 : null };
+  });
+}
+
+/**
+ * After a worker time-out: stops what still listens on the project's listed ports and started after the worker did. Anything
+ * older (a server the user runs) is only named. Returns the lines to print.
+ */
+function freePorts(ports, since) {
+  return ports.flatMap((port) => {
+    const holders = portHolders(port);
+    if (holders === null) return [`Port ${port} could not be checked on this system.`];
+    return holders.map(({ pid, started }) => {
+      // A second of slack: process start times are not exact to the millisecond.
+      if (pid === process.pid || started === null || started < since - 1000) return `Port ${port}: process ${pid} holds it and did not start with this worker, so it was not stopped.`;
+      killTree(pid);
+      return `Port ${port}: process ${pid}, left behind by the worker, was stopped.`;
+    });
+  });
+}
+
 /** Starts one worker as a fresh process (no shell) and waits for it, with a time limit. Never throws. */
 function runWorker({ root, args, timeoutSeconds, env = {}, maxOutputChars = DEFAULT_LIMITS.maxOutputChars }) {
   return new Promise((resolve) => {
@@ -1264,6 +1326,8 @@ function runWorker({ root, args, timeoutSeconds, env = {}, maxOutputChars = DEFA
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      clearTimeout(giveUp);
+      for (const [signal, forward] of forwards) process.removeListener(signal, forward);
       resolve({ exit, timedOut, output: output + extra, seconds: Math.round((Date.now() - started) / 100) / 10, startTokens });
     };
     const watchStart = (chunk) => {
@@ -1281,16 +1345,37 @@ function runWorker({ root, args, timeoutSeconds, env = {}, maxOutputChars = DEFA
       }
     };
     let child;
+    let giveUp;
+    const forwards = [];
     const timer = setTimeout(() => {
       timedOut = true;
-      child?.kill();
+      killTree(child?.pid);
+      // A process that got away from the tree can still hold the output pipes: the run does not wait for it.
+      giveUp = setTimeout(() => {
+        child?.stdout?.destroy();
+        child?.stderr?.destroy();
+        finish(1);
+      }, 5000);
     }, timeoutSeconds * 1000);
+    // Outside Windows the worker has its own process group, so a Ctrl+C or a kill of the driver is passed on to it.
+    const ownGroup = process.platform !== 'win32';
     try {
       // The worker gets the driver's environment plus the `env` of its config (which wins on a name both have).
-      child = spawn(args[0], args.slice(1), { cwd: root, env: { ...process.env, ...env }, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
+      child = spawn(args[0], args.slice(1), { cwd: root, env: { ...process.env, ...env }, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, detached: ownGroup });
     } catch (error) {
       finish(1, String(error.message));
       return;
+    }
+    if (ownGroup) {
+      for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) {
+        const forward = () => {
+          killTree(child.pid);
+          process.removeListener(signal, forward);
+          process.kill(process.pid, signal);
+        };
+        forwards.push([signal, forward]);
+        process.on(signal, forward);
+      }
     }
     const keep = (chunk) => {
       output = (output + chunk).slice(-maxOutputChars);
@@ -1792,7 +1877,9 @@ async function run({ root, env, out, pushApproved, sourcesOnly = false, ghComman
       // The budget of the whole run is checked before every worker starts: a run stops at its cap, not after it.
       const overBudget = budgetProblem(root, orchestrator.budgetUsd);
       if (overBudget) return { hard: true, reason: overBudget, details: '' };
-      const result = await runWorker({ root, args, timeoutSeconds: worker.timeoutSeconds, env: { ...clean.env, ...worker.env }, maxOutputChars: orchestrator.limits.maxOutputChars });
+      const workerStarted = Date.now();
+  const result = await runWorker({ root, args, timeoutSeconds: worker.timeoutSeconds, env: { ...clean.env, ...worker.env }, maxOutputChars: orchestrator.limits.maxOutputChars });
+  if (result.timedOut) for (const line of freePorts(orchestrator.ports ?? [], workerStarted)) out(line);
       const logFile = join(root, FACTORY_DIR, 'logs', `${String(id).replace(/[^\w.-]+/g, '-')}-${role}-${number}.log`);
       mkdirSync(dirname(logFile), { recursive: true });
       writeFileSync(logFile, result.output);
