@@ -479,6 +479,66 @@ export function intentAnchorText(planText) {
   return lines.slice(start, end).join('\n').trimEnd();
 }
 
+/** The commands the run itself checks for every bucket: those in backticks on a "Layout check:" line of the Intent Anchor. */
+export function layoutCommands(planText) {
+  const lines = intentAnchorText(planText).split('\n').filter((text) => /^[ \t]*(?:[-*][ \t]*)?(?:\*\*)?Layout check\b/i.test(text));
+  return lines.flatMap((text) => [...text.matchAll(/`([^`\n]+)`/g)].map((match) => match[1].trim())).filter((text) => RUNNER.test(text));
+}
+
+// Where projects write how they are laid out. A clean start loads no CLAUDE.md, and nothing loads a README, so the script
+// puts the sections that matter into the prompt.
+const CONVENTION_FILES = ['CLAUDE.md', join('.claude', 'CLAUDE.md'), 'AGENTS.md', 'README.md'];
+const CONVENTION_TITLE = /\b(?:conventions?|structure|architecture|where a new file goes)\b/i;
+const MAX_CONVENTION_CHARS = 6000;
+
+/** The conventions and structure sections of a Markdown text: a `#` heading or a bold title line, down to the next one. */
+function conventionSections(text) {
+  const found = [];
+  let level = 0; // 0: outside a wanted section; 7: inside one that a bold line started.
+  let fenced = false;
+  for (const line of String(text).split(/\r?\n/)) {
+    if (/^\s*```/.test(line)) fenced = !fenced;
+    const heading = fenced ? null : line.match(/^(#{1,6})\s+(.*)$/);
+    const bold = fenced ? null : line.match(/^\*\*([^*]+)\*\*/);
+    const title = heading?.[2] ?? bold?.[1];
+    if (title !== undefined) {
+      const depth = heading ? heading[1].length : 7;
+      if (level && depth <= level) level = 0;
+      if (!level && CONVENTION_TITLE.test(title)) level = depth;
+    }
+    if (level) found.push(line);
+  }
+  return found.join('\n').trim();
+}
+
+/** `{ sections: [{ file, text }], unread: [file] }`: what the project files say about conventions, and the files without such a section. */
+export function projectConventions(root) {
+  const sections = [];
+  const unread = [];
+  let room = MAX_CONVENTION_CHARS;
+  for (const file of CONVENTION_FILES) {
+    if (!existsSync(join(root, file))) continue;
+    const name = file.replaceAll('\\', '/');
+    const text = conventionSections(readFileSync(join(root, file), 'utf8'));
+    if (!text || room <= 0) {
+      unread.push(name);
+      continue;
+    }
+    sections.push({ file: name, text: text.length > room ? `${text.slice(0, room)}\n(cut here: read ${name} for the rest)` : text });
+    room -= text.length;
+  }
+  return { sections, unread };
+}
+
+const conventionsBlock = ({ sections, unread }, role) => [
+  '## Project conventions',
+  '',
+  ...(sections.length
+    ? [role === 'reviewer' ? 'A new or moved file, or a new module, that breaks one of these is a [bug] finding of this bucket.' : 'Follow these when you add, move or change files.', '', ...sections.flatMap(({ file, text }) => [`From ${file}:`, '', text, ''])]
+    : ['No project file (CLAUDE.md, AGENTS.md, README.md) has a section about conventions or structure: follow the pattern of the neighbouring files.', '']),
+  ...(unread.length ? [`These files exist and may hold more rules about the code; look there before you decide where a new file goes: ${unread.join(', ')}.`, ''] : []),
+];
+
 /** The platform an e2e output says is missing, or null. */
 export function missingPlatform(output) {
   for (const [pattern, name] of PLATFORM_MISSING) if (pattern.test(String(output ?? ''))) return name;
@@ -1511,7 +1571,14 @@ async function run({ root, env, out, pushApproved, sourcesOnly = false, ghComman
     recordBaseline(root);
     // Files the baseline checks left untracked (build output, caches) are not any bucket's: never staged, named at the end.
     state.untrackedAtStart = git(root, ['ls-files', '--others', '--exclude-standard']).stdout.split(/\r?\n/).filter(Boolean);
+    // As with the other checks, what already fails before the run is not any bucket's fault.
+    state.layoutFailsAtStart = layoutCommands(planText).filter((command) => spawnSync(command, { cwd: root, shell: true, encoding: 'utf8', timeout: 600000 }).status !== 0);
+    for (const command of state.layoutFailsAtStart) out(`note: the Layout check \`${command}\` already fails before the run, so its failure sends no bucket back. Make it check only new or changed files.`);
   }
+  const conventions = projectConventions(root);
+  out(conventions.sections.length
+    ? `note: project conventions are taken from ${conventions.sections.map((section) => section.file).join(', ')}.`
+    : 'note: no conventions or structure section in CLAUDE.md, AGENTS.md or README.md; the workers are told to follow the neighbouring files.');
   let baseline = {};
   try {
     baseline = JSON.parse(readFileSync(join(root, FACTORY_DIR, 'baseline.json'), 'utf8'));
@@ -1806,6 +1873,7 @@ async function run({ root, env, out, pushApproved, sourcesOnly = false, ghComman
     const editedTests = () => lines(git(root, ['diff', '--cached', '--name-status'])).filter((line) => /^[MR]/.test(line)).map((line) => line.split('\t').at(-1)).filter((file) => TEST_FILE.test(file));
     const reviewChecklist = () => [
       verify.line ? `\n\nThe bucket's "Verify by" line: ${verify.line}\nThe script ran ${verify.commands.length ? `these commands from it, and they passed: ${verify.commands.map((command) => `\`${command}\``).join(', ')}` : 'no command from it'}. Check every other item of that line yourself (read the code, run read-only commands). An item about what the product does or how the code is (a screen, a behaviour, a file) that is not met is a blocking finding. An item about what the builder had to show or report (a test seen failing first, an output or count to report) is checked against the handoff's evidence; when the handoff gives none, write it as a [nit] marked "unverified", not as a blocking finding, because nobody can prove it after the fact. An item you cannot check with the tools you have (a visual comparison, a screenshot, a real device or browser) is not "not met": write it as a [nit] marked "unverified", and say what you did check instead (for example the structure, text and values against the design through its tools).` : '',
+      layoutCommands(planText).length ? `\n\nThe plan's "Layout check" (${layoutCommands(planText).map((command) => `\`${command}\``).join(', ')}) is run by the script${state.layoutFailsAtStart?.length ? `; ${state.layoutFailsAtStart.map((command) => `\`${command}\``).join(', ')} already failed before the run, so check by reading that this bucket adds no new violation` : ' and passed: look for layout rules it cannot check'}.` : '',
       entry.shots?.length ? `\n\nScreenshots of the end-to-end test of this bucket (open one or two and check they show what the bucket promised; one that does not is a blocking finding):\n${entry.shots.map((file) => `- ${file}`).join('\n')}` : '',
       designText(),
       designFeedback ? `\n\nYour previous report was sent back by the script because:\n${designFeedback}\nReview the change again, this time opening and comparing every pair, and write the whole report again.` : '',
@@ -1870,6 +1938,7 @@ async function run({ root, env, out, pushApproved, sourcesOnly = false, ghComman
         '',
         // The numbers the script saved from the design tool: the one place a worker takes a design's numbers from.
         ...(role !== 'writer' && savedSources ? ['## Exact design values (saved from the design tool before the run)', '', savedSources, ''] : []),
+        ...(role === 'writer' || role === 'sources' ? [] : conventionsBlock(projectConventions(root), role)),
         // The Intent Anchor first: the goal, constraints and anything that holds for every bucket (a design source, a file key).
         // Without it a worker knows only its own bucket and has to ask for what the plan already says.
         '## The plan for this bucket',
@@ -2044,7 +2113,7 @@ async function run({ root, env, out, pushApproved, sourcesOnly = false, ghComman
           git(root, ['checkout', 'HEAD', '--', 'CHANGELOG.md']);
           out(`Bucket ${id}: CHANGELOG.md was changed by a worker; put back to its committed text, because the commit hook writes the entry.`);
         }
-        const verdict = assess({ root, handoff, agentsText, baseline, planText, id, e2eOn, skip: state.untrackedAtStart ?? [], only: [...(designLine?.only ?? []), ...parseScreenshotsLine(planExcerpt(planText, id))] });
+        const verdict = assess({ root, handoff, agentsText, baseline, planText, id, e2eOn, skip: state.untrackedAtStart ?? [], layoutFailsAtStart: state.layoutFailsAtStart ?? [], only:[...(designLine?.only ?? []), ...parseScreenshotsLine(planExcerpt(planText, id))] });
         // The platform is missing (or the e2e command is): nothing a worker can fix, and the build is fine, so the next run
         // checks again from here instead of building the bucket afresh.
         if (verdict.kind === 'halt') return stop(`Bucket ${id}: ${verdict.reason}`, verdict.details, 'What to do next: provide what is named above, then start `node scripts/factory-run.mjs` again. It runs the checks and the end-to-end test of this bucket again; the build is kept.');
@@ -2475,7 +2544,7 @@ export async function watchCi({ root, state, control, host, out, ciWaitMs = 6000
  * The script's own verdict on a bucket after a worker call: `ok`, `blocked` (the worker asked a question), `fix` (send a
  * fixer the text) or `stop` (nothing a worker can fix).
  */
-function assess({ root, handoff, agentsText, baseline, planText, id, e2eOn, skip = [], only = [] }) {
+function assess({ root, handoff, agentsText, baseline, planText, id, e2eOn, skip = [], only = [], layoutFailsAtStart = [] }) {
   if (!existsSync(handoff)) return { kind: 'stop', reason: `the worker finished without writing its handoff file (${handoff}).`, details: '' };
   const text = readFileSync(handoff, 'utf8');
   const blocked = text.match(/^Status:\s*blocked:?\s*(.*)$/im);
@@ -2519,6 +2588,16 @@ function assess({ root, handoff, agentsText, baseline, planText, id, e2eOn, skip
     const output = `${result.stdout ?? ''}${result.stderr ?? ''}`;
     ran.push({ name: `verify by: ${command}`, command, exit, tail: tailOf(output), preExisting: false });
     if (exit !== 0) failing.push({ command: `${command} (from "Verify by")`, exit, output });
+  }
+  for (const command of layoutCommands(planText)) {
+    if (failing.length) break;
+    if (already.has(command) || verifyBy(planExcerpt(planText, id)).commands.includes(command)) continue;
+    const result = spawnSync(command, { cwd: root, shell: true, encoding: 'utf8', timeout: 600000 });
+    const exit = result.status ?? 1;
+    const output = `${result.stdout ?? ''}${result.stderr ?? ''}`;
+    const preExisting = exit !== 0 && layoutFailsAtStart.includes(command);
+    ran.push({ name: `layout check: ${command}`, command, exit, tail: tailOf(output), preExisting });
+    if (exit !== 0 && !preExisting) failing.push({ command: `${command} (from "Layout check")`, exit, output });
   }
   if (failing.length) {
     const body = failing.map((item) => `$ ${item.command}  (exit ${item.exit})\n${cleanCiLog(item.output, { lines: 40 })}`).join('\n\n');

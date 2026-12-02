@@ -147,6 +147,14 @@ export function journeyNotes(planText, buckets = []) {
   return notes;
 }
 
+/** A note when the Intent Anchor names no conventions: the workers then have only what the project files say. */
+export function conventionsNotes(planText) {
+  const anchor = String(planText ?? '').match(/^##\s+Intent Anchor\s*$([\s\S]*?)(?=^##\s|(?![\s\S]))/im);
+  const line = anchor?.[1].match(/^[ \t]*(?:[-*][ \t]*)?(?:\*\*)?Conventions\b[:* \t]*(.*)$/im);
+  if (!anchor || (line && !/^<.*>$/.test(line[1].trim()))) return [];
+  return ['The Intent Anchor has no "Conventions" line (where new files go, how a component or module is laid out). Add one, and "Layout check:" with a command when a script or lint rule can check it.'];
+}
+
 export function bucketPlanProblems(planText, buckets =parseBucketMap(planText).filter((bucket) => bucket.pending)) {
   const lines = String(planText ?? '').split(/\r?\n/);
   const problems = [];
@@ -668,6 +676,7 @@ export function preflight(root, { env = process.env, run } = {}) {
         .map((bucket) => ({ ...bucket, e2e: bucketE2e(planText, bucket.id) }));
       problems.push(...bucketPlanProblems(planText, result.buckets));
       if (result.e2e !== 'off') notes.push(...journeyNotes(planText, result.buckets));
+      notes.push(...conventionsNotes(planText));
     }
   }
 

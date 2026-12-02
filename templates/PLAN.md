@@ -11,6 +11,10 @@ the current bucket's "Done when") to check a change against what was agreed.
 **Entry point** (for a project with screens: the route or screen a user opens first, and how they get from it to the work of this plan; delete when there is no UI)
 - <for example: `/` is the home screen; Strategies is reached from the tab bar>
 
+**Conventions:** <where new files go and how a component or module is laid out, or the file and section that say it>
+
+**Layout check:** <optional: a command in backticks that fails when a layout rule is broken; a factory run runs it for every bucket; delete when there is none>
+
 **Success criteria**
 - <observable>
 

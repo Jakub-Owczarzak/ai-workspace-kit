@@ -1703,6 +1703,58 @@ describe('recovery: a second run after each kind of stop', () => {
   });
 });
 
+describe('project conventions reach the workers', () => {
+  const put = (project, files) => {
+    for (const [file, text] of Object.entries(files)) writeFileSync(join(project.root, file), text);
+    git(project.root, 'add', '-A');
+    git(project.root, 'commit', '-q', '-m', 'conventions');
+  };
+  const withLayoutLine = (project) => {
+    const plan = readFileSync(join(project.root, 'PLAN.md'), 'utf8').replace('**Goal:** Build the demo.', '**Goal:** Build the demo.\n\n**Layout check:** `node layout.mjs`');
+    put(project, { 'PLAN.md': plan, 'layout.mjs': 'import { existsSync } from \'node:fs\';\nif (existsSync(\'LOOSE\')) { console.log(\'layout: LOOSE is a loose file\'); process.exit(1); }\n' });
+  };
+
+  it('puts the convention sections of the project files into the builder and the reviewer prompt', async () => {
+    const project = makeProject({ names: ['Alpha'], review: {} });
+    put(project, {
+      'AGENTS.md': '# Demo\n\n**Conventions**\n- Every component folder has an index file.\n\n**Known quirks**\n- QUIRK-LINE\n\n## Commands\n\n```\nnode check.mjs   # test\n```\n',
+      'README.md': '# Demo\n\n## Project structure\n\n```\n# src/ holds the code\n```\n### Features\n- one folder per feature\n\n## License\nLICENSE-LINE\n',
+      'CLAUDE.md': '@AGENTS.md\n',
+    });
+    assert.equal((await project.run({ env: { ...ENV, REVIEW_MODE: 'advisory' } })).status, 'done', project.output.join('\n'));
+    for (const role of ['builder', 'reviewer']) {
+      const { prompt } = project.calls().find((call) => call.role === role);
+      assert.match(prompt, /## Project conventions[\s\S]*Every component folder has an index file[\s\S]*src\/ holds the code[\s\S]*one folder per feature/, role);
+      assert.match(prompt, /CLAUDE\.md/, role);
+      assert.doesNotMatch(prompt, /QUIRK-LINE|LICENSE-LINE/, role);
+    }
+  });
+
+  it('says so when no project file has such a section', async () => {
+    const project = makeProject({ names: ['Alpha'] });
+    assert.equal((await project.run()).status, 'done', project.output.join('\n'));
+    assert.match(project.calls()[0].prompt, /## Project conventions[\s\S]*No project file[\s\S]*neighbouring files/);
+    assert.ok(project.output.some((line) => /no conventions or structure section/i.test(line)), project.output.join('\n'));
+  });
+
+  it('runs the Layout check of the Intent Anchor for a bucket, and a failure goes to a fixer', async () => {
+    const project = makeProject({ names: ['Alpha'], scenario: { '1:builder:1': { writes: { LOOSE: 'x', '1.txt': 'built 1' } }, '1:fixer:1': { removes: ['LOOSE'] } } });
+    withLayoutLine(project);
+    assert.equal((await project.run()).status, 'done', project.output.join('\n'));
+    const fixer = project.calls().find((call) => call.role === 'fixer');
+    assert.match(fixer.prompt, /node layout\.mjs \(from "Layout check"\)[\s\S]*LOOSE is a loose file/);
+  });
+
+  it('does not send a bucket back for a Layout check that failed before the run, and says so', async () => {
+    const project = makeProject({ names: ['Alpha'] });
+    put(project, { LOOSE: 'old' });
+    withLayoutLine(project);
+    assert.equal((await project.run()).status, 'done', project.output.join('\n'));
+    assert.deepEqual(project.calls().map((call) => call.role), ['builder']);
+    assert.ok(project.output.some((line) => /already fails before the run/.test(line)), project.output.join('\n'));
+  });
+});
+
 describe('the changelog entry', () => {
   it('makes an entry the user set unique per bucket, because the changelog step refuses a repeated entry', async () => {
     const project = makeProject();
