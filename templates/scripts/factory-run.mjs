@@ -55,9 +55,9 @@ import { spawn, spawnSync } from 'node:child_process';
 import { appendFileSync, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { basename, delimiter, dirname, isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { borrowLocalFiles, budgetProblem, buildReport, bucketE2e, canonicalRoot, cleanCiLog, e2eCommand, handoffPath, handoffProblems, isProtectedBranch, planExcerpt, preflight, projectCommands, recordBaseline, setStep, stackSection, whenText, withStackSection, writeEvidence, writeFactoryText, writeReport } from './factory-guard.mjs';
+import { borrowLocalFiles, budgetProblem, budgetWarning, buildReport, bucketE2e, canonicalRoot, cleanCiLog, e2eCommand, handoffPath, handoffProblems, isProtectedBranch, planExcerpt, preflight, projectCommands, recordBaseline, setStep, stackSection, whenText, withStackSection, writeEvidence, writeFactoryText, writeReport } from './factory-guard.mjs';
 import { loadWorkflowConfig } from './workflow-config.mjs';
-import { designPairs, designWarnings, filesRead, listImages, onlyFilter, parseDesignLine, parseScreenshotsLine, verifyReview } from './design-guard.mjs';
+import { copiedScreenshots, designPairs, designWarnings, filesRead, listImages, onlyFilter, parseDesignLine, parseScreenshotsLine, verifyReview } from './design-guard.mjs';
 import { SPEC_FILE, connectSources, exportDesignReferences, extraNodesFor, missingDesignNodes, parseNodesLine, parseSourcesLine, readSavedSpec, saveSpec, scopeSpec, specSummary, whyNotCovered } from './figma-spec.mjs';
 import { makeAutonomous, usageLimitIn, usageLimitStop } from './autonomy.mjs';
 import { CAPTURE_DIR, MAX_DEPTH, MAX_FOLLOW_UPS, MAX_TRIES, SAVED_DIR, captureResult, childPlan, ensureExcluded, iconsInSources, iconsMissingFromPlan, isSparse, loadSources, publishCaptures, retrievalPrompt, reuseSources, validateCapture, writeCapture } from './mcp-capture.mjs';
@@ -278,9 +278,9 @@ export function supervisorPrompt({ reason, report, root }) {
  * Hands a stop that no repair knows to the supervisor worker. Returns true when it says the cause is fixed and the run should start
  * again; false leaves the run stopped, with the supervisor's diagnosis in .claude/factory/supervisor/. `use` counts the calls.
  */
-export async function superviseStop({ root, env = process.env, out, result, use }) {
+export async function superviseStop({ root, env = process.env, out, result, use, budgetUsd }) {
   if (isOwnersStop(result.reason)) return false;
-  const orchestrator = loadOrchestratorConfig(root);
+  const orchestrator = withBudgetFlag(loadOrchestratorConfig(root), budgetUsd);
   const settings = loadWorkflowConfig(root, env);
   const control = (name) => settings.controls[name].value;
   // "supervisor": false in orchestrator.json is the older switch and still turns it off.
@@ -1508,7 +1508,7 @@ function runWorker({ root, args, timeoutSeconds, env = {}, maxOutputChars = DEFA
  * Builds every pending bucket of PLAN.md in local mode. Returns `{ status, problems?, reason?, built? }` where status is
  * `done`, `stopped` (a report was written) or `not-ready` (nothing was changed). `out(line)` prints progress.
  */
-export async function runFactory({ root, env = process.env, out = console.log, pushApproved = false, sourcesOnly = false, ghCommand = ['gh'], ciWaitMs = 60000, ciTimeoutMs = 3600000, recoveryRun = spawnSync }) {
+export async function runFactory({ root, env = process.env, out = console.log, pushApproved = false, sourcesOnly = false, ghCommand = ['gh'], ciWaitMs = 60000, ciTimeoutMs = 3600000, recoveryRun = spawnSync, budgetUsd }) {
   try {
     // A red CI run sends the bucket back through fix, checks, review and commit (status `ci-fix`), then the run goes on.
     // The user's yes to push covers one push: a fix needs its own when factory.pushConfirm is ask.
@@ -1516,11 +1516,12 @@ export async function runFactory({ root, env = process.env, out = console.log, p
     const recoveriesUsed = new Map();
     // Only the first pass is a new start: a repair or a CI fix of this process keeps its own reports.
     let newStart = true;
+    const warned = new Set();
     for (;;) {
-      const result = await run({ root, env, out, pushApproved: approved, sourcesOnly, ghCommand, ciWaitMs, ciTimeoutMs, newStart });
+      const result = await run({ root, env, out, pushApproved: approved, sourcesOnly, ghCommand, ciWaitMs, ciTimeoutMs, newStart, budgetUsd, warned });
       newStart = false;
       if (result.status === 'stopped' && await recoverFromStop({ root, out, result, use: recoveriesUsed, run: recoveryRun })) continue;
-      if (result.status === 'stopped' && await superviseStop({ root, env, out, result, use: recoveriesUsed })) continue;
+      if (result.status === 'stopped' && await superviseStop({ root, env, out, result, use: recoveriesUsed, budgetUsd })) continue;
       // A stop report of an earlier start of this run is not true of a run that finished.
       if (result.status === 'done') moveStopReport(root, 'report.stale.md');
       if (result.status !== 'ci-fix') return result;
@@ -1553,10 +1554,17 @@ function setOldStopReportsAside(root, out) {
   out(`The last stop${last.time ? ` was at ${whenText(new Date(last.time))}` : ''}: ${last.reason}`);
 }
 
-async function run({ root, env, out, pushApproved, sourcesOnly = false, ghCommand, ciWaitMs, ciTimeoutMs, newStart = false }) {
+/** The orchestrator settings, with the budget of `--budget` in place of "budgetUsd" when the flag was given. */
+function withBudgetFlag(orchestrator, budgetUsd) {
+  if (budgetUsd === undefined) return orchestrator;
+  if (!(Number(budgetUsd) > 0)) return { ...orchestrator, problems: [...orchestrator.problems, '--budget must be a number of dollars above 0.'] };
+  return { ...orchestrator, budgetUsd: Number(budgetUsd) };
+}
+
+async function run({ root, env, out, pushApproved, sourcesOnly = false, ghCommand, ciWaitMs, ciTimeoutMs, newStart = false, budgetUsd, warned = new Set() }) {
   const settings = loadWorkflowConfig(root, env);
   const control = (name) => settings.controls[name].value;
-  const orchestrator = loadOrchestratorConfig(root);
+  const orchestrator = withBudgetFlag(loadOrchestratorConfig(root), budgetUsd);
     // The saved design values are build inputs that every worker searches on disk, not part of the product: they are kept out of git
     // (.git/info/exclude: local, nothing tracked changes, no commit) unless the owner asks to commit them ("commitDesignSources": true).
     const keepOutOfGit = (patterns) => {
@@ -2047,6 +2055,11 @@ async function run({ root, env, out, pushApproved, sourcesOnly = false, ghComman
       // The budget of the whole run is checked before every worker starts: a run stops at its cap, not after it.
       const overBudget = budgetProblem(root, orchestrator.budgetUsd);
       if (overBudget) return { hard: true, reason: overBudget, details: '' };
+      const nearBudget = budgetWarning(root, orchestrator.budgetUsd);
+      if (nearBudget && !warned.has('budget')) {
+        warned.add('budget');
+        out(nearBudget);
+      }
       const workerStarted = Date.now();
       const result = await runWorker({ root, args, timeoutSeconds: limit.seconds, env: { ...clean.env, ...worker.env }, maxOutputChars: orchestrator.limits.maxOutputChars });
   if (result.timedOut) for (const line of freePorts(orchestrator.ports ?? [], workerStarted)) out(line);
@@ -2701,6 +2714,8 @@ async function assess({ root, handoff, agentsText, baseline, planText, id, e2eOn
     // A bucket that names none keeps them all, as before.
     const everyPng = existsSync(outDir) ? readdirSync(outDir).filter((file) => /\.png$/i.test(file)) : [];
     const pngs = only.length ? everyPng.filter(onlyFilter(only)) : everyPng;
+    const copied = copiedScreenshots(outDir, pngs);
+    if (copied.length) return finish({ kind: 'fix', summary: 'a screenshot was copied under the name of another viewport', text: copied.join('\n') });
     if (pngs.length) mkdirSync(shotsDir, { recursive: true });
     for (const file of pngs) copyFileSync(join(outDir, file), join(shotsDir, file));
     ranE2e = command;
@@ -2729,7 +2744,8 @@ async function assess({ root, handoff, agentsText, baseline, planText, id, e2eOn
 // ---- Command line ----------------------------------------------------------------------------------------------
 
 /**
- * `--root <dir>` (default: the current folder) and `--local`: run in local mode this once, whatever factory.mode says
+ * `--root <dir>` (default: the current folder), `--budget <dollars>` (the cap of this start, in place of "budgetUsd") and
+ * `--local`: run in local mode this once, whatever factory.mode says
  * (the same as FACTORY_MODE=local, without setting a variable, which some permission setups refuse). `--sources-only` reads and
  * saves the design sources (the Sources line, .claude/sources.json) and builds nothing.
  */
@@ -2738,7 +2754,14 @@ export function parseArgs(argv, env = process.env) {
   // The folder as the file system spells it: on Windows `c:/Users/x` and `C:/Users/x` are one folder, but a tool that loads a module
   // under both spellings (vitest does) runs it twice and every test file fails to collect.
   const root = canonicalRoot(at !== -1 && argv[at + 1] ? argv[at + 1] : process.cwd());
-  return { root, env: argv.includes('--local') ? { ...env, FACTORY_MODE: 'local' } : env, pushApproved: argv.includes('--push-approved'), sourcesOnly: argv.includes('--sources-only') };
+  const budget = argv.indexOf('--budget');
+  return {
+    root,
+    env: argv.includes('--local') ? { ...env, FACTORY_MODE: 'local' } : env,
+    pushApproved: argv.includes('--push-approved'),
+    sourcesOnly: argv.includes('--sources-only'),
+    ...(budget === -1 ? {} : { budgetUsd: Number(argv[budget + 1]) }),
+  };
 }
 
 async function main(argv) {

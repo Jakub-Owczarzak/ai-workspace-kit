@@ -837,7 +837,7 @@ describe('runCost, budgetProblem and status: the cost of a run and where it stan
       assert.equal(budgetProblem(root, 0), '');
       assert.equal(budgetProblem(root, 'many'), '');
       assert.equal(budgetProblem(root, 5), '', 'below the budget');
-      assert.match(budgetProblem(root, 2.25), /^Budget: this run has cost \$2\.25, which reaches its budget of \$2\.25 \(budgetUsd\)\. Nothing more was started\.$/);
+      assert.match(budgetProblem(root, 2.25), /^Budget: this run has cost \$2\.25, which reaches its budget of \$2\.25 \(budgetUsd\)\. Nothing more was started\. To go on, raise "budgetUsd" in \.claude\/orchestrator\.json or start the script again with --budget <dollars>\.$/);
       assert.match(budgetProblem(root, 2), /cost \$2\.25, which reaches its budget of \$2\.00/);
     }, { files: usageFile([{ role: 'sources', usage: { cost: 2 } }, { role: 'manager', usage: { cost: 0.25 } }]) });
   });

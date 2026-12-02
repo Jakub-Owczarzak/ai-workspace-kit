@@ -62,7 +62,7 @@ import { copyFileSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync,
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { loadWorkflowConfig } from './workflow-config.mjs';
-import { parseDesignLine } from './design-guard.mjs';
+import { copiedScreenshots, parseDesignLine } from './design-guard.mjs';
 
 const FACTORY_DIR = join('.claude', 'factory');
 
@@ -624,6 +624,26 @@ function realRunner(root) {
 }
 
 /**
+ * The buckets that will run e2e tests: those still to build and those the driver is in the middle of. The driver marks a row
+ * `done` before the review and the commit, so a bucket sent back to its builder is no longer pending in the plan (round 6).
+ * `none` is the middle of the note for when there is no such bucket; it names the finished ones that are marked.
+ */
+export function e2eBucketNote(root, planText, buckets) {
+  let inProgress = [];
+  try {
+    const driver = JSON.parse(readFileSync(join(root, FACTORY_DIR, 'driver-state.json'), 'utf8'));
+    inProgress = Object.entries(driver.buckets ?? {}).filter(([, bucket]) => bucket.step && bucket.step !== 'done').map(([id]) => id);
+  } catch {
+    // No driver state: only the plan says what there is to build.
+  }
+  const resumed = inProgress.filter((id) => !buckets.some((bucket) => bucket.id === id) && bucketE2e(planText, id)).map((id) => ({ id, e2e: true }));
+  const wanted = [...resumed, ...buckets.filter((bucket) => bucket.e2e)];
+  const finished = parseBucketMap(planText).filter((bucket) => !bucket.pending && bucketE2e(planText, bucket.id)).map((bucket) => bucket.id);
+  const none = finished.length ? `but no bucket that is still to build is marked E2E: yes (marked, with a row that says done: ${finished.join(', ')})` : 'but no bucket is marked E2E: yes';
+  return { wanted, none };
+}
+
+/**
  * What the e2e settings mean for this run. A bucket marked `E2E: yes` needs `tests.e2e` on and an e2e command in
  * AGENTS.md; otherwise it is a problem (tests.e2e on) or a note that nothing will run (tests.e2e off).
  */
@@ -636,13 +656,19 @@ function checkE2e(root, result) {
     // No AGENTS.md: there is no e2e command, which is reported below only when it is needed.
   }
   result.e2eCommand = e2eCommand(agentsText);
-  const wanted = result.buckets.filter((bucket) => bucket.e2e);
+  let planText = '';
+  try {
+    planText = readFileSync(join(root, 'PLAN.md'), 'utf8');
+  } catch {
+    // No plan: reported by the caller.
+  }
+  const { wanted, none } = e2eBucketNote(root, planText, result.buckets);
   const names = wanted.map((bucket) => bucket.id).join(', ');
   const subject = `${wanted.length === 1 ? 'Bucket' : 'Buckets'} ${names} ${wanted.length === 1 ? 'is' : 'are'}`;
   if (result.e2e === 'off') {
     if (wanted.length) notes.push(`${subject} marked E2E: yes, but tests.e2e is off, so no e2e tests will run and no screenshots will be taken.`);
   } else if (wanted.length === 0) {
-    notes.push(`tests.e2e is ${result.e2e}, but no bucket is marked E2E: yes, so no e2e tests will run.`);
+    notes.push(`tests.e2e is ${result.e2e}, ${none}, so no e2e tests will run.`);
   } else if (!result.e2eCommand) {
     problems.push(`${subject} marked E2E: yes and tests.e2e is ${result.e2e}, but AGENTS.md has no e2e command. Add a line ending "# e2e" to its Commands block (the e2e-tests skill sets this up).`);
   } else {
@@ -1005,7 +1031,15 @@ export function budgetProblem(root, budgetUsd) {
   const budget = Number(budgetUsd);
   if (!(budget > 0)) return '';
   const { total } = runCost(root);
-  return total >= budget ? `Budget: this run has cost $${total.toFixed(2)}, which reaches its budget of $${budget.toFixed(2)} (budgetUsd). Nothing more was started.` : '';
+  return total >= budget ? `Budget: this run has cost $${total.toFixed(2)}, which reaches its budget of $${budget.toFixed(2)} (budgetUsd). Nothing more was started. To go on, raise "budgetUsd" in .claude/orchestrator.json or start the script again with --budget <dollars>.` : '';
+}
+
+/** A warning once the run has cost 80 percent of its budget but not yet all of it, or ''. */
+export function budgetWarning(root, budgetUsd) {
+  const budget = Number(budgetUsd);
+  if (!(budget > 0)) return '';
+  const { total } = runCost(root);
+  return total >= budget * 0.8 && total < budget ? `Warning: this run has cost $${total.toFixed(2)}, ${Math.floor((total / budget) * 100)}% of its budget of $${budget.toFixed(2)}.` : '';
 }
 
 /**
@@ -1259,11 +1293,13 @@ export function verifyBucket(root, bucket, { e2e = false, run = defaultRun, time
       if (result.exit === 0 && existsSync(outDir)) {
         const target = join(root, FACTORY_DIR, 'shots', safeId(bucket));
         mkdirSync(target, { recursive: true });
-        for (const file of readdirSync(outDir)) {
-          if (!/\.png$/i.test(file)) continue;
+        const pngs = readdirSync(outDir).filter((file) => /\.png$/i.test(file));
+        for (const file of pngs) {
           copyFileSync(join(outDir, file), join(target, file));
           shots += 1;
         }
+        const copied = copiedScreenshots(outDir, pngs);
+        if (copied.length) results.push({ name: 'screenshots', command: '(compare the files)', exit: 1, tail: copied.join('\n'), preExisting: false });
       }
     }
   }

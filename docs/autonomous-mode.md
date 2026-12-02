@@ -129,8 +129,10 @@ a `Decision:`. After the sources are saved, the driver also lists the icons the 
 
 - **A budget for the whole run.** The cost of a run is summed from `.claude/factory/usage.jsonl` (the sources step and every worker and
   manager session). With `"budgetUsd": 20` in `.claude/orchestrator.json` the driver starts no worker, and no source call, once the run
-  has cost that much, and says how to go on. `node scripts/factory-manager.mjs --total-budget 20` limits each session to what is left of
+  has cost that much, and says how to go on. At 80 percent it warns once. `node scripts/factory-run.mjs --budget 30` sets the cap for one
+  start without editing the file. `node scripts/factory-manager.mjs --total-budget 20` limits each session to what is left of
   the budget and starts none when under $0.50 is left (exit code 3). Each worker and each manager session keeps its own cap too.
+- **Copied screenshots.** Verification fails when files named for two viewports hold the same picture, byte for byte.
 - **`status [--json]`** shows where a run stands from what is on disk, with nothing started and no model: each bucket (handoff written,
   verified), the cost so far against the budget, the manager sessions, the last activity and a stop report if there is one.
 - **`pr-check --bucket <id> --body-file <file|-> [--stack]`** checks a bucket's pull request text before it is opened: the Verification and
