@@ -55,6 +55,10 @@ design and the written spec (a README, the plan text, a code comment) is only a 
   id, layer name or text) and compare. A number in the code that differs from the saved value is a blocking finding that names
   the file, the saved value and the code line. A written number (a README, the plan) that differs from a saved value is only a
   note: the saved value decides, so it is not a `[spec-conflict]`.
+- **Check the structure, not only the picture.** A screenshot shows only what fits. For every table or scrolling row,
+  compare its column set (names, order, count) and its scroll width with the children and the width of the design node in
+  `design/figma-spec.json`. A designed column that is missing, or a table that should scroll sideways and does not, is a
+  blocking finding.
 - **When the written spec and an image disagree**, or two written rules disagree (text says "always dark" and the light
   reference shows light), and no saved value settles it, do not choose and do not follow the text: report a blocking finding
   tagged `[spec-conflict]` that names both statements with their `file:line`. The user decides.
