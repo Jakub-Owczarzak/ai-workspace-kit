@@ -101,7 +101,10 @@ bucket whose e2e test also runs at web width is not stopped by the web shots), a
 2. **The review compares every pair.** The reviewer prompt lists the pairs; the report must list each one under
    `Compared:`. The driver also reads the worker's own log (Claude Code and OpenCode formats) to see that a screenshot and
    a reference of each variant were really opened. A review that leaves a pair out is sent back up to twice, then the run
-   stops. A light screenshot compared with a dark reference does not count.
+   stops. A light screenshot compared with a dark reference does not count. A bucket with more pairs than
+   `limits.reviewPairsPerCall` (default 6) is reviewed in several calls, each with the reviewer's own budget and time limit:
+   the first reviews the code and its pairs, the others only their pairs. Their findings are added up, only a part that left a
+   pair out is asked again, and nothing is committed while a pair is not compared. More pairs mean more calls and more cost.
 3. **No false "there is no light reference".** A review that claims a reference does not exist while one does is sent back.
 4. **Written rules are checked against the references.** A line such as "the phones always use the dark palette" while
    light references exist is shown to the reviewer and in the output as a `design warning:`.

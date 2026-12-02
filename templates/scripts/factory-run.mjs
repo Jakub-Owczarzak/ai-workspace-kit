@@ -31,7 +31,10 @@
 // Review: the script stages the bucket, starts the reviewer worker on the staged change, checks that the reviewer changed
 // nothing, reads its `Blocking: <n>` line, sends blocking and [bug] findings to a fixer (at most three rounds), and records
 // the clean review with `scripts/check-review-gate.mjs record`. A reviewer started with the same command as the builder is
-// recorded as `--self-review`, so a gate that wants an independent review says so at push time.
+// recorded as `--self-review`, so a gate that wants an independent review says so at push time. A bucket with more design pairs
+// than `limits.reviewPairsPerCall` (default 6) is reviewed in several calls, each with the worker's own budget and time limit:
+// the first reviews the code and its pairs, the others only their pairs. Their findings are added up, a part that left a pair out
+// is asked again, and nothing is committed while a pair is not compared.
 //
 // Usage: each worker call writes a record to `.claude/factory/usage.jsonl`; when the worker prints Claude Code's JSON result
 // (`claude -p --output-format json`) turns and tokens are read from it. The run ends with `.claude/factory/usage.md`:
@@ -430,7 +433,9 @@ const DEFAULT_LOCAL_PROMPT_TOKENS = 25000;
 // `maxPromptTokens: null` means the default above for a local worker and no limit for a paid one.
 // `maxOutputChars` is how much of the end of a worker's output is kept (the usage figures and the log come from it). A
 // worker that records every turn (claude with --output-format stream-json) can need more than the default.
-const DEFAULT_LIMITS = { maxPromptTokens: null, maxAttempts: 2, maxOutputChars: 200000, checkTimeoutSeconds: 600, e2eTimeoutSeconds: 1200 };
+// `reviewPairsPerCall`: one reviewer call has a budget and a time limit, and with many design pairs it opened only a few of them, so
+// more pairs than this are compared in several calls.
+const DEFAULT_LIMITS = { maxPromptTokens: null, maxAttempts: 2, maxOutputChars: 200000, checkTimeoutSeconds: 600, e2eTimeoutSeconds: 1200, reviewPairsPerCall: 6 };
 const CHECKS = ['lint', 'typecheck', 'test'];
 const E2E_OUT = 'e2e-out';
 // Roles that only read: they get the read-only tools and must leave the tree as it was.
@@ -1140,6 +1145,26 @@ export function parseReview(text, scope = null) {
   const blocking = said === null ? null : Math.max(0, said - blockingItems.filter(outside).length);
   const bugLines = bugItems.filter((line) => !outside(line)).map((line) => line.trim());
   return { blocking, bugs: bugLines.length, bugLines, preExisting };
+}
+
+/** The reports of a review split over several calls as one text. It ends with the sum of their `Blocking:` lines, or with none when a part has none. */
+function joinReviews(texts) {
+  if (texts.length === 1) return texts[0];
+  const counts = texts.map((text) => parseReview(text).blocking);
+  const parts = texts.map((text, index) => `## Part ${index + 1} of ${texts.length}\n\n${text.replace(/^\s*Blocking:\s*\d+\s*$/gim, '').trim()}`);
+  if (counts.every((count) => count !== null)) parts.push(`Blocking: ${counts.reduce((sum, count) => sum + count, 0)}`);
+  return parts.join('\n\n');
+}
+
+/** What the parts of a review found, added up. Each part is read by itself: a heading in one report says nothing about the next. */
+function sumReviews(reviews) {
+  const bugLines = reviews.flatMap((review) => review.bugLines);
+  return {
+    blocking: reviews.some((review) => review.blocking === null) ? null : reviews.reduce((sum, review) => sum + review.blocking, 0),
+    bugs: bugLines.length,
+    bugLines,
+    preExisting: [...new Set(reviews.flatMap((review) => review.preExisting))],
+  };
 }
 
 const EQUIVALENT = { cacheWrite: 1.25, cacheRead: 0.1, output: 5 };
@@ -1902,9 +1927,26 @@ async function run({ root, env, out, pushApproved, sourcesOnly = false, ghComman
     const designShots = () => (entry.shots ?? []).filter(onlyFilter(designLine?.only ?? [])).map((file) => join(root, file));
     const designOn = () => Boolean(designLine && designRefs.length && entry.shots?.length);
     let designFeedback = '';
+    // The part of a split review that the next reviewer call is for ({ number, of, keys, first }), or null for a review in one call.
+    let reviewPart = null;
+    const reviewParts = () => {
+      const keys = designOn() ? designPairs({ shots: designShots(), refs: designRefs }).compare.map((item) => item.key) : [];
+      const size = orchestrator.limits.reviewPairsPerCall;
+      const of = Math.ceil(keys.length / size);
+      if (of < 2) return [null];
+      return Array.from({ length: of }, (_, index) => ({ number: index + 1, of, keys: keys.slice(index * size, (index + 1) * size), first: index === 0 }));
+    };
+    const partText = () => {
+      if (!reviewPart) return '';
+      const only = 'Compare only the pairs listed below; the other parts compare the rest, and the script adds up the reports.';
+      return reviewPart.first
+        ? `\n\nThe pictures of this bucket are compared in several calls; this is part 1 of ${reviewPart.of}. Review the code as usual. ${only}`
+        : `\n\nThe pictures of this bucket are compared in several calls; this is part ${reviewPart.number} of ${reviewPart.of}. Part 1 reviews the code: do not review the code again, and report what these pictures show. ${only}`;
+    };
     const designText = () => {
       if (!designOn()) return '';
-      const pairs = designPairs({ shots: designShots(), refs: designRefs });
+      const all = designPairs({ shots: designShots(), refs: designRefs });
+      const pairs = reviewPart ? { compare: all.compare.filter((item) => reviewPart.keys.includes(item.key)), uncovered: reviewPart.first ? all.uncovered : [], unchecked: reviewPart.first ? all.unchecked : [] } : all;
       const warnings = designWarnings({ docs: designDocs, refs: designRefs });
       const names = (files) => files.map((file) => basename(file)).join(', ');
       return [
@@ -1926,18 +1968,20 @@ async function run({ root, env, out, pushApproved, sourcesOnly = false, ghComman
         return null;
       }
     };
-    const checkDesign = () => verifyReview({ reviewText: lastText, shots: designShots(), refs: designRefs, docs: designDocs, reads: reviewReads() });
+    const checkDesign = () => verifyReview({ reviewText: lastText, shots: designShots(), refs: designRefs, docs: designDocs, reads: reviewReads(), part: reviewPart });
     const lines = (result) => result.stdout.split(/\r?\n/).filter(Boolean);
     const stagedFiles = () => lines(git(root, ['diff', '--cached', '--name-only']));
     const editedTests = () => lines(git(root, ['diff', '--cached', '--name-status'])).filter((line) => /^[MR]/.test(line)).map((line) => line.split('\t').at(-1)).filter((file) => TEST_FILE.test(file));
+    // What concerns the code and not the pictures is asked of the first part only.
     const reviewChecklist = () => [
-      verify.line ? `\n\nThe bucket's "Verify by" line: ${verify.line}\nThe script ran ${verify.commands.length ? `these commands from it, and they passed: ${verify.commands.map((command) => `\`${command}\``).join(', ')}` : 'no command from it'}. Check every other item of that line yourself (read the code, run read-only commands). An item about what the product does or how the code is (a screen, a behaviour, a file) that is not met is a blocking finding. An item about what the builder had to show or report (a test seen failing first, an output or count to report) is checked against the handoff's evidence; when the handoff gives none, write it as a [nit] marked "unverified", not as a blocking finding, because nobody can prove it after the fact. An item you cannot check with the tools you have (a visual comparison, a screenshot, a real device or browser) is not "not met": write it as a [nit] marked "unverified", and say what you did check instead (for example the structure, text and values against the design through its tools).` : '',
-      layoutCommands(planText).length ? `\n\nThe plan's "Layout check" (${layoutCommands(planText).map((command) => `\`${command}\``).join(', ')}) is run by the script${state.layoutFailsAtStart?.length ? `; ${state.layoutFailsAtStart.map((command) => `\`${command}\``).join(', ')} already failed before the run, so check by reading that this bucket adds no new violation` : ' and passed: look for layout rules it cannot check'}.` : '',
+      partText(),
+      verify.line && (!reviewPart || reviewPart.first) ?`\n\nThe bucket's "Verify by" line: ${verify.line}\nThe script ran ${verify.commands.length ? `these commands from it, and they passed: ${verify.commands.map((command) => `\`${command}\``).join(', ')}` : 'no command from it'}. Check every other item of that line yourself (read the code, run read-only commands). An item about what the product does or how the code is (a screen, a behaviour, a file) that is not met is a blocking finding. An item about what the builder had to show or report (a test seen failing first, an output or count to report) is checked against the handoff's evidence; when the handoff gives none, write it as a [nit] marked "unverified", not as a blocking finding, because nobody can prove it after the fact. An item you cannot check with the tools you have (a visual comparison, a screenshot, a real device or browser) is not "not met": write it as a [nit] marked "unverified", and say what you did check instead (for example the structure, text and values against the design through its tools).` : '',
+      layoutCommands(planText).length && (!reviewPart || reviewPart.first) ? `\n\nThe plan's "Layout check" (${layoutCommands(planText).map((command) => `\`${command}\``).join(', ')}) is run by the script${state.layoutFailsAtStart?.length ? `; ${state.layoutFailsAtStart.map((command) => `\`${command}\``).join(', ')} already failed before the run, so check by reading that this bucket adds no new violation` : ' and passed: look for layout rules it cannot check'}.` : '',
       entry.shots?.length ? `\n\nScreenshots of the end-to-end test of this bucket (open one or two and check they show what the bucket promised; one that does not is a blocking finding):\n${entry.shots.map((file) => `- ${file}`).join('\n')}` : '',
       designText(),
-      designFeedback ? `\n\nYour previous report was sent back by the script because:\n${designFeedback}\nReview the change again, this time opening and comparing every pair, and write the whole report again.` : '',
+      designFeedback ? `\n\nYour previous report was sent back by the script because:\n${designFeedback}\n${reviewPart ? 'Do this part again, this time opening and comparing every pair listed above, and write its whole report again.' : 'Review the change again, this time opening and comparing every pair, and write the whole report again.'}` : '',
       `\n\nThe files of this bucket (staged): ${stagedFiles().join(', ') || '(none)'}. A problem you find in any other file is old code: list it under Other findings as \`[pre-existing] <file:line> ...\`. It is never blocking and never a [bug] of this bucket, and the script sends it to no fixer; it is reported to the user.`,
-      editedTests().length ? `\n\nExisting test files this bucket changed: ${editedTests().join(', ')}. Check that each was not weakened (an assertion removed or loosened, a test skipped or deleted, an expected value changed to match wrong output); a weakened test is a blocking finding.` : '',
+      editedTests().length && (!reviewPart || reviewPart.first) ? `\n\nExisting test files this bucket changed: ${editedTests().join(', ')}. Check that each was not weakened (an assertion removed or loosened, a test skipped or deleted, an expected value changed to match wrong output); a weakened test is a blocking finding.` : '',
       entry.lastReview ? `\n\nThis is review round ${entry.reviewRounds + 1}. The earlier review is in ${entry.lastReview}, and the fixer's report is the handoff file. First check that each earlier blocking and [bug] finding is fixed, in a section \`Earlier findings\` with one plain line each, \`- fixed: <finding>\` or \`- not fixed: <finding>\`, without a [bug] or [nit] tag; repeat a finding that is not fixed under Blocking findings or Other findings with its tag. Keep the earlier severities: do not raise an earlier [nit] to [bug] or blocking unless the code it points at changed since. Report new findings for new or changed code, or for a real bug the earlier review missed.` : '',
     ].join('');
 
@@ -2244,12 +2288,31 @@ async function run({ root, env, out, pushApproved, sourcesOnly = false, ghComman
       // A bucket that names a design must be able to be checked against it: references to compare with, screenshots to compare.
       if (designLine && !designRefs.length) return stop(`Bucket ${id}: its plan says "Design: ${designLine.dir}", but that folder has no reference images, so the build cannot be checked against the design.`, '', `What to do next: put the reference images (named like web-1440-light.png) in ${designLine.dir}, or correct the Design line, then start the script again.`);
       if (designLine && !entry.shots?.length) return stop(`Bucket ${id}: its plan says "Design: ${designLine.dir}", but the bucket produced no screenshots to compare with it.`, '', 'What to do next: mark the bucket `E2E: yes` with tests.e2e on, and make the e2e test save one screenshot per viewport and theme (named like home-web-1440-light.png) in e2e-out/, then start the script again.');
-      designFeedback = '';
-      let failure = await callWorker('reviewer', null);
-      if (failure) return stop(`Bucket ${id}: ${failure.reason}`, failure.details);
-      if (treeFingerprint(root) !== before) return stopAndRestart(`Bucket ${id}: the reviewer changed files or the index; a reviewer must only read. Look at git status before running again.`, lastText);
-      // The design check: the review must have compared every viewport and theme, and really opened the pictures.
-      let designCheck = designOn() ? checkDesign() : null;
+      const parts = reviewParts();
+      const reports = [];
+      const askReviewer = async (index) => {
+        reviewPart = parts[index];
+        designFeedback = (reports[index]?.check?.problems ?? []).map((problem) => `- ${problem}`).join('\n');
+        const failure = await callWorker('reviewer', null);
+        if (failure) return stop(`Bucket ${id}: ${failure.reason}`, failure.details);
+        if (treeFingerprint(root) !== before) return stopAndRestart(`Bucket ${id}: the reviewer changed files or the index; a reviewer must only read. Look at git status before running again.`, lastText);
+        // The design check: the review must have compared every viewport and theme, and really opened the pictures.
+        reports[index] = { text: lastText, check: designOn() ? checkDesign() : null };
+        return null;
+      };
+      // The reports so far as one: its text is what the fixer reads and what is recorded.
+      const allReports = () => {
+        lastText = joinReviews(reports.map((report) => report.text));
+        if (!designOn()) return null;
+        const checks = reports.map((report) => report.check);
+        return { ...checks[0], ok: checks.every((check) => check.ok), problems: checks.flatMap((check) => check.problems) };
+      };
+      if (parts.length > 1) out(`Bucket ${id}: the design pairs are compared in ${parts.length} reviewer calls (limits.reviewPairsPerCall: ${orchestrator.limits.reviewPairsPerCall}).`);
+      for (let index = 0; index < parts.length; index += 1) {
+        const halted = await askReviewer(index);
+        if (halted) return halted;
+      }
+      let designCheck = allReports();
       // A screenshot with no reference is not for the reviewer to repair: the bucket's e2e test saves a viewport or theme the design does
       // not have (round 5, arm 2, bucket 5: light Polish shots, the design has only a dark Polish frame). The fixer takes those
       // screenshots out once; if the same problem is still there after that, it is the owner's.
@@ -2267,19 +2330,21 @@ async function run({ root, env, out, pushApproved, sourcesOnly = false, ghComman
       let designAsks = 0;
       while (designCheck && !designCheck.ok && designAsks < MAX_DESIGN_ASKS) {
         designAsks += 1;
-        designFeedback = designCheck.problems.map((problem) => `- ${problem}`).join('\n');
         out(`Bucket ${id}: the review did not cover the design (${designCheck.problems.length} problem(s)); asking the reviewer again (${designAsks} of ${MAX_DESIGN_ASKS}).`);
-        failure = await callWorker('reviewer', null);
-        if (failure) return stop(`Bucket ${id}: ${failure.reason}`, failure.details);
-        if (treeFingerprint(root) !== before) return stopAndRestart(`Bucket ${id}: the reviewer changed files or the index; a reviewer must only read. Look at git status before running again.`, lastText);
-        designCheck = checkDesign();
+        // Only the parts that fell short are asked again.
+        for (const index of reports.flatMap((report, at) => (report.check.ok ? [] : [at]))) {
+          const halted = await askReviewer(index);
+          if (halted) return halted;
+        }
+        designCheck = allReports();
       }
       if (designCheck && !designCheck.ok) {
         writeFactoryText(join(root, FACTORY_DIR, 'review', `${String(id).replace(/[^\w.-]+/g, '-')}-${entry.calls.reviewer}.md`), lastText);
         return stop(`Bucket ${id}: the reviewer did not compare the whole design after ${MAX_DESIGN_ASKS} more tries, so the review cannot be trusted.`, designCheck.problems.map((problem) => `- ${problem}`).join('\n'), 'What to do next: look at the screenshots and the design images yourself, or start the script again to have the reviewer try once more.');
       }
       for (const warning of designCheck?.warnings ?? []) out(`Bucket ${id}: design warning: ${warning}`);
-      const review = parseReview(lastText, { tracked: lines(git(root, ['ls-files'])), changed: stagedFiles() });
+      const scope = { tracked: lines(git(root, ['ls-files'])), changed: stagedFiles() };
+      const review = sumReviews(reports.map((report) => parseReview(report.text, scope)));
       // A conflict between the written spec and the design is for the user to decide, never for a fixer.
       const conflicts = specConflictLines(lastText);
       if (conflicts.length) {
