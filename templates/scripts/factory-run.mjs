@@ -562,6 +562,7 @@ export function prFacts({ root, state, ids, baseline = {}, agentsText = '', e2eO
     const notChecked = review.match(/^Not checked:?[ \t]*([\s\S]*?)(?=^\s*Blocking:|$(?![\s\S]))/im)?.[1] ?? '';
     gaps.push(...notChecked.split(/\r?\n/).map((line) => line.trim().replace(/^[-*]\s*/, '')).filter(Boolean).map((line) => `${label}Not checked by the reviewer: ${line}`));
     gaps.push(...(bucket.leftBugs ?? []).map((line) => `${label}Left after ${MAX_FIX_ROUNDS} fix rounds (not blocking, not fixed): ${line}`));
+    gaps.push(...(bucket.leftOut ?? []).map((file) => `${label}Not committed, because git tracks the file although .gitignore lists it: ${file}`));
   gaps.push(...(bucket.preExisting ?? []).map((line) => `${label}In code this change did not touch (not fixed): ${line.replace(/^(?:\d+\.|[-*])\s*/, '')}`));
     gaps.push(...handoffSection(handoff, 'Notes').filter((line) => /instruction|untrusted/i.test(line)).map((line) => `${label}Text that tried to give orders: ${line}`));
     // A question the plan's Decision policy settled (autonomous run): the owner did not decide it, so the owner reads it here.
@@ -1879,7 +1880,14 @@ async function run({ root, env, out, pushApproved, sourcesOnly = false, ghComman
     // The plan row and the staging come before the review: the review record is tied to the staged content, which must be
     // exactly what is committed.
     const stageBucket = () => {
-      const files = bucketFiles(root, state.untrackedAtStart ?? []);
+      const changed = bucketFiles(root, state.untrackedAtStart ?? []);
+      // A file the project tracks although its .gitignore lists it is a local setting as a rule (round 6: an edited
+      // .claude/orchestrator.json): it stays out of the bucket's commit. `git add` refuses it outright when its folder is ignored.
+      const ignoredTracked = new Set(git(root, ['ls-files', '-z', '--cached', '--ignored', '--exclude-standard']).stdout.split('\0').filter(Boolean));
+      const leftOut = changed.map((file) => file.replaceAll('\\', '/')).filter((file) => file !== 'PLAN.md' && ignoredTracked.has(file));
+      const files = changed.filter((file) => !leftOut.includes(file.replaceAll('\\', '/')));
+      if (leftOut.length && leftOut.join() !== entry.leftOut?.join()) out(`Bucket ${id}: changed but not committed, because git tracks ${leftOut.length === 1 ? 'this file' : 'these files'} although .gitignore lists ${leftOut.length === 1 ? 'it' : 'them'}: ${leftOut.join(', ')}. If the change belongs to the bucket, commit it yourself.`);
+      entry.leftOut = leftOut;
       // A CI fix leaves the plan row as it is: the bucket was marked done with its first commit.
       const planNow = readFileSync(join(root, 'PLAN.md'), 'utf8');
       const marked = entry.ciFix ? planNow : markBucketDone(planNow, id, `built by the driver, ${files.length} file${files.length === 1 ? '' : 's'}`);

@@ -172,6 +172,38 @@ function makeProject({ names = ['Alpha', 'Beta'], scenario = {}, worker = {}, wi
   return { root, calls, allCalls, setScenario, run, output: quiet, startCommit: git(root, 'rev-parse', 'main') };
 }
 
+describe('commit step: a file that is tracked and git-ignored', () => {
+  /** A project that tracks files its .gitignore lists, by name and by folder (round 6: an edited .claude/orchestrator.json). */
+  const projectWithIgnoredTracked = (options) => {
+    const project = makeProject(options);
+    mkdirSync(join(project.root, 'local'));
+    writeFileSync(join(project.root, 'local', 'settings.json'), 'committed\n');
+    writeFileSync(join(project.root, 'local-notes.txt'), 'committed\n');
+    writeFileSync(join(project.root, '.gitignore'), '.claude/factory/\nlocal/\nlocal-notes.txt\nscratch.log\n');
+    git(project.root, 'add', '.gitignore');
+    git(project.root, 'add', '-f', 'local/settings.json', 'local-notes.txt');
+    git(project.root, 'commit', '-q', '-m', 'track ignored files');
+    return project;
+  };
+  const filesOfBucket = (root, id) => git(root, 'show', '--name-only', '--format=', git(root, 'log', '--all', '--format=%H', `--grep=(factory bucket ${id})`)).split('\n').filter(Boolean);
+
+  it('leaves the changed files out of the commit, says so, and goes on with the next bucket', async () => {
+    const project = projectWithIgnoredTracked({ scenario: { '1:builder': { writes: { '1.txt': 'built 1', 'local/settings.json': 'edited\n', 'local-notes.txt': 'edited\n', 'scratch.log': 'noise' } } } });
+    const result = await project.run();
+    assert.equal(result.status, 'done', JSON.stringify(result));
+    for (const id of [1, 2]) {
+      const files = filesOfBucket(project.root, id);
+      assert.ok(files.includes(`${id}.txt`), `bucket ${id} committed its file: ${files.join(', ')}`);
+      assert.ok(!files.includes('local/settings.json') && !files.includes('local-notes.txt'), `the tracked and ignored files stay out of the commit: ${files.join(', ')}`);
+      assert.ok(!files.includes('scratch.log'), 'an ignored untracked file stays out');
+    }
+    assert.equal(readFileSync(join(project.root, 'local', 'settings.json'), 'utf8'), 'edited\n', 'the local change is kept');
+    assert.ok(project.output.some((line) => /local\/settings\.json/.test(line) && /local-notes\.txt/.test(line) && /not committed/.test(line)), project.output.join('\n'));
+    const state = JSON.parse(readFileSync(join(project.root, '.claude', 'factory', 'driver-state.json'), 'utf8'));
+    assert.ok(prFacts({ root: project.root, state, ids: ['1'] }).gaps.some((line) => /Not committed.*local\/settings\.json/.test(line)), 'the pull request lists it under Known gaps');
+  });
+});
+
 describe('pr mode: push and pull requests (a stand-in gh, a local bare remote)', () => {
   // The stand-in gh keeps its pull requests in a JSON file outside the project and logs every call.
   const FAKE_GH = `import fs from 'node:fs';
