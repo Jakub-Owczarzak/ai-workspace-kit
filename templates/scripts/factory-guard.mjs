@@ -521,9 +521,18 @@ export function resetState(root) {
 
 // ---- The stop report ------------------------------------------------------------------------------------------
 
+/** A date as the clock of this machine shows it: "2026-12-02 08:22:52". */
+const localTime = (date) => {
+  const two = (number) => String(number).padStart(2, '0');
+  return `${date.getFullYear()}-${two(date.getMonth() + 1)}-${two(date.getDate())} ${two(date.getHours())}:${two(date.getMinutes())}:${two(date.getSeconds())}`;
+};
+
+/** A moment in local time and in UTC: the usage records are in UTC, and an hour between the two misled two reads (round 6). */
+export const whenText = (date) => `${localTime(date)} local, ${date.toISOString().slice(0, 19)}Z UTC`;
+
 /** Markdown for the user when the factory stops: why, what was tried, and the last real output. */
 export function buildReport({ reason, state = { attempts: {} }, details = '', now = new Date() }) {
-  const lines = ['# Factory stopped', '', `Time: ${now.toISOString()}`, `Reason: ${reason}`, ''];
+  const lines = ['# Factory stopped', '', `Time: ${now.toISOString()} (local ${localTime(now)})`, `Reason: ${reason}`, ''];
   lines.push('## CI fix attempts used');
   const keys = Object.keys(state.attempts ?? {});
   if (keys.length === 0) lines.push('- none');

@@ -304,6 +304,30 @@ describe('a worker time-out ends the whole process tree', () => {
   });
 });
 
+describe('a start after a stop', () => {
+  const factoryFile = (project, name) => join(project.root, '.claude', 'factory', name);
+  const STAMP = /\d{4}-\d\d-\d\d \d\d:\d\d:\d\d local, \d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ UTC/;
+
+  it('says when and why the run stopped last, and clears the old stop reports', async () => {
+    const project = makeProject({ names: ['Alpha'], scenario: { '1:builder:1': { exit: 1 } } });
+    assert.equal((await project.run()).status, 'stopped');
+    const stopLine = project.output.findIndex((line) => line.startsWith('Stopped: '));
+    assert.match(project.output.slice(stopLine).join('\n'), STAMP, 'the stop is shown with local and UTC time');
+    assert.match(readFileSync(factoryFile(project, 'report.md'), 'utf8'), /^Time: \d{4}-\d\d-\d\dT[\d:.]+Z \(local \d{4}-\d\d-\d\d \d\d:\d\d:\d\d\)$/m);
+    writeFileSync(factoryFile(project, 'report.recovered.md'), '# Factory stopped\n\nTime: 2000-01-01T00:00:00.000Z\nReason: a much older stop\n');
+    writeFileSync(factoryFile(project, 'report.stale.md'), '# Factory stopped\n\nReason: older still\n');
+    const before = project.output.length;
+    assert.equal((await project.run()).status, 'done', project.output.join('\n'));
+    const said = project.output.slice(before).find((line) => line.startsWith('The last stop'));
+    assert.match(said ?? '', STAMP);
+    assert.match(said ?? '', /Bucket 1: /);
+    assert.ok(!(said ?? '').includes('much older'), 'the newest stop is the one named');
+    assert.equal(existsSync(factoryFile(project, 'report.md')), false);
+    assert.equal(existsSync(factoryFile(project, 'report.recovered.md')), false, 'a left-over recovery report is removed');
+    assert.match(readFileSync(factoryFile(project, 'report.stale.md'), 'utf8'), /Reason: Bucket 1: /, 'the report of the last stop is kept as stale');
+  });
+});
+
 describe('pr mode: push and pull requests (a stand-in gh, a local bare remote)', () => {
   // The stand-in gh keeps its pull requests in a JSON file outside the project and logs every call.
   const FAKE_GH = `import fs from 'node:fs';

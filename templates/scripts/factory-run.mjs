@@ -55,7 +55,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { appendFileSync, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { basename, delimiter, dirname, isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { borrowLocalFiles, budgetProblem, buildReport, bucketE2e, canonicalRoot, cleanCiLog, e2eCommand, handoffPath, handoffProblems, isProtectedBranch, planExcerpt, preflight, projectCommands, recordBaseline, setStep, stackSection, withStackSection, writeEvidence, writeFactoryText, writeReport } from './factory-guard.mjs';
+import { borrowLocalFiles, budgetProblem, buildReport, bucketE2e, canonicalRoot, cleanCiLog, e2eCommand, handoffPath, handoffProblems, isProtectedBranch, planExcerpt, preflight, projectCommands, recordBaseline, setStep, stackSection, whenText, withStackSection, writeEvidence, writeFactoryText, writeReport } from './factory-guard.mjs';
 import { loadWorkflowConfig } from './workflow-config.mjs';
 import { designPairs, designWarnings, filesRead, listImages, onlyFilter, parseDesignLine, parseScreenshotsLine, verifyReview } from './design-guard.mjs';
 import { SPEC_FILE, connectSources, exportDesignReferences, extraNodesFor, missingDesignNodes, parseNodesLine, parseSourcesLine, readSavedSpec, saveSpec, scopeSpec, specSummary, whyNotCovered } from './figma-spec.mjs';
@@ -1402,8 +1402,11 @@ export async function runFactory({ root, env = process.env, out = console.log, p
     // The user's yes to push covers one push: a fix needs its own when factory.pushConfirm is ask.
     let approved = pushApproved;
     const recoveriesUsed = new Map();
+    // Only the first pass is a new start: a repair or a CI fix of this process keeps its own reports.
+    let newStart = true;
     for (;;) {
-      const result = await run({ root, env, out, pushApproved: approved, sourcesOnly, ghCommand, ciWaitMs, ciTimeoutMs });
+      const result = await run({ root, env, out, pushApproved: approved, sourcesOnly, ghCommand, ciWaitMs, ciTimeoutMs, newStart });
+      newStart = false;
       if (result.status === 'stopped' && await recoverFromStop({ root, out, result, use: recoveriesUsed, run: recoveryRun })) continue;
       if (result.status === 'stopped' && await superviseStop({ root, env, out, result, use: recoveriesUsed })) continue;
       // A stop report of an earlier start of this run is not true of a run that finished.
@@ -1414,11 +1417,31 @@ export async function runFactory({ root, env = process.env, out = console.log, p
   } catch (error) {
     writeReport(root, { reason: `The driver hit an unexpected error: ${error.message}`, details: String(error.stack ?? '') });
     out(`Stopped: the driver hit an unexpected error: ${error.message}`);
+    out(`Time: ${whenText(new Date())}`);
     return { status: 'stopped', reason: error.message };
   }
 }
 
-async function run({ root, env, out, pushApproved, sourcesOnly = false, ghCommand, ciWaitMs, ciTimeoutMs }) {
+/**
+ * A new start says when and why the run stopped last, and removes the old stop reports, so none of them reads as the state
+ * of this run. The newest one stays as report.stale.md.
+ */
+function setOldStopReportsAside(root, out) {
+  const file = (name) => join(root, FACTORY_DIR, name);
+  const last = ['report.md', 'report.recovered.md']
+    .filter((name) => existsSync(file(name)))
+    .map((name) => {
+      const text = readFileSync(file(name), 'utf8');
+      return { text, time: Date.parse(text.match(/^Time: (\S+)/m)?.[1] ?? '') || 0, reason: text.match(/^Reason: (.*)$/m)?.[1] ?? 'no reason written' };
+    })
+    .sort((a, b) => b.time - a.time)[0];
+  for (const name of ['report.md', 'report.recovered.md', 'report.stale.md']) rmSync(file(name), { force: true });
+  if (!last) return;
+  writeFactoryText(file('report.stale.md'), last.text);
+  out(`The last stop${last.time ? ` was at ${whenText(new Date(last.time))}` : ''}: ${last.reason}`);
+}
+
+async function run({ root, env, out, pushApproved, sourcesOnly = false, ghCommand, ciWaitMs, ciTimeoutMs, newStart = false }) {
   const settings = loadWorkflowConfig(root, env);
   const control = (name) => settings.controls[name].value;
   const orchestrator = loadOrchestratorConfig(root);
@@ -1465,6 +1488,8 @@ async function run({ root, env, out, pushApproved, sourcesOnly = false, ghComman
     for (const problem of problems) out(`problem: ${problem}`);
     return { status: 'not-ready', problems };
   }
+  if (newStart) setOldStopReportsAside(root, out);
+  out(`Time: ${whenText(new Date())}`);
 
   const todo = [...pre.buckets];
   for (const [id, bucket] of inProgress) if (!todo.some((item) => item.id === id)) todo.unshift({ id, name: bucket.name });
@@ -1507,6 +1532,7 @@ async function run({ root, env, out, pushApproved, sourcesOnly = false, ghComman
     writeFactoryText(join(root, FACTORY_DIR, 'report.md'), buildReport({ reason, state: { attempts: state.ciAttempts ?? {} }, details: `${next}\n\n${details}`.trim() }));
     out(`Stopped: ${reason}`);
     out(`Report: ${join(FACTORY_DIR, 'report.md')}`);
+    out(`Time: ${whenText(new Date())}`);
     return { status: 'stopped', reason };
   };
 
