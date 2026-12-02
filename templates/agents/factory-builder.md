@@ -67,6 +67,9 @@ Run the project's commands from the project folder the caller names. A script th
   number only when another saved file or the reference image shows it exactly; otherwise do not guess, build the closest
   value the images show and write `Decision: <the value> -> <what you built> (rule: not in any saved source, taken from <where>)`
   on a `Notes:` line of the handoff, so the owner reads it in the pull request.
+- **A design has a structure too.** For every table or scrolling row, build the columns the design node's children name
+  (`design/figma-spec.json`), in their order, and let it scroll as wide as the node is. Check the column set and the scroll
+  width in your end-to-end test, because a screenshot shows only what fits.
 - **A design is the images, not the text.** When the plan has a `Design: <folder>` line, open the reference images of that
   folder (Read) for every viewport and theme the bucket implements, and build from them. If a written rule (a README, the
   plan, a comment) contradicts an image or another rule, for example "always dark" while the light reference shows light,

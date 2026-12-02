@@ -1906,6 +1906,7 @@ async function run({ root, env, out, pushApproved, sourcesOnly = false, ghComman
         pairs.uncovered.length ? `No reference exists for ${pairs.uncovered.map((item) => `${item.viewport} ${item.theme}`).join(', ')}: report that as a blocking finding.` : '',
         pairs.unchecked.length ? `The build has no screenshot for ${pairs.unchecked.map((item) => `${item.viewport} ${item.theme}`).join(', ')}: report that as a blocking finding.` : '',
         warnings.length ? `The script found written rules that may contradict the references:\n${warnings.map((warning) => `- ${warning}`).join('\n')}\n` : '',
+        'A picture at one width hides what scrolls: for every table or scrolling row, compare its column set (names, order, count) and its scroll width with the children and the width of the design node in design/figma-spec.json (Grep by node id or layer name). A designed column that is missing, or a table that should scroll sideways and does not, is a blocking finding.',
         'If saved design values exist (the "Exact design values" section, design/figma-spec.json, design/sources/), they decide every number: a number in the code that differs from its saved value is a blocking finding (name the file, the saved value and the code line), and a written number that differs from a saved value is only a note, not a `[spec-conflict]`.',
         'If a written rule and a reference image disagree, or two written rules disagree, and no saved value settles it, do not choose between them: report a blocking finding tagged `[spec-conflict]`, naming both. The image is the design; the text is only a description of it.',
       ].filter(Boolean).join('\n');
@@ -1996,6 +1997,7 @@ async function run({ root, env, out, pushApproved, sourcesOnly = false, ghComman
         '',
         partly + (role === 'builder' || role === 'escalation' ? 'Build the bucket whose plan follows.' : task),
         '',
+        ...(changesCode && designLine ? ['## Structure of the design', '', 'For every table or scrolling row of this design, compare the column set (names, order, count) and the scroll width with the children and the width of its node in design/figma-spec.json, when that file exists. Check both in the end-to-end test: a screenshot shows only what fits.', ''] : []),
         // The numbers the script saved from the design tool: the one place a worker takes a design's numbers from.
         ...(role !== 'writer' && savedSources ? ['## Exact design values (saved from the design tool before the run)', '', savedSources, ''] : []),
         ...(role === 'writer' || role === 'sources' ? [] : conventionsBlock(projectConventions(root), role)),

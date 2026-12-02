@@ -667,6 +667,10 @@ describe('the design guard in the review loop (scripts/design-guard.mjs)', () =>
     assert.match(prompt, /\[spec-conflict\]/);
     assert.match(prompt, /Compare the WHOLE screenshot with the WHOLE reference/);
     assert.match(prompt, /scrolled or cropped to a component/);
+    // A picture at one width hides what scrolls (round 6: a phone table without 15 of its 20 columns passed).
+    assert.match(prompt, /column set[\s\S]*scroll width[\s\S]*design\/figma-spec\.json/);
+    const builder = project.calls().find((call) => call.role === 'builder').prompt;
+    assert.match(builder, /## Structure of the design[\s\S]*column set[\s\S]*scroll width[\s\S]*end-to-end test/);
     assert.ok(project.output.some((line) => /design warning: design\/home\/README\.md:1/.test(line)));
   });
 
