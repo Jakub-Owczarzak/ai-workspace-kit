@@ -1,6 +1,87 @@
 import assert from 'node:assert/strict';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { describe, it } from 'node:test';
-import { conventionsNotes, journeyNotes, planNameNotes, sizeNotes } from './factory-guard.mjs';
+import { copiedScreenshots } from './design-guard.mjs';
+import { conventionsNotes, e2eBucketNote, journeyNotes, planNameNotes, sizeNotes, verifyBucket } from './factory-guard.mjs';
+
+describe('a copied screenshot', () => {
+  const shots = (files) => {
+    const root = mkdtempSync(join(tmpdir(), 'factory-shots-'));
+    mkdirSync(join(root, 'e2e-out'));
+    for (const [name, content] of Object.entries(files)) writeFileSync(join(root, 'e2e-out', name), content);
+    return root;
+  };
+
+  it('is one picture saved under the names of two viewports', () => {
+    const root = shots({ 'home-phone-360-light.png': 'same', 'home-tablet-834-light.png': 'same', 'home-phone-360-dark.png': 'other' });
+    const problems = copiedScreenshots(join(root, 'e2e-out'), ['home-phone-360-light.png', 'home-tablet-834-light.png', 'home-phone-360-dark.png']);
+    rmSync(root, { recursive: true, force: true });
+    assert.equal(problems.length, 1);
+    assert.match(problems[0], /home-phone-360-light\.png, home-tablet-834-light\.png.*same picture/);
+  });
+
+  it('is not two pictures of one viewport, nor a file name without a viewport', () => {
+    const files = { 'a-phone-360-light.png': 'same', 'b-phone-360-light.png': 'same', 'plain.png': 'same' };
+    const root = shots(files);
+    const problems = copiedScreenshots(join(root, 'e2e-out'), Object.keys(files));
+    rmSync(root, { recursive: true, force: true });
+    assert.deepEqual(problems, []);
+  });
+
+  it('makes verify fail', () => {
+    const root = mkdtempSync(join(tmpdir(), 'factory-verify-'));
+    writeFileSync(join(root, 'AGENTS.md'), '**Commands**\n```\nnpm run e2e   # e2e\n```\n');
+    const run = () => {
+      mkdirSync(join(root, 'e2e-out'), { recursive: true });
+      writeFileSync(join(root, 'e2e-out', 'home-phone-360-light.png'), 'same');
+      writeFileSync(join(root, 'e2e-out', 'home-web-1440-light.png'), 'same');
+      return { status: 0, stdout: '' };
+    };
+    const result = verifyBucket(root, '1', { e2e: true, run });
+    rmSync(root, { recursive: true, force: true });
+    const failed = result.results.find((item) => item.name === 'screenshots');
+    assert.equal(failed?.exit, 1);
+    assert.match(failed.tail, /same picture/);
+  });
+});
+
+describe('e2eBucketNote', () => {
+  const text = (row, e2e = 'yes') => `## Bucket map\n\n| # | Bucket | Output | Status |\n|---|---|---|---|\n| 1 | Table | x | ${row} |\n| 2 | Docs | y | pending |\n\n## Current bucket\n\n**Bucket 1: Table**\n- E2E: ${e2e}\n\n**Bucket 2: Docs**\n- E2E: no\n`;
+  const project = (state) => {
+    const root = mkdtempSync(join(tmpdir(), 'factory-e2e-'));
+    if (state) {
+      mkdirSync(join(root, '.claude', 'factory'), { recursive: true });
+      writeFileSync(join(root, '.claude', 'factory', 'driver-state.json'), JSON.stringify(state));
+    }
+    return root;
+  };
+  const toBuild = [{ id: '2', name: 'Docs', e2e: false }];
+  const noteFor = (planText, state) => {
+    const root = project(state);
+    try {
+      return e2eBucketNote(root, planText, toBuild);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  };
+
+  it('counts a bucket that is still being built although its row already says done', () => {
+    const { wanted } = noteFor(text('done: built by the driver, 3 files'), { buckets: { 1: { step: 'build' } } });
+    assert.deepEqual(wanted.map((bucket) => bucket.id), ['1']);
+  });
+
+  it('names the finished buckets that are marked, when nothing left to build is', () => {
+    const { wanted, none } = noteFor(text('done: PR 4'), { buckets: { 1: { step: 'done' } } });
+    assert.deepEqual(wanted, []);
+    assert.match(none, /no bucket that is still to build is marked E2E: yes.*done: 1\b/);
+  });
+
+  it('says that no bucket is marked when none is', () => {
+    assert.match(noteFor(text('done', 'no')).none, /but no bucket is marked E2E: yes/);
+  });
+});
 
 const buckets = [{ id: '1', name: 'Table', e2e: true }, { id: '2', name: 'Docs', e2e: false }];
 

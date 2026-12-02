@@ -628,7 +628,7 @@ describe('the design guard in the review loop (scripts/design-guard.mjs)', () =>
   // folder holds the matching references, and its README says "always dark" (the rule that was wrong in the experiment).
   const SHOT_NAMES = ['home-web-1440-dark', 'home-web-1440-light', 'home-phone-360-dark', 'home-phone-360-light'];
   const REF_NAMES = ['web-1440-dark', 'web-1440-light', 'phone-360-dark', 'phone-360-light'];
-  const E2E_SHOTS = `import { mkdirSync, writeFileSync } from 'node:fs';\nmkdirSync('e2e-out', { recursive: true });\nfor (const name of ${JSON.stringify(SHOT_NAMES)}) writeFileSync('e2e-out/' + name + '.png', 'png');\n`;
+  const E2E_SHOTS = `import { mkdirSync, writeFileSync } from 'node:fs';\nmkdirSync('e2e-out', { recursive: true });\nfor (const name of ${JSON.stringify(SHOT_NAMES)}) writeFileSync('e2e-out/' + name + '.png', name);\n`;
   const PAIRS = SHOT_NAMES.map((shot, index) => `- ${shot}.png <-> ${REF_NAMES[index]}.png: same`);
   const COMPLETE = ['Compared:', ...PAIRS, '', 'Blocking: 0'].join('\n');
   const claudeRead = (path) => JSON.stringify({ type: 'assistant', message: { content: [{ type: 'tool_use', name: 'Read', input: { file_path: path } }] } });
@@ -693,10 +693,21 @@ describe('the design guard in the review loop (scripts/design-guard.mjs)', () =>
     assert.equal(commits(project), 1, 'nothing was committed');
   });
 
+  it('sends a screenshot copied under the name of another viewport back to be fixed, before any review', async () => {
+    const project = designProject();
+    writeFileSync(join(project.root, 'e2e.mjs'), E2E_SHOTS.replace("'.png', name)", "'.png', 'one picture')"));
+    git(project.root, 'commit', '-q', '-a', '--amend', '--no-edit');
+    const result = await project.run({ env: ENV_DESIGN });
+    assert.equal(result.status, 'stopped', JSON.stringify(result));
+    assert.match(result.reason, /copied under the name of another viewport/);
+    assert.equal(reviewerCalls(project).length, 0);
+    assert.match(project.calls().find((call) => call.role === 'fixer').prompt, /are the same picture under different viewport names/);
+  });
+
   // The build saves a phone light shot the design has no reference for (round 5, arm 2, bucket 5: light Polish shots, a dark-only Polish frame).
   const WITHOUT_PHONE_LIGHT_REF = REF_NAMES.filter((name) => name !== 'phone-360-light');
   const THREE_SHOTS = SHOT_NAMES.filter((name) => name !== 'home-phone-360-light');
-  const E2E_THREE_SHOTS = `import { mkdirSync, writeFileSync } from 'node:fs';\nmkdirSync('e2e-out', { recursive: true });\nfor (const name of ${JSON.stringify(THREE_SHOTS)}) writeFileSync('e2e-out/' + name + '.png', 'png');\n`;
+  const E2E_THREE_SHOTS = `import { mkdirSync, writeFileSync } from 'node:fs';\nmkdirSync('e2e-out', { recursive: true });\nfor (const name of ${JSON.stringify(THREE_SHOTS)}) writeFileSync('e2e-out/' + name + '.png', name);\n`;
   const COMPLETE_THREE = ['Compared:', ...PAIRS.filter((line) => !line.includes('home-phone-360-light')), '', 'Blocking: 0'].join('\n');
   const fixerCalls = (project) => project.calls().filter((call) => call.role === 'fixer');
 
@@ -3294,6 +3305,36 @@ describe('autonomous mode: "autonomy": "full" in .claude/orchestrator.json', () 
     const none = makeProject({ names: ['Alpha'] });
     spendOf(none, 5000);
     assert.equal((await none.run()).status, 'done', none.output.join('\n'));
+  });
+
+  it('takes --budget in place of budgetUsd, and the stop names both ways on', async () => {
+    assert.equal(parseArgs(['--budget', '12.5']).budgetUsd, 12.5);
+    assert.equal(parseArgs([]).budgetUsd, undefined);
+    const raised = makeProject({ names: ['Alpha'] });
+    configure(raised, (config) => { config.budgetUsd = 4; });
+    spendOf(raised, 5);
+    assert.equal((await raised.run({ budgetUsd: 100 })).status, 'done', raised.output.join('\n'));
+    const lowered = makeProject({ names: ['Alpha'] });
+    spendOf(lowered, 5);
+    const result = await lowered.run({ budgetUsd: 3 });
+    assert.equal(result.status, 'stopped');
+    assert.match(result.reason, /\$3\.00 \(budgetUsd\).*budgetUsd.*\.claude\/orchestrator\.json.*--budget/s);
+    const wrong = makeProject({ names: ['Alpha'] });
+    assert.equal((await wrong.run({ budgetUsd: Number.NaN })).status, 'not-ready');
+    assert.match(wrong.output.join('\n'), /--budget must be a number of dollars above 0/);
+  });
+
+  it('warns once when the run has cost 80 percent of its budget', async () => {
+    const near = makeProject({ names: ['Alpha'] });
+    configure(near, (config) => { config.budgetUsd = 10; });
+    spendOf(near, 8.5);
+    assert.equal((await near.run()).status, 'done', near.output.join('\n'));
+    assert.equal(near.output.filter((line) => /Warning: this run has cost \$8\.50, 85% of its budget of \$10\.00/.test(line)).length, 1, near.output.join('\n'));
+    const far = makeProject({ names: ['Alpha'] });
+    configure(far, (config) => { config.budgetUsd = 100; });
+    spendOf(far, 5);
+    await far.run();
+    assert.doesNotMatch(far.output.join('\n'), /% of its budget/);
   });
 
   it('stops with the fix for a budgetUsd that is not a number of dollars', async () => {

@@ -10,6 +10,7 @@
 // written rule that contradicts the references ("always dark" while light references exist) and a review that did not
 // compare every variant, or claims a reference does not exist when it does, are all problems.
 // Exit 0: nothing to fix; 1: a problem (`verify`) or a variant without a pair (`pairs`).
+import { createHash } from 'node:crypto';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { basename, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -27,6 +28,22 @@ const NEGATED = /\b(?:not|never|unopened|unverified|skipped|couldn't|cannot|can'
 export function parseVariant(file) {
   const match = base(file).match(VARIANT);
   return match ? { viewport: `${match[1].toLowerCase()}-${match[2]}`, theme: match[3].toLowerCase() } : null;
+}
+
+/**
+ * One picture saved under the names of two viewports: screens of different widths cannot give the same bytes, so one of them
+ * was copied, not taken (round 5). Returns one line for each such group among the `files` of `dir`.
+ */
+export function copiedScreenshots(dir, files) {
+  const groups = new Map();
+  for (const file of [...files].sort()) {
+    if (!parseVariant(file)) continue;
+    const hash = createHash('sha256').update(readFileSync(join(dir, file))).digest('hex');
+    groups.set(hash, [...(groups.get(hash) ?? []), file]);
+  }
+  return [...groups.values()]
+    .filter((group) => new Set(group.map((file) => parseVariant(file).viewport)).size > 1)
+    .map((group) => `${group.join(', ')} are the same picture under different viewport names. Set each viewport in the e2e test and take its own screenshot; do not copy a file.`);
 }
 
 /** The image files directly inside a folder (sorted full paths); a missing folder has none. */
