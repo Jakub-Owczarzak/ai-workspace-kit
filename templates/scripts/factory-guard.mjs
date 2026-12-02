@@ -155,6 +155,24 @@ export function conventionsNotes(planText) {
   return ['The Intent Anchor has no "Conventions" line (where new files go, how a component or module is laid out). Add one, and "Layout check:" with a command when a script or lint rule can check it.'];
 }
 
+/**
+ * A rough size of each bucket, its numbered steps plus the design nodes it names, against the largest finished bucket of
+ * the plan. A note only: the number says nothing certain, but a bucket far beyond what has worked tends to time out.
+ */
+export function sizeNotes(planText, buckets = parseBucketMap(planText)) {
+  const lines = String(planText ?? '').split(/\r?\n/);
+  const size = (bucket) => {
+    const block = findBucketBlock(lines, bucket.id);
+    if (!block) return 0;
+    const text = lines.slice(block.start + 1, block.end).join('\n');
+    return (text.match(/(?:^|\s)\d{1,2}[.)](?=\s)/gm) ?? []).length + new Set(text.match(/\b\d+:\d+\b/g) ?? []).size;
+  };
+  const largest = Math.max(0, ...buckets.filter((bucket) => !bucket.pending).map(size));
+  if (!largest) return [];
+  return buckets.filter((bucket) => bucket.pending && size(bucket) > largest * 1.5 && size(bucket) - largest >= 3)
+    .map((bucket) => `Bucket ${bucket.id} (${bucket.name}) looks larger than any finished bucket (${size(bucket)} steps and design nodes against ${largest} at most). Consider a split, or a "Time limit:" line; this is only a warning.`);
+}
+
 export function bucketPlanProblems(planText, buckets =parseBucketMap(planText).filter((bucket) => bucket.pending)) {
   const lines = String(planText ?? '').split(/\r?\n/);
   const problems = [];
@@ -676,7 +694,7 @@ export function preflight(root, { env = process.env, run } = {}) {
         .map((bucket) => ({ ...bucket, e2e: bucketE2e(planText, bucket.id) }));
       problems.push(...bucketPlanProblems(planText, result.buckets));
       if (result.e2e !== 'off') notes.push(...journeyNotes(planText, result.buckets));
-      notes.push(...conventionsNotes(planText));
+      notes.push(...conventionsNotes(planText), ...sizeNotes(planText));
     }
   }
 
