@@ -202,6 +202,14 @@ describe('commit step: a file that is tracked and git-ignored', () => {
     const state = JSON.parse(readFileSync(join(project.root, '.claude', 'factory', 'driver-state.json'), 'utf8'));
     assert.ok(prFacts({ root: project.root, state, ids: ['1'] }).gaps.some((line) => /Not committed.*local\/settings\.json/.test(line)), 'the pull request lists it under Known gaps');
   });
+
+  it('starts a run although such a file is already changed, because it will not be committed', async () => {
+    const project = projectWithIgnoredTracked({ names: ['Alpha'] });
+    writeFileSync(join(project.root, 'local', 'settings.json'), 'edited by hand\n');
+    const result = await project.run();
+    assert.equal(result.status, 'done', `${JSON.stringify(result)}\n${project.output.join('\n')}`);
+    assert.ok(!filesOfBucket(project.root, 1).includes('local/settings.json'));
+  });
 });
 
 describe('pr mode: push and pull requests (a stand-in gh, a local bare remote)', () => {

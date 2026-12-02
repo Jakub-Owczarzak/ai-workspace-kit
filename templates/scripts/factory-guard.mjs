@@ -680,7 +680,12 @@ export function preflight(root, { env = process.env, run } = {}) {
   });
   // A change to a tracked file is somebody's unfinished work and stops the run. A file git does not know (`??`) is a stray:
   // the script never stages what was untracked at the start, so it cannot end up in a bucket's commit. It is listed, not a stop.
-  const foreign = outside.filter((line) => !line.startsWith('??')).map((line) => line.slice(3).trim());
+  // A file git tracks although .gitignore lists it is never added to a bucket's commit, so an unstaged change to it does not
+  // stop the run either.
+  const ignoredTracked = new Set(ask('git', ['ls-files', '-z', '--cached', '--ignored', '--exclude-standard']).stdout.split('\0').filter(Boolean));
+  const local = outside.filter((line) => line.startsWith(' ') && ignoredTracked.has(line.slice(3).trim()));
+  const foreign = outside.filter((line) => !line.startsWith('??') && !local.includes(line)).map((line) => line.slice(3).trim());
+  if (local.length) notes.push(`Changed files that git tracks although .gitignore lists them: ${local.map((line) => line.slice(3).trim()).join(', ')}. They are not committed.`);
   const strays = outside.filter((line) => line.startsWith('??')).map((line) => line.slice(3).trim());
   if (foreign.length) {
     const shown = foreign.slice(0, 5).join(', ') + (foreign.length > 5 ? `, and ${foreign.length - 5} more` : '');
