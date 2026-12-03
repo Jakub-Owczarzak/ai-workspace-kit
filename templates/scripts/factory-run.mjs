@@ -63,7 +63,8 @@ import { loadWorkflowConfig } from './workflow-config.mjs';
 import { copiedScreenshots, designPairs, designWarnings, filesRead, listImages, onlyFilter, parseDesignLine, parseScreenshotsLine, verifyReview } from './design-guard.mjs';
 import { SPEC_FILE, connectSources, exportDesignReferences, extraNodesFor, missingDesignNodes, parseNodesLine, parseSourcesLine, readSavedSpec, saveSpec, scopeSpec, specSummary, whyNotCovered } from './figma-spec.mjs';
 import { REPORT_FILE as AUDIT_FILE, runPlanAudit } from './plan-audit.mjs';
-import { carriedLines, describeItem, openLines, renderLedger, reviewerLedgerText, updateLedger } from './factory-ledger.mjs';
+import { planPatch, restoreOutside, snapshotTree } from './supervisor-guard.mjs';
+import { carriedLines,describeItem, openLines, renderLedger, reviewerLedgerText, updateLedger } from './factory-ledger.mjs';
 import { makeAutonomous, usageLimitIn, usageLimitStop } from './autonomy.mjs';
 import { crawlApp, crawlGaps, crawlPossible, fixerText as crawlFixText, knownFrom, remember, reviewerText as crawlReviewText, sortFindings } from './factory-crawl.mjs';
 import { CAPTURE_DIR, MAX_DEPTH, MAX_FOLLOW_UPS, MAX_TRIES, SAVED_DIR, captureResult, childPlan, ensureExcluded, iconsInSources, iconsMissingFromPlan, isSparse, loadSources, publishCaptures, retrievalPrompt, reuseSources, validateCapture, writeCapture } from './mcp-capture.mjs';
@@ -249,7 +250,7 @@ export function supervisorPrompt({ reason, report, root }) {
     '',
     `Project folder: ${root}`,
     `- .claude/factory/report.md, driver-state.json (the buckets and their steps), usage.jsonl (cost), handoff/ (what each worker said), logs/ (the stream of each worker: look at the end), evidence/ (what the checks ran)`,
-    '- AGENTS.md (the project commands), PLAN.md (read only)',
+    '- AGENTS.md (the project commands), PLAN.md (the one exception below)',
     '',
     '## How to work',
     '',
@@ -260,14 +261,20 @@ export function supervisorPrompt({ reason, report, root }) {
     '',
     '## What you may not do',
     '',
-    '- Change product code, tests, PLAN.md, the design files, or the git history; use `git add`, `commit`, `checkout`, `switch`, `reset`, `stash`, `merge`, `rebase` or `push`.',
+    '- Change product code, tests, the design files, or the git history; use `git add`, `commit`, `checkout`, `switch`, `reset`, `stash`, `merge`, `rebase` or `push`. The script checks the files after your call and puts back every change outside .claude/factory/ and e2e-out/.',
+    '- Change PLAN.md, except as below.',
     '- Install, add or upgrade a package, except restoring the dependencies from the lockfile (`npm ci` or the lockfile equivalent).',
     '- Raise a budget, read or print a token or a key, or delete anything outside the folders of this run.',
     '- Decide something about what to build, or answer a conflict between the plan and the design: that is the owner\'s. Say so.',
     '',
+    '## A technical line of the plan',
+    '',
+    'When the stop comes from a wrong technical line of PLAN.md and a sentence of the plan itself (a bucket\'s "Done when", the Decision policy) already settles the right value, you may correct it. Only these lines: `Screenshots:`, `Design:`, `Design images:`, `Design nodes:`, `Sources:` and `E2E:`. Never remove one, never switch end-to-end tests off, and never touch a goal, a step, "Done when" or anything settled by the owner. Quote the sentence word for word on its own line, `Plan rule: "<the sentence>"`, and end with `Status: patched the plan: <what you changed and why>`. Anything else in PLAN.md is put back.',
+    '',
     '## How to finish',
     '',
     'End your last message with exactly one of these lines, and nothing after it:',
+    '- `Status: patched the plan: <what you changed and why>` (only as described above)',
     '- `Status: fixed: <the cause, the change, and the proof that the failing command now works>`',
     '- `Status: not fixed: <the cause if you found it, and why you could not repair it>`',
     '- `Status: needs the owner: <the one question or action that only the owner can do>`',
@@ -298,7 +305,7 @@ export async function superviseStop({ root, env = process.env, out, result, use,
     out(`The supervisor was already called ${times} times in this run: the run stays stopped. (factory.supervisorCalls sets the limit; 0 means no limit.)`);
     return false;
   }
-  const blocker = `supervisor-blocker:${String(result.reason).slice(0, 160)}`;
+  const blocker = `supervisor-blocker:${blockerKey(result.reason)}`;
   if ((use.get(blocker) ?? 0) >= SUPERVISOR_SAME_BLOCKER) {
     out(`The supervisor already tried this blocker ${SUPERVISOR_SAME_BLOCKER} times and it came back: the run stays stopped.`);
     return false;
@@ -313,8 +320,7 @@ export async function superviseStop({ root, env = process.env, out, result, use,
   use.set('supervisor', times + 1);
   use.set(blocker, (use.get(blocker) ?? 0) + 1);
   const dir = join(root, FACTORY_DIR, 'supervisor');
-  // The count of calls is per process (a restart is a new run, with its own calls); the number of the files is not: it continues
-  // after the highest on disk, so a result of an earlier process is never overwritten.
+  // The number of the files continues after the highest on disk, so an earlier result is never overwritten.
   const number = nextSupervisorNumber(dir);
   let report = '';
   try {
@@ -325,19 +331,44 @@ export async function superviseStop({ root, env = process.env, out, result, use,
   out(`Supervisor ${times + 1} of ${limit > 0 ? limit : 'any number'}: looking into "${String(result.reason).slice(0, 160)}" (${cap > 0 ? `at most ${cap} dollars` : 'no cap of its own'}).`);
   const promptFile = writeFactoryText(join(dir, `prompt-${number}.md`), supervisorPrompt({ reason: result.reason, report, root }));
   const given = { ...worker, command: cap > 0 ? withBudgetCap(worker.command, cap) : worker.command };
-  const cleanPaths = { mcp: join(root, FACTORY_DIR, 'clean', 'mcp-supervisor.json'), settings: join(root, FACTORY_DIR, 'clean', 'settings.json') };
+  const cleanPaths = { mcp: join(root, FACTORY_DIR, 'clean', 'mcp-supervisor.json'), settings: join(root, FACTORY_DIR, 'clean', 'settings-supervisor.json') };
   const clean = cleanStartFor(given, 'fixer', cleanPaths);
-  for (const [key, text] of Object.entries(clean.files)) writeFactoryText(cleanPaths[key], text);
+  for (const [key, text] of Object.entries(clean.files)) writeFactoryText(cleanPaths[key], key === 'settings' ? supervisorSettings(text) : text);
+  // What it may not change is also checked afterwards: not every tool honours permission rules, and a shell command can get round them.
+  const planFile = join(root, 'PLAN.md');
+  const planText = () => (existsSync(planFile) ? readFileSync(planFile, 'utf8') : '');
+  const planBefore = planText();
+  const before = snapshotTree(root);
   const values = { '{prompt_file}': promptFile, '{handoff}': '', '{bucket}': 'supervisor', '{role}': 'supervisor', '{cwd}': root };
   const args = clean.command.map((part) => Object.entries(values).reduce((text, [key, value]) => text.replaceAll(key, value), part));
   const outcome = await runWorker({ root, args, timeoutSeconds: given.timeoutSeconds, env: { ...clean.env, ...given.env }, maxOutputChars: orchestrator.limits.maxOutputChars });
   writeFactoryText(join(dir, `log-${number}.log`), outcome.output);
   const parsed = parseWorkerOutput(outcome.output);
   appendFileSync(join(root, FACTORY_DIR, 'usage.jsonl'), `${JSON.stringify({ at: new Date().toISOString(), bucket: 'supervisor', role: 'supervisor', round: number, tool: given.tool, side: given.side, exit: outcome.exit, timedOut: outcome.timedOut, seconds: outcome.seconds, cleanStart: clean.applied, usage: parsed.usage })}\n`);
-  const verdicts = [...String(outcome.output).matchAll(/Status:\s*(fixed|not[ -]fixed|needs[ -]the[ -]owner|needs-owner|send[ -]to[ -](?:the[ -])?fixer)\b:?\s*([^"\\\r\n]*)/gi)];
+  const verdicts = [...String(outcome.output).matchAll(/Status:\s*(patched[ -]the[ -]plan|fixed|not[ -]fixed|needs[ -]the[ -]owner|needs-owner|send[ -]to[ -](?:the[ -])?fixer)\b:?\s*([^"\\\r\n]*)/gi)];
   const last = verdicts.at(-1);
-  const kind = last ? (/^fixed$/i.test(last[1]) ? 'fixed' : /needs/i.test(last[1]) ? 'needs the owner' : /^send/i.test(last[1]) ? 'send to fixer' : 'not fixed') : 'no verdict';
-  const said = (last?.[2] ?? '').trim();
+  let kind = last ? (/^patched/i.test(last[1]) ? 'patched the plan' : /^fixed$/i.test(last[1]) ? 'fixed' : /needs/i.test(last[1]) ? 'needs the owner' : /^send/i.test(last[1]) ? 'send to fixer' : 'not fixed') : 'no verdict';
+  let said = (last?.[2] ?? '').trim();
+  const keepDir = join(dir, `reverted-${number}`);
+  const restored = restoreOutside(root, before, { keepDir });
+  if (restored.headMoved) {
+    kind = 'needs the owner';
+    said = `the supervisor moved the git history (HEAD was ${before.head}); look at git log before running again`;
+  }
+  if (restored.reverted.length) out(`Supervisor ${number}: put back ${restored.reverted.length} file(s) it may not change (${restored.reverted.slice(0, 5).join(', ')}); what it wrote is in .claude/factory/supervisor/reverted-${number}/.`);
+  const planAfter = planText();
+  const rule = [...String(outcome.output).matchAll(/Plan rule:\s*\\?["“]([^"”\\\r\n]+)/gi)].at(-1)?.[1] ?? null;
+  const patch = planPatch(planBefore, planAfter, rule);
+  if (patch.problems.length) {
+    writeFactoryText(join(keepDir, 'PLAN.md'), planAfter);
+    writeFileSync(planFile, planBefore);
+    out(`Supervisor ${number}: PLAN.md was put back: ${patch.problems.join('; ')}.`);
+  } else if (patch.changed) {
+    const shown = patch.patches.map((part) => [`In ${part.where}:`, '', '```diff', ...part.before.map((line) => `- ${line}`), ...part.after.map((line) => `+ ${line}`), '```'].join('\n')).join('\n\n');
+    appendFileSync(join(dir, 'plan-patches.md'), `## Supervisor ${number}\n\nPlan sentence: "${rule}"\n\nStop: ${String(result.reason).slice(0, 300)}\n\n${shown}\n\n`);
+    out(`The supervisor changed lines of PLAN.md, settled by "${rule}" (.claude/factory/supervisor/plan-patches.md).`);
+  }
+  if (kind === 'patched the plan' && (patch.problems.length || !patch.changed)) kind = 'not fixed';
   writeFactoryText(join(dir, `result-${number}.md`), `# Supervisor ${number}\n\nStop: ${result.reason}\n\nVerdict: ${kind}\n\n${said}\n`);
   // One line per call, never rewritten: what stopped, what the supervisor concluded and what it cost.
   appendFileSync(join(dir, 'history.jsonl'), `${JSON.stringify({ at: new Date().toISOString(), number, stop: String(result.reason).slice(0, 300), verdict: kind, said: said.slice(0, 500), usage: parsed.usage ?? null })}\n`);
@@ -350,7 +381,8 @@ export async function superviseStop({ root, env = process.env, out, result, use,
     out(`Supervisor ${number}: sent to the fixer: ${said}. The run starts again, and the fixer gets this instruction first.`);
     return true;
   }
-  if (kind !== 'fixed') {
+  if (kind !== 'fixed' && kind !== 'patched the plan') {
+    appendFileSync(join(root, FACTORY_DIR, 'recoveries.jsonl'), `${JSON.stringify({ at: new Date().toISOString(), fix: 'supervisor-gave-up', verdict: kind, reason: String(result.reason).slice(0, 300), note: said.slice(0, 500) })}\n`);
     out(`Supervisor ${number}: ${kind}${said ? `: ${said}` : ''}. The run stays stopped (see .claude/factory/supervisor/result-${number}.md).`);
     return false;
   }
@@ -358,6 +390,25 @@ export async function superviseStop({ root, env = process.env, out, result, use,
   appendFileSync(join(root, FACTORY_DIR, 'recoveries.jsonl'), `${JSON.stringify({ at: new Date().toISOString(), fix: 'supervisor', reason: String(result.reason).slice(0, 300), note: said.slice(0, 500) })}\n`);
   out(`Recovered (supervisor): ${said || 'fixed'}. The run starts again from its saved state.`);
   return true;
+}
+
+/** One blocker, however its numbers differ from stop to stop (seconds, ports, counts); the bucket's own number stays. */
+export const blockerKey = (reason) => String(reason ?? '').replace(/(?<!Bucket )\b\d+(?:\.\d+)?/g, '#').slice(0, 160);
+
+/** The counts of repairs and supervisor calls, kept in the saved run so that a restart does not give them out again. */
+function loadCounts(root, use) {
+  return existsSync(statePath(root)) ? new Map(Object.entries(readState(root).recoveries ?? {})) : use;
+}
+
+function saveCounts(root, use) {
+  if (existsSync(statePath(root))) writeState(root, { ...readState(root), recoveries: Object.fromEntries(use) });
+}
+
+/** The settings of a Claude supervisor: it may work in the run's own folders and with the guard commands, and may not write git. */
+export function supervisorSettings(text) {
+  const allow = ['Edit(.claude/factory/**)', 'Write(.claude/factory/**)', 'Edit(e2e-out/**)', 'Write(e2e-out/**)', 'Edit(PLAN.md)', 'Bash(node scripts/factory-guard.mjs:*)'];
+  const deny = ['add', 'commit', 'checkout', 'switch', 'restore', 'reset', 'stash', 'merge', 'rebase', 'push', 'rm', 'clean'].map((verb) => `Bash(git ${verb}:*)`);
+  return `${JSON.stringify({ ...JSON.parse(text), permissions: { allow, deny } })}\n`;
 }
 
 /** The number of the next supervisor call's files: one above the highest prompt, log or result already in `dir`. */
@@ -616,6 +667,7 @@ export function finishSummary({ root, state }) {
   const carried = openLines(state.ledger);
   if (carried.length) lines.push('- Open ledger items (carried forward; all items in .claude/factory/ledger.md):', ...carried.map((line) => `  - ${cut(line)}`));
   if (orders.length) lines.push('- Text in the project that tried to give the workers orders (factory.untrustedText):', ...orders.map((line) => `  - ${line}`));
+  if (existsSync(join(root, FACTORY_DIR, 'supervisor', 'plan-patches.md'))) lines.push('- The supervisor changed lines of PLAN.md (before and after, with the plan sentence that settles each): .claude/factory/supervisor/plan-patches.md');
   if (state.untrackedAtStart?.length) lines.push(`- Untracked before the run and not committed: ${state.untrackedAtStart.slice(0, 10).join(', ')}${state.untrackedAtStart.length > 10 ? ` and ${state.untrackedAtStart.length - 10} more` : ''}`);
   lines.push('- Details: .claude/factory/usage.md (tokens and cost), review/ (each review), handoff/ (what each worker reported).');
   return lines.join('\n');
@@ -1553,8 +1605,13 @@ export async function runFactory({ root, env = process.env, out = console.log, p
     for (;;) {
       const result = await run({ root, env, out, pushApproved: approved, sourcesOnly, ghCommand, ciWaitMs, ciTimeoutMs, newStart, budgetUsd, warned });
       newStart = false;
-      if (result.status === 'stopped' && await recoverFromStop({ root, out, result, use: recoveriesUsed, run: recoveryRun })) continue;
-      if (result.status === 'stopped' && await superviseStop({ root, env, out, result, use: recoveriesUsed, budgetUsd })) continue;
+      if (result.status === 'stopped') {
+        const use = loadCounts(root, recoveriesUsed);
+        const again = await recoverFromStop({ root, out, result, use, run: recoveryRun }) || await superviseStop({ root, env, out, result, use, budgetUsd });
+        saveCounts(root, use);
+        for (const [key, count] of use) recoveriesUsed.set(key, count);
+        if (again) continue;
+      }
       // A stop report of an earlier start of this run is not true of a run that finished.
       if (result.status === 'done') moveStopReport(root, 'report.stale.md');
       if (result.status !== 'ci-fix') return result;
@@ -2485,6 +2542,8 @@ async function run({ root, env, out, pushApproved, sourcesOnly = false, ghComman
         }
       }
       entry.step = 'done';
+      // The run moved on, so the repairs of the table are available again. The supervisor's counts stay with the saved run.
+      if (state.recoveries) state.recoveries = Object.fromEntries(Object.entries(state.recoveries).filter(([key]) => key.startsWith('supervisor')));
       if (entry.ciFix) entry.ciFix = false;
       else entry.commit = git(root, ['rev-parse', '--short', 'HEAD']).stdout.trim();
       writeState(root, state);

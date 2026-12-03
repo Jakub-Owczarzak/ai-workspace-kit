@@ -116,7 +116,7 @@ A **variant** is a profile (**Solo**, **Team** or **Org**), with or without the 
 | Factory: small documentation fixes without a subagent (`factory.fastFix`) | off / docs | — | — | — | docs | docs | off | `FACTORY_FAST_FIX` |
 | Factory: an order found in text the builder reads (`factory.untrustedText`) | stop / note | — | — | — | note | stop | stop | `FACTORY_UNTRUSTED_TEXT` |
 | Factory: supervisor for blockers nothing else repairs (`factory.supervisor`) | on / off | — | — | — | on | on | on | `FACTORY_SUPERVISOR` |
-| Factory: supervisor calls per run (`factory.supervisorCalls`) | a number | — | — | — | 2 | 2 | 2 | `FACTORY_SUPERVISOR_CALLS` |
+| Factory: supervisor calls per run (`factory.supervisorCalls`) | a number | — | — | — | 0 | 0 | 0 | `FACTORY_SUPERVISOR_CALLS` |
 | Factory: cost cap of one supervisor call (`factory.supervisorBudgetUsd`) | a number | — | — | — | 1.5 | 1.5 | 1.5 | `FACTORY_SUPERVISOR_BUDGET_USD` |
 | Checks that run Claude locally (`claude.runChecks`) | true / false | false | false | false | false | false | false | `CLAUDE_RUN_CHECKS` |
 | Static config checks (`static.checks`) | true / false | true | true | true | true | true | true | `STATIC_CHECKS` |
