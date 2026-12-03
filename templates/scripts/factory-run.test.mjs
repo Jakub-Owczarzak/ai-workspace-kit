@@ -2762,6 +2762,23 @@ describe('design sources: the exact values from Figma before the first bucket', 
     assert.ok(!project.output.join('\n').includes('test-token'), 'the token is never printed');
   }));
 
+  it('audits the plan against the values it read, warns once, and goes on', withoutToken(async () => {
+    const stand = await figma();
+    const env = { ...ENV, FIGMA_TOKEN: 'test-token', FIGMA_API_BASE: stand.base };
+    const project = makeProject({ names: ['Alpha', 'Beta'] });
+    withSources(project);
+    const read = await project.run({ env, sourcesOnly: true });
+    assert.equal(read.status, 'done', project.output.join('\n'));
+    const warnings = () => project.output.filter((line) => /^plan audit: .*Frame 72:19984 .*in no bucket/.test(line));
+    assert.equal(warnings().length, 1, project.output.join('\n'));
+    assert.match(readFileSync(join(project.root, '.claude', 'factory', 'plan-audit.md'), 'utf8'), /\| 72:19984 \| Mobile 360 \| 360 \| \*\*none\*\* \|/);
+
+    project.output.length = 0;
+    const built = await project.run({ env });
+    assert.equal(built.status, 'done', project.output.join('\n'));
+    assert.equal(warnings().length, 1, 'once per run, not once per bucket');
+  }));
+
   it('turns a rejected token into a stop before any worker', withoutToken(async () => {
     const stand = await figma(403);
     const project = makeProject({ names: ['Alpha'] });
