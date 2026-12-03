@@ -8,7 +8,7 @@ const ACTION_TIMEOUT_MS = 3000;
 const MARK = 'data-factory-crawl';
 
 // Runs in the page. Marks each control with a number and returns what it is, plus everything laid out as a table.
-function readScreen(mark) {
+export function readScreen(mark) {
   const visible = (element) => {
     const box = element.getBoundingClientRect();
     const style = getComputedStyle(element);
@@ -25,7 +25,7 @@ function readScreen(mark) {
     if (cells.length < 3 || !visible(element) || element.getBoundingClientRect().height > 120) continue;
     const boxes = cells.map((cell) => cell.getBoundingClientRect());
     if (boxes.some((box, index) => index && box.left < boxes[index - 1].right - 1)) continue; // not side by side
-    if (cells.some((cell) => !cell.innerText?.trim())) continue;
+    if (cells.filter((cell) => cell.innerText?.trim()).length < 3) continue; // other cells may hold only an icon
     const key = boxes.map((box) => Math.round(box.left / 4)).join(',');
     layouts.set(key, [...(layouts.get(key) ?? []), element]);
   }
@@ -41,9 +41,11 @@ function readScreen(mark) {
     let frame = line.parentElement;
     while (frame !== document.body && !drawn(frame)) frame = frame.parentElement;
     const style = getComputedStyle(frame);
-    const cells = [...line.children].filter(visible).map((cell) => cell.getBoundingClientRect());
+    const lastCell = [...line.children].filter(visible).at(-1).getBoundingClientRect();
+    // Counted from the inner left edge of the frame, so a pinned first column beside these lines is used width.
+    const innerLeft = frame.getBoundingClientRect().left + frame.clientLeft + parseFloat(style.paddingLeft);
     return {
-      contentWidth: cells.at(-1).right - cells[0].left,
+      contentWidth: lastCell.right - innerLeft,
       containerWidth: frame.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight),
     };
   };
