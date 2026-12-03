@@ -2,8 +2,8 @@
 
 Applies to every line you write or change, in any language.
 
-- **Names are full words**, never abbreviations: `quantity`, not `qty`; `nextProduct`, not `p`; `imageUri`, not `uri`. A
-  reader knows what each thing is from its name and types alone; if a name needs a comment to be understood, rename it.
+- **Full words** for variables, functions and arguments: `quantity`, not `qty`. A name says what a thing is.
+- **Code reads like a book,** top to bottom, story before details: it documents itself.
 - **Explain the non-obvious, briefly.** A formula, a state-update trick, a platform workaround or a surprising
   constraint gets a short comment saying what it does and why. Do not comment the obvious.
 - **One source of truth.** Define a constant, table or rule once and import it; never copy a number or a list. Name a

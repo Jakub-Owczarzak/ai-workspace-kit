@@ -8,10 +8,13 @@ import { spawnSync } from 'node:child_process';
 
 const SKIP = new Set(['node_modules', '.git']);
 const FILE_TIMEOUT_MS = Number(process.env.TEST_FILE_TIMEOUT_MS ?? 120000);
-// Files that start many real git repositories and child processes on purpose get more time (measured on Windows:
-// the driver tests take about three and a half minutes on a fast machine and 8 to 10 minutes on a Windows runner, and the file grows
-// with every fix of the factory: 720 seconds was exceeded once it had 40 more tests); a hang there is still named, just later.
-const SLOW_FILES = { 'templates/scripts/factory-run.test.mjs': 1080000 };
+// Files that start many real git repositories and child processes on purpose get more time; a hang there is still
+// named, just later. The driver tests are split by subject: as one file they passed 18 minutes on a Windows runner.
+// A part that nears its limit is split again rather than given more time.
+const DRIVER_LIMIT_MS = 600000;
+const SLOW_FILES = Object.fromEntries(
+  ['', '-features', '-pr', '-recovery', '-sources', '-workers'].map((part) => [`templates/scripts/factory-run${part}.test.mjs`, DRIVER_LIMIT_MS]),
+);
 
 function* findTests(dir) {
   for (const entry of readdirSync(dir, { withFileTypes: true })) {

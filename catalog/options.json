@@ -278,6 +278,27 @@
     },
 
     {
+      "id": "rule.current-docs",
+      "kind": "rule",
+      "source": "rules/current-docs.md",
+      "title": "Current, version-correct code",
+      "what": "Checks the project's version and the official documentation before writing; looks up the current release when none is stated.",
+      "impact": "New code uses current syntax for the versions in use. The assistant reads documentation more often.",
+      "default": true,
+      "touches": ["always-on instruction file of each tool"]
+    },
+    {
+      "id": "skill.code-rules",
+      "kind": "skill",
+      "source": "skills/code-rules",
+      "installAs": "wk-code-rules",
+      "title": "Code rules for your versions",
+      "what": "Drafts the project's code rules in any language: versions checked against official documentation, architecture, folder tree and readable code. Saved only after you approve.",
+      "impact": "Reads documentation on the web, which costs tokens. Changes no code and upgrades nothing.",
+      "default": true,
+      "touches": [".claude/skills/wk-code-rules/", ".claude/rules/code-rules.md and one line of AGENTS.md (only after you approve the draft)"]
+    },
+    {
       "id": "rule.readable-code",
       "kind": "rule",
       "source": "rules/readable-code.md",

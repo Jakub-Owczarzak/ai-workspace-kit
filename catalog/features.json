@@ -3,6 +3,15 @@
   "groups": ["quality", "delivery", "factory", "planning", "design"],
   "features": [
     {
+      "id": "code-rules",
+      "group": "quality",
+      "title": "Code rules for your versions",
+      "what": "A skill that drafts the project's code rules from its versions and the official documentation, and a rule that checks the version before writing.",
+      "impact": "Installs one skill and one rule.",
+      "options": ["skill.code-rules", "rule.current-docs"],
+      "controls": {}
+    },
+    {
       "id": "tdd",
       "group": "quality",
       "title": "Test-first development",

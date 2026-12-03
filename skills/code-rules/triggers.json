@@ -1,0 +1,13 @@
+{
+  "should": [
+    "Set up code rules for this project",
+    "Write our coding standards from the versions we use",
+    "What are the current best practices for our framework version? Make them rules",
+    "Refresh the code conventions after the upgrade"
+  ],
+  "shouldNot": [
+    "Review this diff and list the bugs",
+    "Upgrade our dependencies to the latest versions",
+    "Write the project overview for assistants"
+  ]
+}

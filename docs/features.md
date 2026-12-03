@@ -17,12 +17,13 @@ A **variant** is a profile (**Solo**, **Team** or **Org**), with or without the 
 
 **How you change things.** Every ✅ and ⬜ row is yours to switch. A *feature* (option) is chosen in the setup questions, or later by editing the `enabled` list in `.claude/workspace-kit/choices.json` and running `node .claude/workspace-kit/bin/cli.mjs apply --choices .claude/workspace-kit/choices.json`. A *setting* (control) is changed with `overrides` in `.claude/workflow.json` (for example `"factory.mode": "pr"`), or for one command with the environment variable in the last column (for example `FACTORY_MODE=pr`). The *fixed safeguards* below are not settings.
 
-<details><summary>Features you can switch on or off (46)</summary>
+<details><summary>Features you can switch on or off (48)</summary>
 
 **Rules**
 
 | Feature | Solo | Team | Org | Factory Solo | Factory Team | Factory Org | Needs |
 |---|:-:|:-:|:-:|:-:|:-:|:-:|---|
+| Current, version-correct code (`rule.current-docs`) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |   |
 | Readable, self-documenting code (`rule.readable-code`) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |   |
 | Tidy repository (`rule.repo-tidiness`) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |   |
 | Keep the docs fresh (`rule.docs-fresh`) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |   |
@@ -38,6 +39,7 @@ A **variant** is a profile (**Solo**, **Team** or **Org**), with or without the 
 
 | Feature | Solo | Team | Org | Factory Solo | Factory Team | Factory Org | Needs |
 |---|:-:|:-:|:-:|:-:|:-:|:-:|---|
+| Code rules for your versions (`skill.code-rules`) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |   |
 | Router (`skill.workspace-router`) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |   |
 | Goal-first planner (`skill.goal-first-planner`) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |   |
 | Pull request description (`skill.pr-description`) | ✅ | ✅ | ✅ | 🔒 | 🔒 | 🔒 |   |
