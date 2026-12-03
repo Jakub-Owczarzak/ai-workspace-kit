@@ -6,7 +6,7 @@
 //
 // It runs the project's own Playwright with a temporary config laid over playwright.config, so the server, the
 // address and the browser settings are the project's. Settings (all optional) under "crawl" in
-// .claude/orchestrator.json: routes, widths, maxRoutes, maxControls (per screen), timeBudgetSeconds.
+// .claude/orchestrator.json: routes, widths, maxRoutes, maxControls (per screen), timeBudgetSeconds, minFill.
 // Writes crawl.json and crawl.md to --out (default .claude/factory/crawl). Findings do not fail it; exit 1 means the
 // crawl itself did not finish or saw nothing.
 
@@ -124,7 +124,7 @@ function main(argv) {
   }
 
   const ended = run.status === 0 ? [] : [`the rest: Playwright ended with ${run.status === null ? 'a time-out' : `code ${run.status}`}`];
-  const result = judge({ ...observed, skipped: [...(observed.skipped ?? []), ...ended] });
+  const result = judge({ ...observed, minFill: options.minFill, skipped: [...(observed.skipped ?? []), ...ended] });
   const report = formatReport(result);
   mkdirSync(out, { recursive: true });
   writeFileSync(join(out, 'crawl.json'), `${JSON.stringify(result, null, 2)}\n`);

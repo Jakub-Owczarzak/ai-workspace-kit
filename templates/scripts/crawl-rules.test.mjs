@@ -45,6 +45,33 @@ test('a table whose column headers carry no role is reported, not skipped', () =
   assert.deepEqual(types(judge({ tables: [{ ...table, marked: true }] })), []);
 });
 
+const frame = (over = {}) => ({ route: '/', state: '', width: 1920, name: 'Price', marked: true, contentWidth: 1180, containerWidth: 1200, ...over });
+
+test('on a desktop width a table that leaves much of its frame empty is reported with the share it uses', () => {
+  const result = judge({ tables: [frame({ contentWidth: 720 })] });
+  assert.deepEqual(types(result), ['table-not-filled']);
+  assert.match(result.findings[0].detail, /60%/);
+  assert.deepEqual(types(judge({ tables: [frame()] })), []);
+  assert.deepEqual(types(judge({ tables: [frame({ contentWidth: 720, width: 360 })] })), []);
+});
+
+test('the share a table must use can be set', () => {
+  assert.deepEqual(types(judge({ tables: [frame({ contentWidth: 720 })], minFill: 0.5 })), []);
+});
+
+test('a desktop table wider than its frame is cut off; on a phone it may scroll', () => {
+  assert.deepEqual(types(judge({ tables: [frame({ contentWidth: 1400 })] })), ['table-overflows']);
+  assert.deepEqual(types(judge({ tables: [frame({ contentWidth: 1400, width: 360 })] })), []);
+});
+
+test('a page that scrolls sideways is reported at every width', () => {
+  const pages = [360, 1920].map((width) => ({ route: '/', state: '', width, overflow: 40 }));
+  const result = judge({ pages });
+  assert.deepEqual(types(result), ['page-overflows']);
+  assert.deepEqual(result.findings[0].widths, [360, 1920]);
+  assert.deepEqual(types(judge({ pages: [{ ...pages[0], overflow: 1 }] })), [], 'one pixel is rounding');
+});
+
 test('the report says what was visited, so an empty list cannot pass for a crawl that saw nothing', () => {
   const text = formatReport(judge({ controls: [control({ kind: 'header' })], states: 3 }));
   assert.match(text, /1 controls \(1 column headers\) in 3 screens/);

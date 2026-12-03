@@ -31,8 +31,25 @@ function controlProblems(control) {
   return problems;
 }
 
-const tableProblems = (table) =>
-  table.marked ? [] : [['unmarked-table', 'looks like a table, but no column header carries the columnheader role']];
+// How much of its frame a table must use on a desktop width, unless the project sets crawl.minFill.
+export const MIN_FILL = 0.9;
+const ROUNDING_PIXELS = 1;
+
+function tableProblems(table, minFill) {
+  const problems = table.marked ? [] : [['unmarked-table', 'looks like a table, but no column header carries the columnheader role']];
+  // On a phone a table may scroll sideways or stay narrow; the frame is judged where there is room.
+  if (!isDesktop(table.width) || !table.containerWidth) return problems;
+  const share = table.contentWidth / table.containerWidth;
+  if (table.contentWidth > table.containerWidth + ROUNDING_PIXELS) {
+    problems.push(['table-overflows', `its columns need ${Math.round(table.contentWidth)} pixels, its frame has ${Math.round(table.containerWidth)}`]);
+  } else if (share < minFill) {
+    problems.push(['table-not-filled', `its columns use ${Math.round(share * 100)}% of the width of its frame`]);
+  }
+  return problems;
+}
+
+const pageProblems = (page) =>
+  page.overflow > ROUNDING_PIXELS ? [['page-overflows', `the page scrolls sideways by ${Math.round(page.overflow)} pixels`]] : [];
 
 // One finding per defect and place; the widths it shows at are listed with it.
 function collect(findings, observation, [type, detail]) {
@@ -44,10 +61,11 @@ function collect(findings, observation, [type, detail]) {
   findings.set(key, found);
 }
 
-export function judge({ controls = [], tables = [], states = 0, skipped = [] }) {
+export function judge({ controls = [], tables = [], pages = [], states = 0, skipped = [], minFill = MIN_FILL }) {
   const findings = new Map();
   for (const control of controls) for (const problem of controlProblems(control)) collect(findings, control, problem);
-  for (const table of tables) for (const problem of tableProblems(table)) collect(findings, table, problem);
+  for (const table of tables) for (const problem of tableProblems(table, minFill)) collect(findings, table, problem);
+  for (const page of pages) for (const problem of pageProblems(page)) collect(findings, { name: 'the page', ...page }, problem);
   const headers = controls.filter((control) => control.kind === 'header').length;
   return { findings: [...findings.values()], counts: { controls: controls.length, headers, states }, skipped };
 }

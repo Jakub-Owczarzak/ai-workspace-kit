@@ -163,7 +163,8 @@ bottom to top, with a normal push. The factory never force-pushes.
 ## Interaction crawl
 
 `node scripts/interaction-crawl.mjs` clicks through the running app without a model and lists dead controls, column
-headers that explain nothing, text cursors on controls and tables whose headers are not marked.
+headers that explain nothing, text cursors on controls, tables whose headers are not marked, desktop tables that
+leave more than a tenth of their frame empty or are cut off (`crawl.minFill`, 0.9), and pages that scroll sideways.
 
 - It runs the project's Playwright with a temporary config (`.factory-crawl/`, removed afterwards) laid over
   `playwright.config`, so the server and address are the project's.

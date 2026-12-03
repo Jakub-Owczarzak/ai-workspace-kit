@@ -32,10 +32,28 @@ function readScreen(mark) {
   const grids = [...layouts.values()].filter((lines) => lines.length >= 3);
   const headerLines = grids.map((lines) => lines.reduce((top, line) => (line.getBoundingClientRect().top < top.getBoundingClientRect().top ? line : top)));
 
+  // The frame of a table is the nearest box around its lines that is drawn (border or background), else the page.
+  const drawn = (element) => {
+    const style = getComputedStyle(element);
+    return parseFloat(style.borderLeftWidth) > 0 || !['rgba(0, 0, 0, 0)', 'transparent'].includes(style.backgroundColor);
+  };
+  const measure = (line) => {
+    let frame = line.parentElement;
+    while (frame !== document.body && !drawn(frame)) frame = frame.parentElement;
+    const style = getComputedStyle(frame);
+    const cells = [...line.children].filter(visible).map((cell) => cell.getBoundingClientRect());
+    return {
+      contentWidth: cells.at(-1).right - cells[0].left,
+      containerWidth: frame.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight),
+    };
+  };
+
   const tables = headerLines.map((line) => ({
     name: label(line),
     marked: Boolean(line.querySelector(markedHeader)),
+    ...measure(line),
   }));
+  const overflow = document.documentElement.scrollWidth - document.documentElement.clientWidth;
   // A marked table counts even when it is too small or too uneven for the layout search.
   for (const table of document.querySelectorAll('table, [role="table"], [role="grid"]')) {
     if (visible(table) && !headerLines.some((line) => table.contains(line))) {
@@ -63,7 +81,7 @@ function readScreen(mark) {
     };
   });
   const links = [...document.querySelectorAll('a[href]')].map((link) => link.href);
-  return { controls, tables, links, headers: controls.filter((control) => control.kind === 'header').map((control) => control.name) };
+  return { controls, tables, overflow, links, headers:controls.filter((control) => control.kind === 'header').map((control) => control.name) };
 }
 
 // Runs in the page. The corners tell a theme change from a hover colour on the control itself.
@@ -193,6 +211,7 @@ async function crawlWidth({ visit, width, baseURL, options, observed, deadline, 
     observed.states += 1;
     layouts.add(`${screen.route} ${read.headers.join('|')}`);
     observed.tables.push(...read.tables.map((table) => ({ ...at, ...table })));
+    observed.pages.push({ ...at, overflow: read.overflow });
     read.links.forEach(addRoute);
 
     // Behind a tab only what the tab brought is new: its headers, and controls the first screen did not have.
@@ -238,7 +257,7 @@ const visitor = ({ browser, baseURL, contextOptions, width }) => async (screen, 
 };
 
 export async function crawl({ browser, baseURL, options, contextOptions = {}, save = () => {} }) {
-  const observed = { controls: [], tables: [], states: 0, skipped: [] };
+  const observed = { controls: [], tables: [], pages: [], states: 0, skipped: [] };
   const deadline = Date.now() + options.timeBudgetSeconds * 1000;
   // The widths run side by side, each with the whole time budget.
   await Promise.all(options.widths.map((width) => {
