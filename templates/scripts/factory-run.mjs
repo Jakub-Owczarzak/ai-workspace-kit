@@ -2258,7 +2258,8 @@ async function run({ root, env, out, pushApproved, sourcesOnly = false, ghComman
         out(`Warning: the ${role} worker started with ${result.startTokens.toLocaleString('en-US')} tokens of context before it read the task, and the model re-reads that on every turn. See docs/clean-start.md.`);
       }
       appendFileSync(join(root, FACTORY_DIR, 'usage.jsonl'), `${JSON.stringify({ at: new Date().toISOString(), bucket: String(id), role, round: number, tool: worker.tool, side: worker.side, exit: result.exit, timedOut: result.timedOut, seconds: result.seconds, promptChars: prompt.length, promptTokens, cleanStart: clean.applied, mcp: clean.mcpServers ?? [], startTokens: result.startTokens, context: contextStats(result.output), usage: parsed.usage })}\n`);
-      if (gitState() !== gitBefore) return { hard: true,reason: `the ${role} worker changed git state (a commit, a reset or another branch: now ${gitState()}, before ${gitBefore}); only the script may do that. Look at git log and git status before running again.`, details: parsed.text || result.output };
+      writeUsage(); // the summary is current after every call, so a run can be watched while it goes
+      if (gitState() !== gitBefore) return { hard: true, reason: `the ${role} worker changed git state (a commit, a reset or another branch: now ${gitState()}, before ${gitBefore}); only the script may do that. Look at git log and git status before running again.`, details: parsed.text || result.output };
       // The usage limit of the account is not a failure of the work, and a second attempt meets the same limit: a hard stop with
       // the state kept, and the bucket is built again from where it was when the script is started after the reset.
       const limited = usageLimitIn(result.output);

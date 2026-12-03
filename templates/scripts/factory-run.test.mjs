@@ -3572,6 +3572,16 @@ describe('autonomous mode: "autonomy": "full" in .claude/orchestrator.json', () 
     assert.match(autoAnswerText('where should the settings live?'), /structure[\s\S]*never[\s\S]*Decision[\s\S]*Then the owner is asked\.$/);
   });
 
+  it('rewrites the usage summary after every worker call, not only at the end', async () => {
+    const project = makeProject({ names: ['Alpha'] });
+    writeFileSync(join(project.root, 'probe.mjs'), "import { appendFileSync, existsSync, mkdirSync } from 'node:fs';\nmkdirSync('.claude/factory', { recursive: true });\nappendFileSync('.claude/factory/probe.txt', `${existsSync('.claude/factory/usage.md')}\\n`);\n");
+    writeFileSync(join(project.root, 'AGENTS.md'), '# Demo\n\n## Commands\n\n```\nnode probe.mjs   # test\n```\n');
+    git(project.root, 'add', '-A');
+    git(project.root, 'commit', '-q', '-m', 'probe');
+    assert.equal((await project.run()).status, 'done', project.output.join('\n'));
+    assert.match(readFileSync(join(project.root, '.claude', 'factory', 'probe.txt'), 'utf8'), /true/, 'the checks after the builder see its cost');
+  });
+
   it('replaces the permission flags of a Claude builder with no prompts and the deny list, and leaves the reviewer alone', async () => {
     const project = makeProject({ names: ['Alpha'], worker: { tool: 'claude' } });
     configure(project, (config) => {
