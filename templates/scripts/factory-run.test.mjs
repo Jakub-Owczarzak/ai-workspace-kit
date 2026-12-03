@@ -2684,6 +2684,42 @@ describe('the command line and the source', () => {
 });
 
 // The design values the plan names are read from Figma once, before any bucket (scripts/figma-spec.mjs).
+describe('the carry-forward ledger in the factory run', () => {
+  const read = (project, ...path) => readFileSync(join(project.root, ...path), 'utf8');
+  const OPEN = { say: 'Not checked: the app on a real phone\n\nBlocking: 0' };
+  const env = { ...ENV, REVIEW_MODE: 'advisory' };
+
+  it('gives an open item to the next reviewer, and holds the third bucket until the owner answers it', async () => {
+    const project = makeProject({ names: ['Alpha', 'Beta', 'Gamma'], review: {}, scenario: { '1:reviewer': OPEN }, settings: { autonomy: 'full' } });
+    const held = await project.run({ env });
+    assert.equal(held.status, 'stopped', project.output.join('\n'));
+    assert.match(held.reason, /^Bucket 3: .*older than one bucket.*only you/);
+    const prompt = project.calls().find((call) => call.role === 'reviewer' && String(call.bucket) === '2').prompt;
+    assert.match(prompt, /L1 \(bucket 1, not checked\): the app on a real phone/);
+    assert.match(read(project, '.claude', 'factory', 'pr-2.md'), /Carried forward L1 \(bucket 1, not checked\)/);
+    assert.match(read(project, '.claude', 'factory', 'ledger.md'), /\| L1 \| 1 \| not checked \| open \|/);
+    const report = read(project, '.claude', 'factory', 'report.md');
+    assert.match(report, /L1: accepted/);
+    assert.match(report, /answers\/3\.md/);
+    assert.match(report, /Open ledger items/);
+    assert.equal(git(project.root, 'log', '--format=%s', '-1'), 'Beta (factory bucket 2)', 'the third bucket was not committed');
+
+    mkdirSync(join(project.root, '.claude', 'factory', 'answers'), { recursive: true });
+    writeFileSync(join(project.root, '.claude', 'factory', 'answers', '3.md'), 'L1: accepted\n');
+    const done = await project.run({ env });
+    assert.equal(done.status, 'done', project.output.join('\n'));
+    assert.equal(git(project.root, 'log', '--format=%s', '-1'), 'Gamma (factory bucket 3)');
+    assert.match(read(project, '.claude', 'factory', 'ledger.md'), /\| L1 \| 1 \| not checked \| accepted \|/);
+  });
+
+  it('lets the run go on when the next reviewer closes the item', async () => {
+    const project = makeProject({ names: ['Alpha', 'Beta', 'Gamma'], review: {}, scenario: { '1:reviewer': OPEN, '2:reviewer': { say: 'Ledger\n- L1: closed: checked on the phone\n\nBlocking: 0' } } });
+    const result = await project.run({ env });
+    assert.equal(result.status, 'done', project.output.join('\n'));
+    assert.match(read(project, '.claude', 'factory', 'ledger.md'), /\| L1 \| 1 \| not checked \| closed in bucket 2 \|/);
+  });
+});
+
 describe('design sources: the exact values from Figma before the first bucket', () => {
   const FILE_KEY = 'n5iABADfx4c0Ju4OW6KcmE';
   const box = (x, y, width, height) => ({ x, y, width, height });
