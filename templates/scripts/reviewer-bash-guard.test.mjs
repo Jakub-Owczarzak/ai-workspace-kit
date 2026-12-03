@@ -197,6 +197,9 @@ test('the guard stands alone but reads the Commands block exactly as factory-gua
     'npm run lint outside a fence\n```\nnpm run lint   # lint\nnpm run lint:fix   # lint\n```\r\n',
     '',
     'no commands at all',
+    '```\nuv run ruff check .\nuv run mypy app\nuv run pytest\npython -m build\n```\n',
+    '```\ndotnet format --verify-no-changes\ndotnet build\ndotnet test\n```\n',
+    '```\ngo vet ./...\ngo test ./...\npytest tests/e2e   # e2e\nruff format .\n```\n',
   ];
   for (const text of fixtures) assert.deepEqual(projectCommands(text), factoryProjectCommands(text), JSON.stringify(text));
 });

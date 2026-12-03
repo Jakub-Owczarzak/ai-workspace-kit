@@ -325,6 +325,17 @@ describe('projectCommands and recordBaseline', () => {
     assert.deepEqual(projectCommands(undefined), {});
   });
 
+  it('projectCommands names the usual commands of Python, .NET, Go and Rust without a comment', () => {
+    const read = (...lines) => projectCommands(['```', ...lines, '```'].join('\n'));
+    assert.deepEqual(read('uv sync', 'uv run ruff check .', 'uv run mypy app', 'uv run pytest', 'python -m build'), { lint: 'uv run ruff check .', typecheck: 'uv run mypy app', test: 'uv run pytest', build: 'python -m build' });
+    assert.deepEqual(read('poetry run flake8', 'poetry run pyright', 'python -m pytest -q'), { lint: 'poetry run flake8', typecheck: 'poetry run pyright', test: 'python -m pytest -q' });
+    assert.deepEqual(read('dotnet restore', 'dotnet run --project Api', 'dotnet format --verify-no-changes', 'dotnet build', 'dotnet test'), { lint: 'dotnet format --verify-no-changes', build: 'dotnet build', test: 'dotnet test' });
+    assert.deepEqual(read('go mod download', 'go run .', 'go vet ./...', 'go test ./...', 'go build ./...'), { lint: 'go vet ./...', test: 'go test ./...', build: 'go build ./...' });
+    assert.deepEqual(read('cargo clippy', 'cargo test', 'cargo build'), { lint: 'cargo clippy', test: 'cargo test', build: 'cargo build' });
+    assert.deepEqual(read('pytest tests/e2e   # e2e', 'pytest'), { test: 'pytest' });
+    assert.deepEqual(read('ruff format .', 'dotnet format'), {}, 'a command that rewrites files is no check');
+  });
+
   it('recordBaseline runs each command once and records which already fail', () => {
     withProject((root) => {
       const calls = [];
