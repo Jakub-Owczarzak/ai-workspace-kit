@@ -97,7 +97,14 @@ change is: the instruction is saved as `.claude/factory/supervisor/fixer-note.js
 the fixer first (once, for that bucket), then runs the bucket's checks and review again. If the plan does not settle it, the
 supervisor says `needs the owner`. Each call is capped at 1.5 dollars and counted in the run's cost. The number of calls is not
 limited unless `factory.supervisorCalls` sets one; the counts are kept with the saved run, so a restart does not reset them, and
-the same blocker is never handed to it more than twice. It is on unless `"supervisor": false` is set. When its fix is something a script could repeat, it writes a "Proposed recovery" to
+the same blocker is never handed to it more than twice. It is on unless `"supervisor": false` is set.
+
+What it may change is checked after each call. Every change outside `.claude/factory/` and `e2e-out/` is put back, with a copy in
+`.claude/factory/supervisor/reverted-<n>/`; that includes a file you edit yourself while it works. If it moved the git history,
+the run stays stopped for you. A Claude supervisor also gets permission rules that deny git writes. In `PLAN.md` it may correct
+only `Screenshots:`, `Design:`, `Design images:`, `Design nodes:`, `Sources:` and `E2E:` lines, never removing one or switching
+tests off, and only by quoting a sentence of the plan that settles it (`Status: patched the plan: ...`). Each such change is in
+`.claude/factory/supervisor/plan-patches.md` and named in the final report. When its fix is something a script could repeat, it writes a "Proposed recovery" to
 `.claude/factory/supervisor/proposals.md`: that is how the table grows. The manager (`/wk-run-factory`) follows the same
 procedure, written in section 4 of its skill. A new start names the last stop and moves its report to `report.stale.md`.
 

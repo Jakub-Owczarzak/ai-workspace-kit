@@ -57,7 +57,10 @@ describe('the instructions of the supervisor', () => {
   it('demand evidence before and after, and forbid product code, the plan, git, installs and the budget', () => {
     assert.match(prompt, /Reproduce the failure yourself/);
     assert.match(prompt, /show that it now works/);
-    assert.match(prompt, /Change product code, tests, PLAN\.md, the design files, or the git history/);
+    assert.match(prompt, /Change product code, tests, the design files, or the git history/);
+    assert.match(prompt, /puts back every change outside \.claude\/factory\/ and e2e-out\//);
+    assert.match(prompt, /Change PLAN\.md, except as below/);
+    assert.match(prompt, /never switch end-to-end tests off/);
     assert.match(prompt, /Install, add or upgrade a package, except restoring the dependencies from the lockfile/);
     assert.match(prompt, /Raise a budget/);
     assert.match(prompt, /Decide something about what to build/);
