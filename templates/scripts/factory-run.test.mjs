@@ -693,6 +693,76 @@ describe('the design guard in the review loop (scripts/design-guard.mjs)', () =>
     assert.equal(commits(project), 1, 'nothing was committed');
   });
 
+  // Round 5: the cap of one reviewer call let it open only 2 of N pairs. The pairs are split over several calls instead (R6).
+  const splitProject = (scenario, perCall = 2) => {
+    const project = designProject({ scenario });
+    const file = join(project.root, '.claude', 'orchestrator.json');
+    const config = JSON.parse(readFileSync(file, 'utf8'));
+    writeFileSync(file, JSON.stringify({ ...config, limits: { ...config.limits, reviewPairsPerCall: perCall } }));
+    git(project.root, 'add', '-A');
+    git(project.root, 'commit', '-q', '--amend', '--no-edit');
+    return project;
+  };
+  // PAIRS follows SHOT_NAMES; the script orders the pairs by variant, so the phone pairs are part 1 and the web pairs part 2.
+  const PHONE = ['Compared:', PAIRS[2], PAIRS[3], '', 'Blocking: 0'].join('\n');
+  const WEB = ['Compared:', PAIRS[0], PAIRS[1], '', 'Blocking: 0'].join('\n');
+  const pairLines = (prompt) => prompt.split(/\r?\n/).filter((line) => /^- (?:web|phone)-\d+ (?:light|dark): /.test(line));
+
+  it('splits the pairs over several reviewer calls, and commits when every part has compared its own', async () => {
+    const project = splitProject({ '1:reviewer:1': { say: PHONE }, '1:reviewer:2': { say: WEB } });
+    const result = await project.run({ env: ENV_DESIGN });
+    assert.equal(result.status, 'done', JSON.stringify(result));
+    const [first, second] = reviewerCalls(project).map((call) => call.prompt);
+    assert.equal(reviewerCalls(project).length, 2);
+    assert.deepEqual(pairLines(first).map((line) => line.split(':')[0]), ['- phone-360 dark', '- phone-360 light']);
+    assert.deepEqual(pairLines(second).map((line) => line.split(':')[0]), ['- web-1440 dark', '- web-1440 light']);
+    assert.match(first, /part 1 of 2/);
+    assert.match(second, /part 2 of 2[\s\S]*do not review the code again/);
+    assert.equal(commits(project), 2);
+  });
+
+  it('counts the findings of every part, and gives the fixer all of the reports', async () => {
+    const found = ['Blocking findings', '1. The web header is missing.', '', 'Compared:', PAIRS[0], PAIRS[1], '', 'Blocking: 1'].join('\n');
+    const project = splitProject({ '1:reviewer:1': { say: PHONE }, '1:reviewer:2': { say: found }, '1:fixer:1': { writes: { '1.txt': 'fixed' } }, '1:reviewer:3': { say: PHONE }, '1:reviewer:4': { say: WEB } });
+    const result = await project.run({ env: ENV_DESIGN });
+    assert.equal(result.status, 'done', JSON.stringify(result));
+    const fixers = project.calls().filter((call) => call.role === 'fixer');
+    assert.equal(fixers.length, 1);
+    assert.match(fixers[0].prompt, /The web header is missing/);
+    assert.match(fixers[0].prompt, /phone-360-dark\.png/);
+    assert.equal(reviewerCalls(project).length, 4);
+  });
+
+  it('asks again only for the part that left a pair out', async () => {
+    const project = splitProject({ '1:reviewer:1': { say: PHONE }, '1:reviewer:2': { say: 'Looks fine.\n\nBlocking: 0' }, '1:reviewer:3': { say: WEB } });
+    const result = await project.run({ env: ENV_DESIGN });
+    assert.equal(result.status, 'done', JSON.stringify(result));
+    assert.equal(reviewerCalls(project).length, 3);
+    const third = reviewerCalls(project)[2].prompt;
+    assert.match(third, /part 2 of 2/);
+    assert.match(third, /Your previous report was sent back by the script because:[\s\S]*did not compare web-1440 dark/);
+    assert.doesNotMatch(third, /did not compare phone-360/);
+  });
+
+  it('commits nothing while one part never compares its pairs', async () => {
+    const project = splitProject({ '1:reviewer:1': { say: PHONE }, default: { say: 'Looks fine.\n\nBlocking: 0' } });
+    const result = await project.run({ env: ENV_DESIGN });
+    assert.equal(result.status, 'stopped', JSON.stringify(result));
+    assert.match(JSON.stringify(result), /did not compare the whole design after 2 more tries/);
+    assert.equal(reviewerCalls(project).length, 4, 'two parts, then two more tries of the second');
+    assert.equal(commits(project), 1, 'nothing was committed');
+  });
+
+  it('stops when a part has no Blocking line, so that another part cannot answer for it', async () => {
+    // The first part of every try (calls 1, 3, 5: the run repeats a review without the line) has none; the second has one.
+    const bare = { say: ['Compared:', PAIRS[2], PAIRS[3]].join('\n') };
+    const project = splitProject({ '1:reviewer:1': bare, '1:reviewer:3': bare, '1:reviewer:5': bare, default: { say: WEB } });
+    const result = await project.run({ env: ENV_DESIGN });
+    assert.equal(result.status, 'stopped', JSON.stringify(result));
+    assert.match(JSON.stringify(result), /has no \\"Blocking: <number>\\" line|has no "Blocking: <number>" line/);
+    assert.equal(commits(project), 1);
+  });
+
   it('sends a screenshot copied under the name of another viewport back to be fixed, before any review', async () => {
     const project = designProject();
     writeFileSync(join(project.root, 'e2e.mjs'), E2E_SHOTS.replace("'.png', name)", "'.png', 'one picture')"));
@@ -1634,7 +1704,7 @@ describe('limits, retries and escalation', () => {
     const write = (data) => writeFileSync(join(base, '.claude', 'orchestrator.json'), JSON.stringify(data));
     const workers = { builder: { command: ['x'], side: 'local' } };
     write({ workers });
-    const defaults = { maxPromptTokens: null, maxAttempts: 2, maxOutputChars: 200000, checkTimeoutSeconds: 600, e2eTimeoutSeconds: 1200 };
+    const defaults = { maxPromptTokens: null, maxAttempts: 2, maxOutputChars: 200000, checkTimeoutSeconds: 600, e2eTimeoutSeconds: 1200, reviewPairsPerCall: 6 };
     assert.deepEqual(loadOrchestratorConfig(base).limits, defaults);
     write({ workers, limits: { maxAttempts: 1, maxPromptTokens: 20000 } });
     assert.deepEqual(loadOrchestratorConfig(base).limits, { ...defaults, maxPromptTokens: 20000, maxAttempts: 1 });

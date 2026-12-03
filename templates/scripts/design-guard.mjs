@@ -219,13 +219,17 @@ export function unreadVariants(reads, pairs) {
  * Everything the guard checks for one bucket's review: { ok, problems, warnings, pairs }. `reads` (optional, from
  * filesRead) adds the check that the reviewer really opened a screenshot and a reference of each variant.
  */
-export function verifyReview({ reviewText, shots = [], refs = [], docs = [], reads = null } = {}) {
+export function verifyReview({ reviewText, shots = [], refs = [], docs = [], reads = null, part = null } = {}) {
   const pairs = designPairs({ shots, refs });
+  // `part` ({ keys, first }): one call of a review split over several is held to its own pairs; the problems that belong to no pair
+  // (a screenshot without a reference, a reference without a screenshot) are counted once, with the first part.
+  const asked = part ? { ...pairs, compare: pairs.compare.filter((item) => part.keys.includes(item.key)) } : pairs;
+  const rest = !part || part.first;
   const problems = [];
-  for (const item of unreadVariants(reads, pairs)) problems.push(`The reviewer never opened ${[!item.shotRead ? `a ${item.viewport} ${item.theme} screenshot (${item.shots.map((file) => basename(file)).join(', ')})` : '', !item.refRead ? `the ${item.theme} reference (${item.refs.map((file) => basename(file)).join(', ')})` : ''].filter(Boolean).join(' or ')}, whatever its text says. Open both and compare them.`);
-  for (const item of pairs.uncovered) problems.push(`No ${item.theme} reference for ${item.viewport}: the screenshots ${item.shots.map((file) => basename(file)).join(', ')} have nothing to be compared with. Add the reference image, or take the screenshot out of this check.`);
-  for (const item of pairs.unchecked) problems.push(`No ${item.theme} screenshot for ${item.viewport}: the reference ${item.refs.map((file) => basename(file)).join(', ')} was never checked against the build.`);
-  for (const item of missingComparisons(reviewText, pairs)) problems.push(`The review did not compare ${item.viewport} ${item.theme}: it names no line with a screenshot (${item.shots.map((file) => basename(file)).join(', ')}) and a reference (${item.refs.map((file) => basename(file)).join(', ')}) together. Compare them and list the pair under "Compared:".`);
+  for (const item of unreadVariants(reads, asked))problems.push(`The reviewer never opened ${[!item.shotRead ? `a ${item.viewport} ${item.theme} screenshot (${item.shots.map((file) => basename(file)).join(', ')})` : '', !item.refRead ? `the ${item.theme} reference (${item.refs.map((file) => basename(file)).join(', ')})` : ''].filter(Boolean).join(' or ')}, whatever its text says. Open both and compare them.`);
+  for (const item of rest ? pairs.uncovered : []) problems.push(`No ${item.theme} reference for ${item.viewport}: the screenshots ${item.shots.map((file) => basename(file)).join(', ')} have nothing to be compared with. Add the reference image, or take the screenshot out of this check.`);
+  for (const item of rest ? pairs.unchecked : []) problems.push(`No ${item.theme} screenshot for ${item.viewport}: the reference ${item.refs.map((file) => basename(file)).join(', ')} was never checked against the build.`);
+  for (const item of missingComparisons(reviewText, asked))problems.push(`The review did not compare ${item.viewport} ${item.theme}: it names no line with a screenshot (${item.shots.map((file) => basename(file)).join(', ')}) and a reference (${item.refs.map((file) => basename(file)).join(', ')}) together. Compare them and list the pair under "Compared:".`);
   for (const claim of falseReferenceClaims(reviewText, refs)) problems.push(`The review says there is no ${claim.theme} reference ("${claim.line}"), but ${claim.theme} references exist: ${refs.filter((ref) => parseVariant(ref)?.theme === claim.theme).map((ref) => basename(ref)).join(', ')}.`);
   return { ok: problems.length === 0, problems, warnings: designWarnings({ docs, refs }), pairs };
 }
