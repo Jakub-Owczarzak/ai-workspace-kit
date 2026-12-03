@@ -89,6 +89,18 @@ Two more plan lines keep end-to-end tests honest. The Intent Anchor has an `Entr
 `open / -> tap Strategies tab -> sort by Price`). The e2e tests start at the entry point and click through, so a screen that nothing
 links to fails its own test. The preflight notes a plan that has no entry point or a bucket without journeys; it does not stop the run.
 
+The script-driven factory also audits the plan against the saved design values, after reading them and before the first bucket. It
+warns, and never stops the run, about:
+
+- a frame of the sources that no bucket names and no "Out of scope" line mentions;
+- an Intent Anchor that does not say what the start page (`/`) shows;
+- a screen width or a quoted label in the plan that no frame has (a text the design does not have yet is listed too);
+- a design bucket that does not say which widths to compare, and a bucket about a `shared` component that does not name every drawn
+  width or say `not compared`.
+
+The warnings and the table of frames and buckets are in `.claude/factory/plan-audit.md`; `node scripts/plan-audit.mjs` runs the audit
+alone, without calling Figma. It does not yet compare item counts ("29 rows") with what the frames draw.
+
 The folder holds one reference image per viewport and theme, named like `web-1440-light.png` and `phone-360-dark.png`; the
 bucket's e2e test saves one screenshot per viewport and theme, named like `home-web-1440-light.png`. The optional
 `screenshots:` list keeps other screenshots (a starter tab, say) out of the check. `scripts/design-guard.mjs` pairs each

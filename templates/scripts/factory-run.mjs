@@ -62,6 +62,7 @@ import { borrowLocalFiles, budgetProblem, budgetWarning, buildReport, bucketE2e,
 import { loadWorkflowConfig } from './workflow-config.mjs';
 import { copiedScreenshots, designPairs, designWarnings, filesRead, listImages, onlyFilter, parseDesignLine, parseScreenshotsLine, verifyReview } from './design-guard.mjs';
 import { SPEC_FILE, connectSources, exportDesignReferences, extraNodesFor, missingDesignNodes, parseNodesLine, parseSourcesLine, readSavedSpec, saveSpec, scopeSpec, specSummary, whyNotCovered } from './figma-spec.mjs';
+import { REPORT_FILE as AUDIT_FILE, runPlanAudit } from './plan-audit.mjs';
 import { makeAutonomous, usageLimitIn, usageLimitStop } from './autonomy.mjs';
 import { crawlApp, crawlGaps, crawlPossible, fixerText as crawlFixText, knownFrom, remember, reviewerText as crawlReviewText, sortFindings } from './factory-crawl.mjs';
 import { CAPTURE_DIR, MAX_DEPTH, MAX_FOLLOW_UPS, MAX_TRIES, SAVED_DIR, captureResult, childPlan, ensureExcluded, iconsInSources, iconsMissingFromPlan, isSparse, loadSources, publishCaptures, retrievalPrompt, reuseSources, validateCapture, writeCapture } from './mcp-capture.mjs';
@@ -436,6 +437,7 @@ const DEFAULT_LOCAL_PROMPT_TOKENS = 25000;
 // worker that records every turn (claude with --output-format stream-json) can need more than the default.
 // `reviewPairsPerCall`: one reviewer call has a budget and a time limit, and with many design pairs it opened only a few of them, so
 // more pairs than this are compared in several calls.
+const AUDIT_LINES = 12; // plan audit warnings printed at the start of a run; the report file holds all of them
 const DEFAULT_LIMITS = { maxPromptTokens: null, maxAttempts: 2, maxOutputChars: 200000, checkTimeoutSeconds: 600, e2eTimeoutSeconds: 1200, reviewPairsPerCall: 6, crawlTimeoutSeconds: 2700 };
 const CHECKS = ['lint', 'typecheck', 'test'];
 const E2E_OUT = 'e2e-out';
@@ -1876,6 +1878,16 @@ async function run({ root, env, out, pushApproved, sourcesOnly = false, ghComman
       out(`Sources: the design uses ${iconNames.length} icon(s) the plan does not name: ${iconNames.join(', ')}. (An icon the plan names in other words may be listed too.) A bucket that needs one creates it from the design pack and lists it under Known gaps.`);
     }
     if (outlines.length) out(`Sources: ${outlines.length} node(s) were too large and came back as outlines (${outlines.join(', ')}). The values of their parts are saved; the own fill, padding and radius of the node itself are not, because the server returns them only with the whole node.`);
+  }
+
+  // The plan is compared with the design values just read, before any bucket is paid for. It only warns: its guesses about
+  // widths and labels are not sure enough to stop a run.
+  try {
+    const warnings = runPlanAudit(root)?.warnings ?? [];
+    for (const warning of warnings.slice(0, AUDIT_LINES)) out(`plan audit: ${warning.text}`);
+    if (warnings.length > AUDIT_LINES) out(`plan audit: ${warnings.length - AUDIT_LINES} more warning(s) in ${AUDIT_FILE}.`);
+  } catch (error) {
+    out(`note: the plan audit did not run (${error.message}).`);
   }
 
   // `--sources-only`: the design sources are read and saved, and nothing is built. A manager that is not this script (the

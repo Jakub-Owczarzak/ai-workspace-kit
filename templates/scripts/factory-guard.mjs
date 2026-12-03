@@ -263,6 +263,13 @@ function findBucketBlock(lines, id) {
   return { start, end };
 }
 
+/** The bucket's own plan block, header line included; `''` when the plan has none. */
+export function bucketText(planText, id) {
+  const lines = String(planText ?? '').split(/\r?\n/);
+  const block = findBucketBlock(lines, id);
+  return block ? lines.slice(block.start, block.end).join('\n').trimEnd() : '';
+}
+
 /** True when the bucket's own plan block has an `E2E: yes` line. No block and no line both mean no. */
 export function bucketE2e(planText, id) {
   const lines = String(planText ?? '').split(/\r?\n/);
