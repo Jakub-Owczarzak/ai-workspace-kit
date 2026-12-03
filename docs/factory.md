@@ -296,6 +296,28 @@ the **top branch of the stack** (the one whose `PLAN.md` shows the buckets done)
 watching the pull requests of that stack (the current branch and its ancestors, not another run's), lowest layer first,
 with the attempt counts kept in `.claude/factory/state.json`. (GitHub only so far.)
 
+## Other stacks (script-driven)
+
+The script runs the project's own commands, so a backend in Python, C#, Go or another language goes through the same
+steps. What it knows by name:
+
+- Commands: in the Commands block of `AGENTS.md`, a comment (`# test`) names any command. Without one the usual ones are
+  recognised: `pytest`, `ruff check`, `flake8`, `pylint`, `mypy`, `pyright`, `python -m build` (also after `uv run`,
+  `poetry run`), `dotnet test`, `dotnet build`, `dotnet format --verify-no-changes`, `go test`, `go vet`, `go build`,
+  `golangci-lint run`, `cargo test`, `cargo clippy`, `cargo build`, and the npm-style script names.
+- Test files the reviewer is told to check when a bucket changes them: a `test`, `tests`, `__tests__` or `e2e` folder, a
+  `*.Tests` project folder, `test_*.py`, `*_test.py`, `*_test.go`, `*_test.rb`, `*_spec.rb`, `*Tests.cs` (also `.java`,
+  `.kt`, `.php`, `.swift`) and `*.test.*` / `*.spec.*` in JavaScript and TypeScript.
+- Restoring dependencies after a builder reports them broken, from the files at the project root: the JavaScript
+  lockfiles, `uv.lock`, `poetry.lock`, `Pipfile.lock`, `packages.lock.json`, a `.sln` or `.csproj` (`dotnet restore`) and
+  `go.sum`. A project with two stacks gets both. Nothing is installed from a `requirements.txt`, and lockfiles in
+  subfolders are not looked for.
+- The screen checks (screenshots, design comparison, interaction crawl) apply only to a bucket with `E2E: yes` or a
+  `Design:` line. The crawl also needs `tests.e2e` set to `browser` and a `playwright.config`; when such a bucket gets no
+  crawl, the run says why. A bucket without a design line that changed only backend files (tests and text aside) is not
+  clicked through again. JavaScript, TypeScript and template files never count as backend only, so give a bucket that
+  changes a server-rendered page through code alone a `Design:` line if it should be crawled.
+
 ## The diagnoser (script-driven)
 
 When review findings are still open after two fix rounds, the script asks one more worker before the third: the

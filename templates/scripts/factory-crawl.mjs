@@ -14,9 +14,26 @@ const line = (found) => `${found.type}: "${found.name}" on ${found.state ? `${fo
 // The widths are left out: the same defect showing at one more width is not a new one.
 const key = (found) => [found.type, found.route, found.state, found.name].join('|');
 
-// A crawl needs a web app that Playwright can start; a project switches it off with "crawl": false.
-export const crawlPossible = ({ root, e2eControl, settings }) =>
-  settings !== false && e2eControl === 'browser' && readdirSync(root).some((name) => /^playwright\.config\.[cm]?[jt]s$/.test(name));
+// A crawl needs a web app that Playwright can start; a project switches it off with "crawl": false. Says why it cannot
+// run here, or null when it can.
+export function crawlUnavailable({ root, e2eControl, settings }) {
+  if (settings === false) return '"crawl": false in .claude/orchestrator.json switches it off';
+  if (e2eControl !== 'browser') return `tests.e2e is "${e2eControl}", and it needs "browser"`;
+  if (!readdirSync(root).some((name) => /^playwright\.config\.[cm]?[jt]s$/.test(name))) return 'there is no playwright.config in the project folder';
+  return null;
+}
+
+// Files that only a server or a library runs. Left out on purpose: .js and .ts, and templates (.html, .cshtml, .razor, .erb,
+// .php), which may be the page itself.
+const BACKEND_FILE = /\.(?:py|cs|fs|go|java|kt|rb|rs|sql|csproj|fsproj|sln|slnx|toml)$|(?:^|\/)go\.(?:mod|sum)$/;
+// Files that say nothing either way: text, lockfiles and what a test run leaves behind.
+const NEUTRAL_FILE = /\.(?:md|txt|lock)$|(?:^|\/)(?:e2e-out|test-results|playwright-report)\//;
+
+/** True when, tests and text aside, every changed file is a backend file, and there is at least one. */
+export function backendOnly(files, isTest = () => false) {
+  const telling = files.map((file) => file.replaceAll('\\', '/')).filter((file) => !NEUTRAL_FILE.test(file) && !isTest(file));
+  return telling.length > 0 && telling.every((file) => BACKEND_FILE.test(file));
+}
 
 // Runs the crawl once. `run` starts a process with a time limit. A crawl that fails gives what it saw and
 // `complete: false`.

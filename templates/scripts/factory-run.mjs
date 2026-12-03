@@ -67,7 +67,7 @@ import { planPatch, restoreOutside, snapshotTree } from './supervisor-guard.mjs'
 import { carriedLines,describeItem, openLines, renderLedger, reviewerLedgerText, updateLedger } from './factory-ledger.mjs';
 import { makeAutonomous, usageLimitIn, usageLimitStop } from './autonomy.mjs';
 import { DIAGNOSER_RULES, diagnoserTask, diagnoserWorker, withDiagnosis } from './diagnoser.mjs';
-import { crawlApp, crawlGaps, crawlPossible, fixerText as crawlFixText, knownFrom, remember, reviewerText as crawlReviewText, sortFindings } from './factory-crawl.mjs';
+import { backendOnly, crawlApp, crawlGaps, crawlUnavailable,fixerText as crawlFixText, knownFrom, remember, reviewerText as crawlReviewText, sortFindings } from './factory-crawl.mjs';
 import { CAPTURE_DIR, MAX_DEPTH, MAX_FOLLOW_UPS, MAX_TRIES, SAVED_DIR, captureResult, childPlan, ensureExcluded, iconsInSources, iconsMissingFromPlan, isSparse, loadSources, publishCaptures, retrievalPrompt, reuseSources, validateCapture, writeCapture } from './mcp-capture.mjs';
 
 const FACTORY_DIR = join('.claude', 'factory');
@@ -79,26 +79,50 @@ const FACTORY_DIR = join('.claude', 'factory');
 // stop report is moved aside and the run starts again from its saved state. Each repair has a limit, and the run stops for good when
 // the repair fails or the same stop comes back, with the reason it first stopped for.
 const MAX_RECOVERIES = 4;
+// One list per ecosystem: the first lockfile (or project file) found at the project root says what to run. A project with
+// two stacks gets both. A requirements.txt is not here: installing from it writes into whatever Python is active.
 const DEPENDENCY_LOCKS = [
-  ['package-lock.json', 'npm', ['ci']],
-  ['pnpm-lock.yaml', 'pnpm', ['install', '--frozen-lockfile']],
-  ['yarn.lock', 'yarn', ['install', '--frozen-lockfile']],
-  ['bun.lock', 'bun', ['install', '--frozen-lockfile']],
-  ['bun.lockb', 'bun', ['install', '--frozen-lockfile']],
+  [
+    ['package-lock.json', 'npm', ['ci']],
+    ['pnpm-lock.yaml', 'pnpm', ['install', '--frozen-lockfile']],
+    ['yarn.lock', 'yarn', ['install', '--frozen-lockfile']],
+    ['bun.lock', 'bun', ['install', '--frozen-lockfile']],
+    ['bun.lockb', 'bun', ['install', '--frozen-lockfile']],
+  ],
+  [
+    ['uv.lock', 'uv', ['sync', '--frozen']],
+    ['poetry.lock', 'poetry', ['install', '--no-interaction']],
+    ['Pipfile.lock', 'pipenv', ['sync']],
+  ],
+  [
+    ['packages.lock.json', 'dotnet', ['restore', '--locked-mode']],
+    [/\.(?:slnx?|csproj|fsproj)$/, 'dotnet', ['restore']],
+  ],
+  [['go.sum', 'go', ['mod', 'download']]],
 ];
 const blockedQuestion = (reason) => String(reason ?? '').match(/^Bucket (\S+): the builder is blocked: ([\s\S]*)$/);
 
-/** Puts back what the lockfile says (never adds or upgrades a package). `run` is injectable. Returns { ok, note }. */
+/** Puts back what the lockfiles say (never adds or upgrades a package). `run` is injectable. Returns { ok, note }. */
 export function restoreDependencies(root, { run = spawnSync } = {}) {
-  const lock = DEPENDENCY_LOCKS.find(([file]) => existsSync(join(root, file)));
-  if (!lock) return { ok: false, note: 'the project has no lockfile to restore the dependencies from' };
-  const [file, program, args] = lock;
-  const result = run(program, args, { cwd: root, encoding: 'utf8', shell: process.platform === 'win32', timeout: 15 * 60_000, windowsHide: true });
-  if (result.status !== 0) {
-    const tail = String(result.stderr ?? '').trim().split(/\r?\n/).slice(-2).join(' ').slice(0, 200);
-    return { ok: false, note: `${program} ${args.join(' ')} failed (exit ${result.status ?? 'none'})${tail ? `: ${tail}` : ''}` };
+  const present = readdirSync(root);
+  const found = DEPENDENCY_LOCKS.flatMap((stack) => {
+    for (const [wanted, program, args] of stack) {
+      const file = present.find((name) => (typeof wanted === 'string' ? name === wanted : wanted.test(name)));
+      if (file) return [{ file, program, args }];
+    }
+    return [];
+  });
+  if (!found.length) {
+    return { ok: false, note: present.includes('requirements.txt') ? 'the project has only a requirements.txt, and installing from it could change a Python environment outside the project; install it yourself' : 'the project has no lockfile to restore the dependencies from' };
   }
-  return { ok: true, note: `the dependencies were restored from ${file} (${program} ${args.join(' ')}).` };
+  for (const { program, args } of found) {
+    const result = run(program, args, { cwd: root, encoding: 'utf8', shell: process.platform === 'win32', timeout: 15 * 60_000, windowsHide: true });
+    if (result.status !== 0) {
+      const tail = String(result.stderr ?? '').trim().split(/\r?\n/).slice(-2).join(' ').slice(0, 200);
+      return { ok: false, note: `${program} ${args.join(' ')} failed (exit ${result.status ?? 'none'})${tail ? `: ${tail}` : ''}` };
+    }
+  }
+  return { ok: true, note: `the dependencies were restored from ${found.map(({ file, program, args }) => `${file} (${program} ${args.join(' ')})`).join(' and ')}.` };
 }
 
 const writeAnswer = (root, id, text) => writeFactoryText(join(root, FACTORY_DIR, 'answers', `${String(id).replace(/[^\w.-]+/g, '-')}.md`), `${text}\n`);
@@ -109,7 +133,7 @@ export const RECOVERIES = [
   {
     name: 'dependencies',
     limit: 1,
-    matches: (reason) => /re-?install|\bnpm (ci|install)\b|\bnode_modules\b|\bdependenc|\b(yarn|pnpm|bun) install\b/i.test(blockedQuestion(reason)?.[2] ?? ''),
+    matches: (reason) => /re-?install|\bnpm (ci|install)\b|\bnode_modules\b|\bdependenc|\b(yarn|pnpm|bun|poetry|pip) install\b|\buv sync\b|\bdotnet restore\b|\bgo mod\b/i.test(blockedQuestion(reason)?.[2] ?? ''),
     apply: ({ root, reason, run }) => {
       const restored = restoreDependencies(root, { run });
       if (restored.ok) writeAnswer(root, blockedQuestion(reason)[1], `${restored.note.charAt(0).toUpperCase()}${restored.note.slice(1)} ${COMMANDS_ANSWER}`);
@@ -121,7 +145,7 @@ export const RECOVERIES = [
     limit: 2,
     // Both a request for permission and a command in the same question: "should I use a modal or a page?" is a product question and
     // is never answered here.
-    matches: (reason) => /\b(may i|can i|should i|am i allowed|is it (ok|okay|allowed|fine)|do you want me to|permission)\b[\s\S]*\b(run|execute|rerun|re-run|start)\b[\s\S]*\b(npm|npx|yarn|pnpm|command|tests?|lint|typecheck|e2e|build|script|playwright|vitest|server)\b/i.test(blockedQuestion(reason)?.[2] ?? ''),
+    matches: (reason) => /\b(may i|can i|should i|am i allowed|is it (ok|okay|allowed|fine)|do you want me to|permission)\b[\s\S]*\b(run|execute|rerun|re-run|start)\b[\s\S]*\b(npm|npx|yarn|pnpm|command|tests?|lint|typecheck|e2e|build|script|playwright|vitest|server|pytest|ruff|mypy|tox|uv|poetry|dotnet|go (?:test|build|vet)|cargo|mvn|gradle)\b/i.test(blockedQuestion(reason)?.[2] ?? ''),
     apply: ({ root, reason }) => {
       writeAnswer(root, blockedQuestion(reason)[1], COMMANDS_ANSWER);
       return { ok: true, note: 'the builder asked for permission to run a project command and was told it may.' };
@@ -504,14 +528,16 @@ const WRITER_RULES = `You write the first part of a pull request description fro
 - Keep it as short as the change allows. A small change gets a few lines and no empty sections.
 - Do not invent ticket numbers, links or test results. A changelog entry is not part of the description.
 - Name risks and unfinished work you see in the change instead of hiding them.`;
-const TEST_FILE = /(?:^|\/)(?:__tests__|tests?|e2e)\/|\.(?:test|spec)\.[cm]?[jt]sx?$/;
+// A test file by its folder or its name: JavaScript, a .NET test project, Python, Go, Ruby, and the `OrderTests.cs` form.
+// Case matters: `Contests.cs` and `latest.py` are not tests.
+const TEST_FILE = /(?:^|\/)(?:__tests__|tests?|e2e)\/|(?:^|\/)[^/]*\.Tests?\/|\.(?:test|spec)\.[cm]?[jt]sx?$|(?:^|\/)test_[^/]*\.py$|_test\.(?:py|go|rb)$|_spec\.rb$|[a-z0-9]Tests?\.(?:cs|java|kt|php|swift)$/;
 
 /** A failure text without timings and spacing, so the same failure in two rounds compares equal. */
 export function failureFingerprint(text) {
   return String(text ?? '').replace(/\b\d+(?:\.\d+)?\s*(?:ms|s|sec|seconds?)\b/gi, '#').replace(/\b\d{1,2}:\d{2}:\d{2}(?:\.\d+)?\b/g, '#').replace(/\s+/g, ' ').trim();
 }
 // A backticked part of a "Verify by" line is run only when it starts like a command, so a file name in backticks is not run.
-const RUNNER = /^(?:npm|npx|pnpm|yarn|bun|node|deno|make|python3?|pytest|go|cargo)\s|^\.\//;
+const RUNNER = /^(?:npm|npx|pnpm|yarn|bun|node|deno|make|python3?|pytest|uv|poetry|pipenv|ruff|mypy|pyright|tox|go|cargo|dotnet|mvn|gradle|bundle|composer|php|swift|flutter|dart|mix)\s|^\.\//;
 // Output that means the e2e platform is missing, not that the code is wrong: no fixer can install a browser or a device.
 const PLATFORM_MISSING = [
   [/Executable doesn't exist at|Please run the following command to download new browsers|browserType\.launch: .*(?:not found|doesn't exist)/i, 'a Playwright browser (npx playwright install)'],
@@ -2004,7 +2030,14 @@ async function run({ root, env, out, pushApproved, sourcesOnly = false, ghComman
     const designShots = () => (entry.shots ?? []).filter(onlyFilter(designLine?.only ?? [])).map((file) => join(root, file));
     const designOn = () => Boolean(designLine && designRefs.length && entry.shots?.length);
     // The interaction crawl, for a bucket that changes the user interface (factory-crawl.mjs).
-    const crawlDue = Boolean(designLine || bucketE2e(planText, id)) && crawlPossible({ root, e2eControl: control('tests.e2e'), settings: orchestrator.crawl });
+    const crawlWanted = Boolean(designLine || bucketE2e(planText, id));
+    const crawlOff = crawlWanted ? crawlUnavailable({ root, e2eControl: control('tests.e2e'), settings: orchestrator.crawl }) : null;
+    const crawlDue = crawlWanted && !crawlOff;
+    // Said once per run for each reason, and only where a bucket has a user interface to look at.
+    if (crawlOff && !announced.has(`crawl-${crawlOff}`)) {
+      announced.add(`crawl-${crawlOff}`);
+      out(`The interaction crawl is not used in this run: ${crawlOff}.`);
+    }
     const runCrawl = async () => {
       out(`Bucket ${id}: the interaction crawl clicks through the running app.`);
       const crawled = await crawlApp({ root, id, run: async (args) => {
@@ -2350,7 +2383,10 @@ async function run({ root, env, out, pushApproved, sourcesOnly = false, ghComman
           entry.lastFailure = null;
           // The checks passed: click through the app. What this bucket brought goes to one fixer round; the rest is
           // for the reviewer and the pull request. The findings never stop the run.
-          if (crawlDue && !entry.ciFix) {
+          // A design line declares a user interface. Without one, a bucket that changed only backend files brings nothing to click.
+        const crawlIdle = crawlDue && !entry.ciFix && !designLine && backendOnly(changedFiles(root), (file) => TEST_FILE.test(file));
+        if (crawlIdle) out(`Bucket ${id}: the interaction crawl is skipped: this bucket changed only backend files.`);
+        if (crawlDue && !crawlIdle && !entry.ciFix) {
             entry.crawl = sortFindings(await runCrawl(), state.crawlKnown);
             if (entry.crawl.complete && entry.crawl.fresh.length && !entry.crawlFixed) {
               entry.crawlFixed = true;

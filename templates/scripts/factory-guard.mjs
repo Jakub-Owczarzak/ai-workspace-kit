@@ -302,6 +302,13 @@ const COMMAND_LABELS = [
   ['test', /^tests?\b/i],
   ['build', /^build\b/i],
 ];
+// The usual checks of other stacks, for a block without comments. A command that rewrites files is no check.
+const KNOWN_COMMANDS = [
+  ['lint', /^(?:(?:uv|poetry|pipenv) run )?(?:ruff check|flake8|pylint)\b(?!.*--fix)|^dotnet format\b.*--verify-no-changes|^(?:go vet|golangci-lint run|cargo clippy)\b(?!.*--fix)/],
+  ['typecheck', /^(?:(?:uv|poetry|pipenv) run )?(?:mypy|pyright)\b/],
+  ['test', /^(?:(?:uv|poetry|pipenv) run )?(?:python3? -m )?pytest\b|^(?:dotnet|go|cargo) test\b/],
+  ['build', /^(?:(?:uv|poetry) run )?python3? -m build\b|^(?:dotnet|go|cargo) build\b/],
+];
 
 /**
  * The project's lint, type check, test and build commands from the Commands block of AGENTS.md: lines inside a fenced
@@ -321,10 +328,11 @@ export function projectCommands(agentsText) {
     if (!match || match[1].startsWith('<')) continue;
     const [, command, label = ''] = match;
     // The comment names the command (`npm run lint   # lint`); without a helpful comment the script name does
-    // (`npm run typecheck`, `npm test`), which is how most projects write the block.
+    // (`npm run typecheck`, `npm test`), which is how most projects write the block, or the tool's usual command.
     const byLabel = COMMAND_LABELS.find(([, pattern]) => pattern.test(label));
     const script = command.match(/^(?:npm|pnpm|yarn|bun)(?:\s+run)?\s+(lint|type-?check|test|build)\b/i);
-    const name = byLabel ? byLabel[0] : script ? script[1].toLowerCase().replace('-', '') : null;
+    const known = /e2e|end[ -]to[ -]end/i.test(label) ? null : KNOWN_COMMANDS.find(([, pattern]) => pattern.test(command));
+    const name = byLabel ? byLabel[0] : script ? script[1].toLowerCase().replace('-', '') : (known?.[0] ?? null);
     if (name && !found[name]) found[name] = command;
   }
   return found;

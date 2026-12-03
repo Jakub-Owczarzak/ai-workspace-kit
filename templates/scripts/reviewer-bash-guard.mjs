@@ -29,6 +29,12 @@ const COMMAND_LABELS = [
   ['test', /^tests?\b/i],
   ['build', /^build\b/i],
 ];
+const KNOWN_COMMANDS = [
+  ['lint', /^(?:(?:uv|poetry|pipenv) run )?(?:ruff check|flake8|pylint)\b(?!.*--fix)|^dotnet format\b.*--verify-no-changes|^(?:go vet|golangci-lint run|cargo clippy)\b(?!.*--fix)/],
+  ['typecheck', /^(?:(?:uv|poetry|pipenv) run )?(?:mypy|pyright)\b/],
+  ['test', /^(?:(?:uv|poetry|pipenv) run )?(?:python3? -m )?pytest\b|^(?:dotnet|go|cargo) test\b/],
+  ['build', /^(?:(?:uv|poetry) run )?python3? -m build\b|^(?:dotnet|go|cargo) build\b/],
+];
 
 /** `{ lint, typecheck, test, build }` (only those found) from the fenced Commands block of AGENTS.md text. */
 export function projectCommands(agentsText) {
@@ -45,7 +51,8 @@ export function projectCommands(agentsText) {
     const [, command, label = ''] = match;
     const byLabel = COMMAND_LABELS.find(([, pattern]) => pattern.test(label));
     const script = command.match(/^(?:npm|pnpm|yarn|bun)(?:\s+run)?\s+(lint|type-?check|test|build)\b/i);
-    const name = byLabel ? byLabel[0] : script ? script[1].toLowerCase().replace('-', '') : null;
+    const known = /e2e|end[ -]to[ -]end/i.test(label) ? null : KNOWN_COMMANDS.find(([, pattern]) => pattern.test(command));
+    const name = byLabel ? byLabel[0] : script ? script[1].toLowerCase().replace('-', '') : (known?.[0] ?? null);
     if (name && !found[name]) found[name] = command;
   }
   return found;

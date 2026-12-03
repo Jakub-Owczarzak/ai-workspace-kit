@@ -9,7 +9,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { afterEach, describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { autoAnswerText, contextStats, renderContext,intentAnchorText, prFacts, changelogBump, cleanStartFor, findProgram, firstTurnTokens, handoffSection, loadOrchestratorConfig, markBucketDone, missingPlatform, parseArgs, parseReview, parseWorkerOutput, renderUsage, runFactory, savedSourcesText, verifyBy } from './factory-run.mjs';
+import { restoreDependencies, autoAnswerText, contextStats, renderContext, intentAnchorText, prFacts, changelogBump, cleanStartFor, findProgram, firstTurnTokens, handoffSection, loadOrchestratorConfig, markBucketDone, missingPlatform, parseArgs, parseReview, parseWorkerOutput, renderUsage, runFactory, savedSourcesText, verifyBy } from './factory-run.mjs';
 
 describe('command line', () => {
   it('--local runs in local mode this once, without changing the caller environment', () => {
@@ -2765,6 +2765,72 @@ describe('the carry-forward ledger in the factory run', () => {
   });
 });
 
+describe('projects on other stacks', () => {
+  const restored = (files) => {
+    const root = mkdtempSync(join(tmpdir(), 'factory-stack-'));
+    for (const file of files) writeFileSync(join(root, file), '');
+    const calls = [];
+    const result = restoreDependencies(root, { run: (program, args) => { calls.push([program, ...args].join(' ')); return { status: 0, stderr: '' }; } });
+    rmSync(root, { recursive: true, force: true });
+    return { ...result, calls };
+  };
+
+  it('restores what the lockfile or project file of each stack says', () => {
+    const cases = [
+      [['uv.lock'], ['uv sync --frozen']],
+      [['poetry.lock'], ['poetry install --no-interaction']],
+      [['Pipfile.lock'], ['pipenv sync']],
+      [['packages.lock.json'], ['dotnet restore --locked-mode']],
+      [['App.sln'], ['dotnet restore']],
+      [['Api.csproj'], ['dotnet restore']],
+      [['go.mod', 'go.sum'], ['go mod download']],
+    ];
+    for (const [files, expected] of cases) assert.deepEqual(restored(files).calls, expected, files.join(', '));
+  });
+
+  it('restores both halves of a project with two stacks, and only one JavaScript manager', () => {
+    const both = restored(['package-lock.json', 'yarn.lock', 'App.sln']);
+    assert.deepEqual(both.calls, ['npm ci', 'dotnet restore']);
+    assert.match(both.note, /package-lock\.json[\s\S]*App\.sln/);
+  });
+
+  it('installs nothing from a requirements.txt, and says why', () => {
+    const result = restored(['requirements.txt']);
+    assert.equal(result.ok, false);
+    assert.deepEqual(result.calls, []);
+    assert.match(result.note, /requirements\.txt[\s\S]*environment/);
+  });
+
+  it('answers a builder that asks to run a Python or .NET command', async () => {
+    for (const question of ['may I run pytest again after the change?', 'Can I run dotnet test?']) {
+      const project = makeProject({ names: ['Alpha'], scenario: { '1:builder:1': { handoff: 'blocked', question } } });
+      assert.equal((await project.run()).status, 'done', project.output.join('\n'));
+      assert.match(project.output.join('\n'), /Recovered \(command-permission\)/);
+    }
+  });
+
+  it('has the reviewer check changed test files of Python, C# and Go projects, and no look-alikes', async () => {
+    const tests = ['app/test_total.py', 'app/total_test.py', 'pkg/total_test.go', 'Api.Tests/OrderFlow.cs', 'Api/OrderServiceTests.cs'];
+    const others = ['app/latest.py', 'pkg/contest.go', 'Api/Contests.cs', 'app/protest_note.py'];
+    const changed = Object.fromEntries([...tests, ...others].map((file) => [file, 'changed']));
+    const project = makeProject({ names: ['Alpha'], review: {}, scenario: { '1:builder:1': { writes: { '1.txt': 'built 1', ...changed } } } });
+    for (const file of Object.keys(changed)) {
+      mkdirSync(join(project.root, file, '..'), { recursive: true });
+      writeFileSync(join(project.root, file), 'original');
+    }
+    git(project.root, 'add', '-A');
+    git(project.root, 'commit', '-q', '--amend', '--no-edit');
+    const result = await project.run({ env: { ...ENV, REVIEW_MODE: 'advisory' } });
+    assert.equal(result.status, 'done', project.output.join('\n'));
+    const [, listed] = project.calls().find((call) => call.role === 'reviewer').prompt.match(/Existing test files this bucket changed: (.*?)\. Check that/);
+    assert.deepEqual(listed.split(', ').sort(), [...tests].sort());
+  });
+
+  it('runs a dotnet command from a "Verify by" or "Layout check" line', () => {
+    assert.deepEqual(verifyBy('- Verify by: `dotnet test Api.Tests`, `uv run pytest` and a look at `Api/Orders.cs`').commands, ['dotnet test Api.Tests', 'uv run pytest']);
+  });
+});
+
 describe('the diagnoser before the owner', () => {
   const env = { ...ENV, REVIEW_MODE: 'advisory' };
   // The finding must point at a file this bucket changes, or it counts as found in old code and holds nothing.
@@ -3810,6 +3876,37 @@ process.exit(fs.existsSync('.claude/factory/CRAWL_FAILS') ? 1 : 0);
     assert.equal(result.status, 'done', JSON.stringify(result));
     assert.deepEqual(of(project, 'fixer').map((call) => call.bucket), ['1']);
     assert.equal(project.runs(), 4);
+  });
+
+  it('does not click through the app again for a bucket that changed only backend files, and says so', async () => {
+    const project = crawlProject();
+    for (const folder of ['api', 'e2e']) mkdirSync(join(project.root, folder));
+    project.setScenario({ '1:builder': { writes: { '1.txt': 'built 1', 'api/orders.py': 'x = 1', 'api/test_orders.py': 'pass', 'e2e/orders.spec.ts': '// spec' } } });
+    const result = await project.run({ env: ENVIRONMENT });
+    assert.equal(result.status, 'done', project.output.join('\n'));
+    assert.equal(project.runs(), 1, 'only the look before the first bucket');
+    assert.match(project.output.join('\n'), /interaction crawl is skipped[\s\S]*only backend files/);
+  });
+
+  it('still clicks through when a backend bucket also touches a page', async () => {
+    const mixed = crawlProject();
+    for (const folder of ['api', 'app']) mkdirSync(join(mixed.root, folder));
+    mixed.setScenario({ '1:builder': { writes: { '1.txt': 'built 1', 'api/orders.py': 'x = 1', 'app/orders.tsx': 'export {};' } } });
+    await mixed.run({ env: ENVIRONMENT });
+    assert.equal(mixed.runs(), 3, `before the bucket, after its checks and after the fixer that got the new finding\n${mixed.output.join('\n')}`);
+    assert.doesNotMatch(mixed.output.join('\n'), /interaction crawl is skipped/);
+  });
+
+  it('says why a bucket with a user interface gets no crawl', async () => {
+    const off = crawlProject({ names: ['Alpha', 'Beta'], settings: { crawl: false } });
+    await off.run({ env: ENVIRONMENT });
+    assert.equal(off.output.filter((line) => /interaction crawl is not used[\s\S]*"crawl": false/.test(line)).length, 1, off.output.join('\n'));
+    const native = crawlProject();
+    await native.run({ env: { ...ENVIRONMENT, TEST_E2E: 'native' } });
+    assert.match(native.output.join('\n'), /interaction crawl is not used[\s\S]*tests\.e2e is "native"/);
+    const plain = crawlProject({ e2e: false, settings: { crawl: false } });
+    await plain.run({ env: ENVIRONMENT });
+    assert.doesNotMatch(plain.output.join('\n'), /interaction crawl/i, 'a bucket without a user interface hears nothing');
   });
 
   it('leaves a bucket without a user interface alone, and can be switched off', async () => {
