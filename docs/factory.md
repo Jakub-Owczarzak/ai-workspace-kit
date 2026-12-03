@@ -172,6 +172,24 @@ bottom to top, with a normal push. The factory never force-pushes.
 - Screenshots go to a separate `factory-screenshots` branch, linked by commit SHA in the PR body. The PR says the
   images were published, not seen in a browser.
 
+## Carry-forward ledger
+
+The script-driven factory keeps what a review leaves open: a `[bug]` left after the fix rounds, a problem in old code, a finding
+marked `unverified` or `Cannot verify`, and each `Not checked` line. Each item gets an ID (`L1`, `L2`) and the bucket it came from,
+in `.claude/factory/ledger.md`. The next reviewer gets the open items and closes each one with what it checked, or lists it as open;
+an item it does not answer stays open. The pull request and the final report list what is still open.
+
+An item still open one bucket after the next holds that bucket's commit, also in an unattended run. Only you can answer it, with one
+line per item in `.claude/factory/answers/<bucket>.md`:
+
+```
+L1: accepted
+L2: keep open
+```
+
+`accepted` closes the item for good; `keep open` lets commits go on and keeps listing it. Then start the script again. Expect this
+for things no reviewer can check, such as a real device.
+
 ## Interaction crawl
 
 `node scripts/interaction-crawl.mjs` clicks through the running app without a model and lists dead controls, column

@@ -63,6 +63,7 @@ import { loadWorkflowConfig } from './workflow-config.mjs';
 import { copiedScreenshots, designPairs, designWarnings, filesRead, listImages, onlyFilter, parseDesignLine, parseScreenshotsLine, verifyReview } from './design-guard.mjs';
 import { SPEC_FILE, connectSources, exportDesignReferences, extraNodesFor, missingDesignNodes, parseNodesLine, parseSourcesLine, readSavedSpec, saveSpec, scopeSpec, specSummary, whyNotCovered } from './figma-spec.mjs';
 import { REPORT_FILE as AUDIT_FILE, runPlanAudit } from './plan-audit.mjs';
+import { carriedLines, describeItem, openLines, renderLedger, reviewerLedgerText, updateLedger } from './factory-ledger.mjs';
 import { makeAutonomous, usageLimitIn, usageLimitStop } from './autonomy.mjs';
 import { crawlApp, crawlGaps, crawlPossible, fixerText as crawlFixText, knownFrom, remember, reviewerText as crawlReviewText, sortFindings } from './factory-crawl.mjs';
 import { CAPTURE_DIR, MAX_DEPTH, MAX_FOLLOW_UPS, MAX_TRIES, SAVED_DIR, captureResult, childPlan, ensureExcluded, iconsInSources, iconsMissingFromPlan, isSparse, loadSources, publishCaptures, retrievalPrompt, reuseSources, validateCapture, writeCapture } from './mcp-capture.mjs';
@@ -612,6 +613,8 @@ export function finishSummary({ root, state }) {
   }
   const old = [...new Set(Object.values(state.buckets ?? {}).flatMap((bucket) => bucket.preExisting ?? []))];
   if (old.length) lines.push('- Found in code the plan did not change, not fixed (yours to decide):', ...old.map((line) => `  - ${cut(line)}`));
+  const carried = openLines(state.ledger);
+  if (carried.length) lines.push('- Open ledger items (carried forward; all items in .claude/factory/ledger.md):', ...carried.map((line) => `  - ${cut(line)}`));
   if (orders.length) lines.push('- Text in the project that tried to give the workers orders (factory.untrustedText):', ...orders.map((line) => `  - ${line}`));
   if (state.untrackedAtStart?.length) lines.push(`- Untracked before the run and not committed: ${state.untrackedAtStart.slice(0, 10).join(', ')}${state.untrackedAtStart.length > 10 ? ` and ${state.untrackedAtStart.length - 10} more` : ''}`);
   lines.push('- Details: .claude/factory/usage.md (tokens and cost), review/ (each review), handoff/ (what each worker reported).');
@@ -653,6 +656,7 @@ export function prFacts({ root, state, ids, baseline = {}, agentsText = '', e2eO
     // A question the plan's Decision policy settled (autonomous run): the owner did not decide it, so the owner reads it here.
     gaps.push(...handoffSection(handoff, 'Notes').map((line) => line.trim().replace(/^[-*]\s*/, '')).filter((line) => /^Decision:/i.test(line)).map((line) => `${label}Decided by the run, not by the owner: ${line.replace(/^Decision:\s*/i, '')}`));
   }
+  gaps.push(...carriedLines(state.ledger, ids));
   for (const check of Object.values(baseline.commands ?? {})) {
     if (check.exit !== 0) gaps.push(`\`${check.command}\` already failed before this change (exit ${check.exit})${check.tail ? `: ${String(check.tail).trim().split(/\r?\n/).at(-1)}` : ''}.`);
   }
@@ -2012,6 +2016,7 @@ async function run({ root, env, out, pushApproved, sourcesOnly = false, ghComman
       entry.shots?.length ? `\n\nScreenshots of the end-to-end test of this bucket (open one or two and check they show what the bucket promised; one that does not is a blocking finding):\n${entry.shots.map((file) => `- ${file}`).join('\n')}` : '',
       designText(),
       !reviewPart || reviewPart.first ? crawlReviewText(entry.crawl) : '',
+      !reviewPart || reviewPart.first ? reviewerLedgerText(state.ledger, id) : '',
       designFeedback ?`\n\nYour previous report was sent back by the script because:\n${designFeedback}\n${reviewPart ? 'Do this part again, this time opening and comparing every pair listed above, and write its whole report again.' : 'Review the change again, this time opening and comparing every pair, and write the whole report again.'}` : '',
       `\n\nThe files of this bucket (staged): ${stagedFiles().join(', ') || '(none)'}. A problem you find in any other file is old code: list it under Other findings as \`[pre-existing] <file:line> ...\`. It is never blocking and never a [bug] of this bucket, and the script sends it to no fixer; it is reported to the user.`,
       editedTests().length && (!reviewPart || reviewPart.first) ? `\n\nExisting test files this bucket changed: ${editedTests().join(', ')}. Check that each was not weakened (an assertion removed or loosened, a test skipped or deleted, an expected value changed to match wrong output); a weakened test is a blocking finding.` : '',
@@ -2437,6 +2442,20 @@ async function run({ root, env, out, pushApproved, sourcesOnly = false, ghComman
 
     // 3. Commit (the plan row and the staging were done before the review).
     if (entry.step === 'commit') {
+      // What this review and earlier ones left open goes into the carry-forward ledger. An item that is still open after one more
+      // bucket holds the commit until the owner answers it: no worker and no unattended rule may.
+      const answersDir = join(root, FACTORY_DIR, 'answers');
+      const ownerText = (existsSync(answersDir) ? readdirSync(answersDir).filter((file) => file.endsWith('.md')) : [])
+        .map((file) => readFileSync(join(answersDir, file), 'utf8').trim())
+        .filter((text) => !isAutoAnswer(text));
+      const reviewText = entry.review?.findings && existsSync(entry.review.findings) ? readFileSync(entry.review.findings, 'utf8') : '';
+      const { overdue } = updateLedger(state, { bucket: id, reviewText, leftBugs: entry.leftBugs, preExisting: entry.preExisting, ownerText });
+      writeState(root, state);
+      if (state.ledger.items.length) writeFactoryText(join(root, FACTORY_DIR, 'ledger.md'), renderLedger(state.ledger));
+      if (overdue.length) {
+        const answerFile = `${FACTORY_DIR.replaceAll('\\', '/')}/answers/${String(id).replace(/[^\w.-]+/g, '-')}.md`;
+        return stop(`Bucket ${id}: ${overdue.length} item(s) left open by earlier buckets are older than one bucket, and only you can let this commit go on.`, `Open ledger items older than one bucket (all items: .claude/factory/ledger.md):\n${overdue.map((item) => `- ${describeItem(item)}`).join('\n')}`, `What to do next: write one line for each item in \`${answerFile}\`: \`${overdue[0].id}: accepted\` (closes it for good) or \`${overdue[0].id}: keep open\` (commits, and keeps listing it). Then start \`node scripts/factory-run.mjs\` again.`);
+      }
       // The review gate checks the staged content against its record, as the interactive factory does before a commit.
       if (reviewing) {
         const gate = spawnSync('node', ['scripts/check-review-gate.mjs', '--staged'], { cwd: root, encoding: 'utf8' });
