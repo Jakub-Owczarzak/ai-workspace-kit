@@ -3568,6 +3568,10 @@ describe('autonomous mode: "autonomy": "full" in .claude/orchestrator.json', () 
     assert.equal((await off.run()).status, 'done', off.output.join('\n'));
   });
 
+  it('keeps a question about structure for the owner', () => {
+    assert.match(autoAnswerText('where should the settings live?'), /structure[\s\S]*never[\s\S]*Decision[\s\S]*Then the owner is asked\.$/);
+  });
+
   it('replaces the permission flags of a Claude builder with no prompts and the deny list, and leaves the reviewer alone', async () => {
     const project = makeProject({ names: ['Alpha'], worker: { tool: 'claude' } });
     configure(project, (config) => {

@@ -500,7 +500,8 @@ export const autoAnswerText = (question) => [
   '- the source order decides any value or conflict (saved design values, then the reference images, then the written spec, then the code that exists);',
   '- a minor question (a name, a place, an asset the plan forgot, a value in no saved source) is settled by its rule or by the pattern the repo already has;',
   '- write `Decision: <question> -> <choice> (rule: <which>)` on a `Notes:` line of your handoff, and finish the bucket.',
-  'Report `Status: blocked` again only if the question is one of the policy\'s hard stops (or the plan has no such section and the answer would change what is built). Then the owner is asked.',
+  'A question about structure (which screens, pages or services exist, where a user or a caller enters, how a screen or a module is divided, a change to a data model or a public interface) is never settled by a Decision.',
+  'Report `Status: blocked` again only if the question is about structure or is one of the policy\'s hard stops (or the plan has no such section and the answer would change what is built). Then the owner is asked.',
 ].join('\n');
 /** Whether an answers file holds only the script's own answer, with nothing added by the owner. */
 const isAutoAnswer = (text) => text.startsWith('Your question was:') && text.endsWith('Then the owner is asked.');

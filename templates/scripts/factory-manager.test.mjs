@@ -60,6 +60,7 @@ describe('parseArgs', () => {
     assert.match(DEFAULT_PROMPT, /node scripts\/e2e-shots\.mjs publish.*factory-screenshots.*part of the run, not another branch/s);
     assert.match(DEFAULT_PROMPT, /a bucket PR without its screenshots counts as failed/);
     assert.match(DEFAULT_PROMPT, /node scripts\/factory-guard\.mjs decisions --bucket <id>/);
+    assert.match(DEFAULT_PROMPT, /question about structure[^.]*is never a Decision/);
   });
   it('reads the options and names a wrong one', () => {
     const { options } = parseArgs(['--budget', '7.5', '--model', 'opus', '--prompt', '/wk-run-factory go', '--root', tmpdir()]);
