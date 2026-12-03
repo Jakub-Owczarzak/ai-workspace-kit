@@ -17,7 +17,7 @@ A **variant** is a profile (**Solo**, **Team** or **Org**), with or without the 
 
 **How you change things.** Every ✅ and ⬜ row is yours to switch. A *feature* (option) is chosen in the setup questions, or later by editing the `enabled` list in `.claude/workspace-kit/choices.json` and running `node .claude/workspace-kit/bin/cli.mjs apply --choices .claude/workspace-kit/choices.json`. A *setting* (control) is changed with `overrides` in `.claude/workflow.json` (for example `"factory.mode": "pr"`), or for one command with the environment variable in the last column (for example `FACTORY_MODE=pr`). The *fixed safeguards* below are not settings.
 
-<details><summary>Features you can switch on or off (45)</summary>
+<details><summary>Features you can switch on or off (46)</summary>
 
 **Rules**
 
@@ -31,6 +31,7 @@ A **variant** is a profile (**Solo**, **Team** or **Org**), with or without the 
 | Test discipline (`rule.test-discipline`) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |   |
 | Use the project's skills (`rule.skill-routing`) | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ |   |
 | Flag user-visible UI changes (`rule.ui-change-flagging`) | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | `skill.figma-sync` |
+| Name UI elements in the markup (`rule.ui-markup`) | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ |   |
 | Expo: skill and docs first (`rule.expo-docs-first`) | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | `stack.expo-react-native` |
 
 **Skills**
