@@ -31,7 +31,7 @@ Autonomous mode allows everything and denies the few things that must not happen
 | WORKER | builder, fixer, escalation | ALWAYS, plus commit, push, checkout, switch, reset, stash, merge, rebase, renaming, copying or deleting a branch, tag, `gh`, `curl`, `wget` (read-only `git branch`, such as `git branch --show-current`, is allowed because the builder is told to run it; the script does the git work; an install is **not** denied, a plan may name a dependency) |
 | MANAGER | the AI manager | ALWAYS only (it commits through `factory-guard.mjs commit` and pushes its own branches) |
 
-The reviewer and the pull request text writer keep their own read-only tool lists.
+The reviewer, the diagnoser and the pull request text writer keep their own read-only tool lists.
 
 **Checked with Claude Code 2.1.332:** a deny rule is still enforced under `--permission-mode bypassPermissions`, also for a denied
 command inside a compound one (`echo a && git push --force origin main` was refused by `Bash(git push *)`), and an ordinary

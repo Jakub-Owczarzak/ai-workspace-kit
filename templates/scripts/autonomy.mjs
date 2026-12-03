@@ -16,7 +16,7 @@
 //   WORKER  a builder or fixer: also no commit, push, branch change or stash (the script commits), no `gh`, no download.
 //           An install is not denied: a bucket's plan may name a dependency to add (the e2e harness adds Playwright).
 //   MANAGER the AI manager: only ALWAYS. It commits through the guard helper and pushes its own branches.
-// The reviewer and the PR text writer are not widened: they are read-only by design and keep their own tool lists.
+// The reviewer, the diagnoser and the PR text writer are not widened: they are read-only by design and keep their own tool lists.
 
 export const ALWAYS_DENY = [
   'Bash(git push --force *)', 'Bash(git push -f *)', 'Bash(git push * --force *)', 'Bash(git push * -f *)', 'Bash(git push --force-with-lease *)', 'Bash(git push * --force-with-lease *)', 'Bash(git push * --delete *)',

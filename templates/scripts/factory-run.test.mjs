@@ -2765,6 +2765,58 @@ describe('the carry-forward ledger in the factory run', () => {
   });
 });
 
+describe('the diagnoser before the owner', () => {
+  const env = { ...ENV, REVIEW_MODE: 'advisory' };
+  // The finding must point at a file this bucket changes, or it counts as found in old code and holds nothing.
+  const FINDING = 'Blocking findings\n1. `1.txt:1` the total is wrong\n\nBlocking: 1';
+  const DIAGNOSIS = 'In `check.mjs` add the lines up before printing.';
+  const stuck = (extra = {}) => makeProject({ names: ['Alpha'], review: {}, scenario: { '1:reviewer': { say: FINDING }, '1:diagnoser': { handoff: 'none', say: DIAGNOSIS }, ...extra } });
+  const roles = (project) => project.calls().map((call) => call.role);
+
+  it('is called once, after two fix rounds, and its instruction goes to the third; the stop shows it', async () => {
+    const project = stuck();
+    const result = await project.run({ env });
+    assert.equal(result.status, 'stopped', project.output.join('\n'));
+    assert.deepEqual(roles(project), ['builder', 'reviewer', 'fixer', 'reviewer', 'fixer', 'reviewer', 'diagnoser', 'fixer', 'reviewer']);
+    const fixers = project.calls().filter((call) => call.role === 'fixer');
+    assert.doesNotMatch(fixers[1].prompt, /add the lines up/);
+    assert.match(fixers[2].prompt, /## The diagnosis[\s\S]*add the lines up/);
+    const asked = project.calls().find((call) => call.role === 'diagnoser').prompt;
+    assert.match(asked, /the total is wrong/);
+    assert.doesNotMatch(asked, /screenshot|design image|browser/i, 'a project without screens hears nothing about them');
+    assert.match(readFileSync(join(project.root, '.claude', 'factory', 'report.md'), 'utf8'), /after 3 fix rounds[\s\S]*add the lines up/);
+  });
+
+  it('is not called again after a restart; the saved diagnosis is used', async () => {
+    const project = stuck();
+    await project.run({ env });
+    await project.run({ env });
+    assert.equal(project.calls().filter((call) => call.role === 'diagnoser').length, 1);
+    assert.match(project.calls().filter((call) => call.role === 'fixer').at(-1).prompt, /add the lines up/);
+  });
+
+  it('is not needed when the second fix round settles the findings', async () => {
+    const project = stuck({ '1:reviewer:3': { say: 'Blocking: 0' } });
+    assert.equal((await project.run({ env })).status, 'done', project.output.join('\n'));
+    assert.equal(roles(project).includes('diagnoser'), false);
+  });
+
+  it('may only read: a diagnoser that writes a file stops the run', async () => {
+    const project = stuck({ '1:diagnoser': { handoff: 'none', say: DIAGNOSIS, writes: { 'helpful.txt': 'x' } } });
+    const result = await project.run({ env });
+    assert.equal(result.status, 'stopped');
+    assert.match(result.reason, /diagnoser changed files/);
+    assert.equal(roles(project).filter((role) => role === 'fixer').length, 2);
+  });
+
+  it('that fails does not stop the third round', async () => {
+    const project = stuck({ '1:diagnoser': { handoff: 'none', exit: 1 } });
+    await project.run({ env });
+    assert.equal(roles(project).filter((role) => role === 'fixer').length, 3);
+    assert.match(project.output.join('\n'), /no diagnosis/);
+  });
+});
+
 describe('design sources: the exact values from Figma before the first bucket', () => {
   const FILE_KEY = 'n5iABADfx4c0Ju4OW6KcmE';
   const box = (x, y, width, height) => ({ x, y, width, height });

@@ -296,6 +296,19 @@ the **top branch of the stack** (the one whose `PLAN.md` shows the buckets done)
 watching the pull requests of that stack (the current branch and its ancestors, not another run's), lowest layer first,
 with the attempt counts kept in `.claude/factory/state.json`. (GitHub only so far.)
 
+## The diagnoser (script-driven)
+
+When review findings are still open after two fix rounds, the script asks one more worker before the third: the
+diagnoser. It only reads. It gets the open findings, the staged change and the last handoff, and, where the project has
+them, the screenshots of the build, the design images and the styles the interaction crawl measured (buttons, links,
+tabs and column headers only). A backend project gets none of the screen evidence. Its answer, an instruction naming
+the place, the change and why the earlier attempts missed, goes to the third fixer, is saved in
+`.claude/factory/diagnosis/<bucket>.md` and is shown in the report if the bucket still stops. It is called once per
+bucket. It runs the reviewer's command with `--max-budget-usd` raised or set back to 1.5, where the command has that
+option; a `diagnoser` entry under `workers` in `.claude/orchestrator.json` replaces it. A diagnoser that changes a file
+stops the run; one that fails or prints nothing leaves the third round as it was. Failures of the checks themselves do
+not call it, only review findings.
+
 ## Stops and limits
 
 It stops, without asking, when preflight fails, a builder reports `blocked`, verification or review still fails
@@ -308,7 +321,7 @@ everything as it is.
 a `single` layout in `pr` mode; a builder returning `blocked`; a review with blocking findings across the 3-round limit; the
 counter's stop with a positive cap after real fix attempts (the live counter stop used `ciFixAttempts: 0`; the other live
 stops were the agent's judgment about a check that needs an outside approval); the `--self-review` block in a real push; a separate yes for each fix push under `pushConfirm: ask` (the skill
-asks now; not run); native e2e; any non-Claude tool (see `docs/other-tools-checklist.md`). The unit tests cover
+asks now; not run); the diagnoser with a real model (fake workers only); native e2e; any non-Claude tool (see `docs/other-tools-checklist.md`). The unit tests cover
 the guard script; the live runs above cover the rest. What the last round did prove is in
 `docs/factory-rehearsal.md` (the CI fix loop on a repository with CI) and `docs/factory-trial.md`.
 

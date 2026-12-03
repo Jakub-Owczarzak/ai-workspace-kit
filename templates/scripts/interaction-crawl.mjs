@@ -7,8 +7,8 @@
 // It runs the project's own Playwright with a temporary config laid over playwright.config, so the server, the
 // address and the browser settings are the project's. Settings (all optional) under "crawl" in
 // .claude/orchestrator.json: routes, widths, maxRoutes, maxControls (per screen), timeBudgetSeconds, minFill.
-// Writes crawl.json and crawl.md to --out (default .claude/factory/crawl). Findings do not fail it; exit 1 means the
-// crawl itself did not finish or saw nothing.
+// Writes crawl.json, crawl.md and, where controls were measured, styles.json to --out (default .claude/factory/crawl).
+// Findings do not fail it; exit 1 means the crawl itself did not finish or saw nothing.
 
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -129,6 +129,10 @@ function main(argv) {
   mkdirSync(out, { recursive: true });
   writeFileSync(join(out, 'crawl.json'), `${JSON.stringify(result, null, 2)}\n`);
   writeFileSync(join(out, 'crawl.md'), report);
+  // The styles the browser applied to each control: not part of the report, kept for a later look for a cause.
+  const styles = (observed.controls ?? []).filter((control) => control.look).map(({ route, state, width, kind, name, look }) => ({ route, state, width, kind, name, look }));
+  rmSync(join(out, 'styles.json'), { force: true }); // an earlier run's styles are not this build's
+  if (styles.length) writeFileSync(join(out, 'styles.json'), `${JSON.stringify(styles, null, 2)}\n`);
   process.stdout.write(report);
   process.exitCode = ended.length || !result.counts.controls ? 1 : 0;
 }
