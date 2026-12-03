@@ -1,0 +1,65 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { judge, formatReport, requestAllowed } from './crawl-rules.mjs';
+
+const control = (over = {}) => ({
+  route: '/', state: '', width: 1920, kind: 'button', name: 'Save', selected: false, disabled: false,
+  cursor: 'pointer', overText: true, hoverChanged: false, pressChanged: null, clickChanged: true, ...over,
+});
+const types = (result) => result.findings.map((finding) => finding.type);
+
+test('a control that changes nothing on hover, press or click is dead', () => {
+  assert.deepEqual(types(judge({ controls: [control({ clickChanged: false })] })), ['dead-control']);
+  assert.deepEqual(types(judge({ controls: [control()] })), []);
+  assert.deepEqual(types(judge({ controls: [control({ clickChanged: false, hoverChanged: true })] })), []);
+  assert.match(judge({ controls: [control({ clickChanged: false })] }).findings[0].detail, /aria-selected or aria-current/);
+});
+
+test('an already chosen or a disabled control is not dead', () => {
+  const controls = [control({ clickChanged: false, selected: true }), control({ clickChanged: false, disabled: true })];
+  assert.deepEqual(types(judge({ controls })), []);
+});
+
+test('a column header that explains nothing on hover (desktop) or long-press (phone) is reported, although it sorts', () => {
+  const desktop = control({ kind: 'header', name: 'P/E' });
+  const phone = control({ kind: 'header', name: 'P/E', width: 360, hoverChanged: null, pressChanged: false });
+  const result = judge({ controls: [desktop, phone] });
+  assert.deepEqual(types(result), ['header-without-explanation']);
+  assert.deepEqual(result.findings[0].widths, [360, 1920], 'one finding lists every width');
+  assert.deepEqual(types(judge({ controls: [control({ kind: 'header', hoverChanged: true })] })), []);
+});
+
+test('a text cursor on a control is reported, also the browser default over selectable text', () => {
+  assert.deepEqual(types(judge({ controls: [control({ cursor: 'text' })] })), ['text-cursor']);
+  assert.deepEqual(types(judge({ controls: [control({ cursor: 'auto', overText: true })] })), ['text-cursor']);
+  assert.deepEqual(types(judge({ controls: [control({ cursor: 'auto', overText: false })] })), []);
+});
+
+test('a text cursor is not judged on a phone width, where there is no cursor', () => {
+  assert.deepEqual(types(judge({ controls: [control({ cursor: 'text', width: 360 })] })), []);
+});
+
+test('a table whose column headers carry no role is reported, not skipped', () => {
+  const table = { route: '/', state: '', width: 1920, name: 'Company Price', marked: false };
+  assert.deepEqual(types(judge({ tables: [table] })), ['unmarked-table']);
+  assert.deepEqual(types(judge({ tables: [{ ...table, marked: true }] })), []);
+});
+
+test('the report says what was visited, so an empty list cannot pass for a crawl that saw nothing', () => {
+  const text = formatReport(judge({ controls: [control({ kind: 'header' })], states: 3 }));
+  assert.match(text, /1 controls \(1 column headers\) in 3 screens/);
+  assert.match(text, /header-without-explanation/);
+  assert.match(formatReport(judge({})), /Nothing was crawled/);
+});
+
+test('what the crawl did not reach is listed', () => {
+  assert.match(formatReport(judge({ controls: [control()], skipped: ['/ 360: control limit reached'] })), /Not crawled:[\s\S]*control limit/);
+});
+
+test('while clicking, only reading requests to the local server leave the page', () => {
+  const base = 'http://localhost:4173/';
+  assert.equal(requestAllowed('GET', 'http://localhost:4173/main.js', base), true);
+  assert.equal(requestAllowed('POST', 'http://localhost:4173/api/save', base), false);
+  assert.equal(requestAllowed('GET', 'https://api.example.com/quote', base), false);
+  assert.equal(requestAllowed('GET', 'data:image/png;base64,AAAA', base), true);
+});
