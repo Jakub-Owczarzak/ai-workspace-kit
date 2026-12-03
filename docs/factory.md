@@ -96,10 +96,11 @@ warns, and never stops the run, about:
 - an Intent Anchor that does not say what the start page (`/`) shows;
 - a screen width or a quoted label in the plan that no frame has (a text the design does not have yet is listed too);
 - a design bucket that does not say which widths to compare, and a bucket about a `shared` component that does not name every drawn
-  width or say `not compared`.
+  width or say `not compared`;
+- a number of navigation items or tabs that differs from what the nodes named like that draw in the bucket's frames.
 
 The warnings and the table of frames and buckets are in `.claude/factory/plan-audit.md`; `node scripts/plan-audit.mjs` runs the audit
-alone, without calling Figma. It does not yet compare item counts ("29 rows") with what the frames draw.
+alone, without calling Figma. Other counts (rows, columns, cards) are not compared.
 
 The folder holds one reference image per viewport and theme, named like `web-1440-light.png` and `phone-360-dark.png`; the
 bucket's e2e test saves one screenshot per viewport and theme, named like `home-web-1440-light.png`. The optional
@@ -295,6 +296,16 @@ If every bucket is built and factory pull requests are open (after a CI outage, 
 the **top branch of the stack** (the one whose `PLAN.md` shows the buckets done) and start `/wk-run-factory` again: the preflight reports `resume` instead of "every bucket is done", and the run goes straight to
 watching the pull requests of that stack (the current branch and its ancestors, not another run's), lowest layer first,
 with the attempt counts kept in `.claude/factory/state.json`. (GitHub only so far.)
+
+## The final sweep (script-driven)
+
+After the last bucket, and before anything is pushed, the script writes `.claude/factory/final-sweep.md`: how many
+design frames of the saved values were built, which were not (their bucket is not done, or no bucket names them), which
+built ones have no screenshot of their own (matched through the bucket's `Design images:` line), and what the last
+interaction crawl found. The app is clicked through once more only when something was built after the last crawl. The
+same text goes into the pull request text of the top branch. It reports and never stops a run; a project with no design
+values and no crawl has no sweep. Design pairs a reviewer has not opened never reach this point, because the review
+step does not let them through.
 
 ## Other stacks (script-driven)
 

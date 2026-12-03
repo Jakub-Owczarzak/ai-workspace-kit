@@ -3552,6 +3552,36 @@ describe('autonomous mode: "autonomy": "full" in .claude/orchestrator.json', () 
     git(project.root, 'add', '-A');
     git(project.root, 'commit', '-q', '-m', 'orchestrator');
   };
+  it('refuses to start when a project command is one no worker may run, and names it; with autonomy off it starts', async () => {
+    const make = (autonomy) => {
+      const project = makeProject({ names: ['Alpha'], worker: { tool: 'claude' } });
+      writeFileSync(join(project.root, 'AGENTS.md'), '# Demo\n\n## Commands\n\n```\nnode check.mjs   # test\ngit tag --list && node check.mjs   # lint\n```\n');
+      configure(project, (config) => { config.autonomy = autonomy; });
+      return project;
+    };
+    const full = make('full');
+    const refused = await full.run();
+    assert.equal(refused.status, 'not-ready', full.output.join('\n'));
+    assert.match(refused.problems.join('\n'), /lint[\s\S]*git tag --list[\s\S]*Bash\(git tag \*\)/);
+    assert.equal(full.allCalls().length, 0);
+    const off = make('off');
+    assert.equal((await off.run()).status, 'done', off.output.join('\n'));
+  });
+
+  it('keeps a question about structure for the owner', () => {
+    assert.match(autoAnswerText('where should the settings live?'), /structure[\s\S]*never[\s\S]*Decision[\s\S]*Then the owner is asked\.$/);
+  });
+
+  it('rewrites the usage summary after every worker call, not only at the end', async () => {
+    const project = makeProject({ names: ['Alpha'] });
+    writeFileSync(join(project.root, 'probe.mjs'), "import { appendFileSync, existsSync, mkdirSync } from 'node:fs';\nmkdirSync('.claude/factory', { recursive: true });\nappendFileSync('.claude/factory/probe.txt', `${existsSync('.claude/factory/usage.md')}\\n`);\n");
+    writeFileSync(join(project.root, 'AGENTS.md'), '# Demo\n\n## Commands\n\n```\nnode probe.mjs   # test\n```\n');
+    git(project.root, 'add', '-A');
+    git(project.root, 'commit', '-q', '-m', 'probe');
+    assert.equal((await project.run()).status, 'done', project.output.join('\n'));
+    assert.match(readFileSync(join(project.root, '.claude', 'factory', 'probe.txt'), 'utf8'), /true/, 'the checks after the builder see its cost');
+  });
+
   it('replaces the permission flags of a Claude builder with no prompts and the deny list, and leaves the reviewer alone', async () => {
     const project = makeProject({ names: ['Alpha'], worker: { tool: 'claude' } });
     configure(project, (config) => {
@@ -3876,6 +3906,36 @@ process.exit(fs.existsSync('.claude/factory/CRAWL_FAILS') ? 1 : 0);
     assert.equal(result.status, 'done', JSON.stringify(result));
     assert.deepEqual(of(project, 'fixer').map((call) => call.bucket), ['1']);
     assert.equal(project.runs(), 4);
+  });
+
+  const sweepOf = (project) => join(project.root, '.claude', 'factory', 'final-sweep.md');
+
+  it('sweeps after the last bucket, clicking through again only when something was built since the last look', async () => {
+    const single = crawlProject();
+    await single.run({ env: ENVIRONMENT });
+    assert.equal(single.runs(), 3, 'the look after the last fix is still current');
+    assert.match(readFileSync(sweepOf(single), 'utf8'), /# Final sweep[\s\S]*dead-control/);
+    assert.match(single.prText(1), /### Final sweep[\s\S]*dead-control: "Fresh"/);
+
+    const later = crawlProject({ names: ['Alpha', 'Beta'] });
+    const plan = readFileSync(join(later.root, 'PLAN.md'), 'utf8').replace(/(\*\*Bucket 2[\s\S]*?)\n- E2E: yes/, '$1');
+    writeFileSync(join(later.root, 'PLAN.md'), plan);
+    git(later.root, 'add', '-A');
+    git(later.root, 'commit', '-q', '--amend', '--no-edit');
+    const result = await later.run({ env: ENVIRONMENT });
+    assert.equal(result.status, 'done', later.output.join('\n'));
+    assert.equal(later.runs(), 4, 'before, after bucket 1, after its fix, and once more because bucket 2 came after');
+    assert.match(later.output.join('\n'), /Final sweep/);
+    assert.match(later.prText(2), /### Final sweep[\s\S]*dead-control/);
+    assert.doesNotMatch(later.prText(1), /### Final sweep/);
+  });
+
+  it('has nothing to sweep in a project without a user interface', async () => {
+    const plain = crawlProject({ e2e: false });
+    await plain.run({ env: ENVIRONMENT });
+    assert.equal(plain.runs(), 0);
+    assert.equal(existsSync(sweepOf(plain)), false);
+    assert.doesNotMatch(plain.output.join('\n'), /Final sweep/);
   });
 
   it('does not click through the app again for a bucket that changed only backend files, and says so', async () => {
