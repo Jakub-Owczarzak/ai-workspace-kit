@@ -160,6 +160,24 @@ bottom to top, with a normal push. The factory never force-pushes.
 - Screenshots go to a separate `factory-screenshots` branch, linked by commit SHA in the PR body. The PR says the
   images were published, not seen in a browser.
 
+## Interaction crawl
+
+`node scripts/interaction-crawl.mjs` clicks through the running app without a model and lists dead controls, column
+headers that explain nothing, text cursors on controls, tables whose headers are not marked, desktop tables that
+leave more than a tenth of their frame empty or are cut off (`crawl.minFill`, 0.9), and pages that scroll sideways.
+
+- It runs the project's Playwright with a temporary config (`.factory-crawl/`, removed afterwards) laid over
+  `playwright.config`, so the server and address are the project's.
+- It starts at the first page, follows links and tabs, and tries each control in a fresh browser context. The widths
+  360, 740 and 1920 run side by side.
+  While it clicks, only `GET` requests to the app's own server leave the page.
+- It writes `.claude/factory/crawl/crawl.md` and `crawl.json`. Read the first line: it says how much was visited.
+  A control it cannot find (no role, no link) is not tried.
+- Settings, all optional, under `crawl` in `.claude/orchestrator.json`: `routes`, `widths`, `maxRoutes` (20),
+  `maxControls` per screen (60), `timeBudgetSeconds` (1800).
+- Findings are hints, not proof: a change too small to see reads as "nothing happened". The factory run does not
+  start the crawl by itself yet.
+
 ## Other AI tools
 
 Subagents and hooks are Claude Code features. In Cursor, Codex, OpenCode and Cline the factory runs as a
