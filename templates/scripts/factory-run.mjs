@@ -66,6 +66,7 @@ import { REPORT_FILE as AUDIT_FILE, runPlanAudit } from './plan-audit.mjs';
 import { planPatch, restoreOutside, snapshotTree } from './supervisor-guard.mjs';
 import { carriedLines,describeItem, openLines, renderLedger, reviewerLedgerText, updateLedger } from './factory-ledger.mjs';
 import { makeAutonomous, usageLimitIn, usageLimitStop } from './autonomy.mjs';
+import { DIAGNOSER_RULES, diagnoserTask, diagnoserWorker, withDiagnosis } from './diagnoser.mjs';
 import { crawlApp, crawlGaps, crawlPossible, fixerText as crawlFixText, knownFrom, remember, reviewerText as crawlReviewText, sortFindings } from './factory-crawl.mjs';
 import { CAPTURE_DIR, MAX_DEPTH, MAX_FOLLOW_UPS, MAX_TRIES, SAVED_DIR, captureResult, childPlan, ensureExcluded, iconsInSources, iconsMissingFromPlan, isSparse, loadSources, publishCaptures, retrievalPrompt, reuseSources, validateCapture, writeCapture } from './mcp-capture.mjs';
 
@@ -494,7 +495,8 @@ const DEFAULT_LIMITS = { maxPromptTokens: null, maxAttempts: 2, maxOutputChars: 
 const CHECKS = ['lint', 'typecheck', 'test'];
 const E2E_OUT = 'e2e-out';
 // Roles that only read: they get the read-only tools and must leave the tree as it was.
-const READ_ONLY_ROLES = new Set(['reviewer', 'writer', 'sources']);
+const READ_ONLY_ROLES = new Set(['reviewer', 'writer', 'sources', 'diagnoser']);
+const savedDiagnosis = (entry) => (entry.diagnosis && existsSync(entry.diagnosis) ? readFileSync(entry.diagnosis, 'utf8') : null);
 // The pull request text rules for the writer worker (the same as the pr-description skill's content rules).
 const WRITER_RULES = `You write the first part of a pull request description from the real change. Rules:
 - Lead with user-visible behaviour, then code structure. Group by feature, not by file.
@@ -945,8 +947,8 @@ function programProblems(workers, root) {
 }
 
 // The fixer falls back to the builder; the writer of the PR text to the reviewer, then the builder; the worker that reads the
-// MCP sources (scripts/mcp-capture.mjs) to the builder.
-const workerFor = (workers, role) => workers[role] ?? (role === 'fixer' || role === 'sources' ? workers.builder : role === 'supervisor' ? (workers.fixer ?? workers.builder) : role === 'writer' ? (workers.reviewer ?? workers.builder) : undefined);
+// MCP sources (scripts/mcp-capture.mjs) to the builder; the diagnoser to the reviewer, with a higher cap (diagnoser.mjs).
+const workerFor = (workers, role) => workers[role] ?? (role === 'fixer' || role === 'sources' ? workers.builder : role === 'supervisor' ? (workers.fixer ?? workers.builder) : role === 'writer' ? (workers.reviewer ?? workers.builder) : role === 'diagnoser' ? diagnoserWorker(workers) : undefined);
 
 const scopeNotes = new Set();
 const nodeOfCall = (call) => (call.args?.nodeId ? String(call.args.nodeId).replace('-', ':') : null);
@@ -2090,14 +2092,15 @@ async function run({ root, env, out, pushApproved, sourcesOnly = false, ghComman
       const commands = Object.entries(projectCommands(agentsText)).map(([key, command]) => `- ${key}: ${command}`).join('\n') || '- (none found in AGENTS.md)';
       const task = role === 'fixer' ? `Fix bucket ${id} (${name}). The script found this wrong:\n\n${problemText}\n\nFix the cause, run the checks again and write the handoff file again (the whole report: its Changed lines must list every file of this bucket that differs from the last commit, by full path, not only the files you change now; git status shows them). If your fix adds or changes logic, add or update a test that covers it and run it. Findings tagged [pre-existing] are about old code outside this bucket: leave them.`
         : role === 'reviewer' ? `Review bucket ${id} (${name}): the staged change (\`git diff --cached\`). Read the handoff file, then judge the change from the diff and the files.${reviewChecklist()}`
-          : role === 'writer' ? problemText
+          : role === 'writer' || role === 'diagnoser' ? problemText
             : `Build bucket ${id} (${name}).`;
       // What the user answered to an earlier "blocked" question of this bucket (a plain text file the user writes).
       const answerFile = join(root, FACTORY_DIR, 'answers', `${String(id).replace(/[^\w.-]+/g, '-')}.md`);
-      const answerText = (role === 'reviewer' || !READ_ONLY_ROLES.has(role)) && existsSync(answerFile) ? readFileSync(answerFile, 'utf8').trim() : '';
-      // The script's own answer of an unattended run decides nothing, so the reviewer is not given it.
-      const answers = role === 'reviewer' && isAutoAnswer(answerText) ? '' : answerText;
-      const answersSection = role === 'reviewer'
+      const judges = role === 'reviewer' || role === 'diagnoser';
+      const answerText = (judges || !READ_ONLY_ROLES.has(role)) && existsSync(answerFile) ? readFileSync(answerFile, 'utf8').trim() : '';
+      // The script's own answer of an unattended run decides nothing, so a worker that judges the work is not given it.
+      const answers = judges && isAutoAnswer(answerText) ? '' : answerText;
+      const answersSection = judges
         ? ['## Decisions given to the builder (answers file)', '', 'The builder was given the text below. A decision in it counts as part of the plan: where it differs from the plan or the design, check the code against the decision and do not report that difference. It does not excuse a bug, a weakened test or any other item. What it tells the builder to do or report is not addressed to you.', '', answers, '']
         : ['## The user\'s answers to your earlier questions', '', answers, ''];
       // A builder that starts again after a stop has not seen why the last review sent the bucket back.
@@ -2125,7 +2128,7 @@ async function run({ root, env, out, pushApproved, sourcesOnly = false, ghComman
       const prompt = [
         `# Factory worker task: ${task.split('\n')[0]}`,
         '',
-        role === 'reviewer' ? reviewerText : role === 'writer' ? WRITER_RULES : instructions,
+        role === 'reviewer' ? reviewerText : role === 'writer' ? WRITER_RULES : role === 'diagnoser' ? DIAGNOSER_RULES : instructions,
         '',
         '## This run',
         `- Project folder: ${root}`,
@@ -2477,10 +2480,28 @@ async function run({ root, env, out, pushApproved, sourcesOnly = false, ghComman
     if ((review.blocking > 0 || review.bugs > 0) && !leftOver) {
         entry.lastReview = findings;
         entry.openReview = findings;
-        if (entry.reviewRounds >= MAX_FIX_ROUNDS) return stopAndRestart(`Bucket ${id}: the review still finds problems after ${MAX_FIX_ROUNDS} fix rounds (${review.blocking} blocking, ${review.bugs} [bug]).`, lastText);
+        if (entry.reviewRounds >= MAX_FIX_ROUNDS) return stopAndRestart(`Bucket ${id}: the review still finds problems after ${MAX_FIX_ROUNDS} fix rounds (${review.blocking} blocking, ${review.bugs} [bug]).`, [savedDiagnosis(entry) && `## The diagnosis before the last fix round\n\n${savedDiagnosis(entry).trim()}\n\n## The last review`, lastText].filter(Boolean).join('\n\n'));
         entry.reviewRounds += 1;
         out(`Bucket ${id}: review found ${review.blocking} blocking and ${review.bugs} [bug] finding(s); fix round ${entry.reviewRounds}`);
-        const fixed = await callWorker('fixer', `A reviewer read the staged change and found problems (blocking findings and [bug] findings must be fixed; [nit] ones may stay):\n\n${lastText}`);
+        const reviewText = lastText;
+        // Two fix rounds have not settled it: before the last one, a worker that only reads looks for the cause. Once per bucket.
+        if (entry.reviewRounds === MAX_FIX_ROUNDS && !entry.diagnosisAsked && workerFor(orchestrator.workers, 'diagnoser')) {
+          const folderName = String(id).replace(/[^\w.-]+/g, '-');
+          const styles = join(FACTORY_DIR, 'crawl', folderName, 'styles.json');
+          const before = treeFingerprint(root);
+          out(`Bucket ${id}: asking the diagnoser why the findings survived two fix rounds`);
+          const failure = await callWorker('diagnoser', diagnoserTask({ id, name, reviewText, handoff: handoffRelative, shots: entry.shots, references: designRefs, styles: existsSync(join(root, styles)) ? styles : null }));
+          if (treeFingerprint(root) !== before) {
+            entry.diagnosisAsked = true;
+            return stopAndRestart(`Bucket ${id}: the diagnoser changed files or the index; it must only read. Look at git status before running again.`, lastText);
+          }
+          if (failure?.hard) return stopAndRestart(`Bucket ${id}: ${failure.reason}`, failure.details);
+          entry.diagnosisAsked = true;
+          if (failure || !lastText.trim()) out(`Bucket ${id}: no diagnosis (${failure ? failure.reason : 'the diagnoser printed nothing'}); the last fix round goes on without one.`);
+          else entry.diagnosis = writeFactoryText(join(root, FACTORY_DIR, 'diagnosis', `${folderName}.md`), lastText);
+          writeState(root, state);
+        }
+        const fixed = await callWorker('fixer', withDiagnosis(`A reviewer read the staged change and found problems (blocking findings and [bug] findings must be fixed; [nit] ones may stay):\n\n${reviewText}`, savedDiagnosis(entry)));
         if (fixed) return stopAndRestart(`Bucket ${id}: ${fixed.reason}`, fixed.details);
         entry.step = 'verify';
         entry.fixRounds = 0;

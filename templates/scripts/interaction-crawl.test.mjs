@@ -21,7 +21,7 @@ fs.writeFileSync('seen.json', JSON.stringify({
   spec: fs.readFileSync(folder + '/crawl.spec.mjs', 'utf8'),
 }));
 fs.writeFileSync(process.env.FACTORY_CRAWL_OUT, JSON.stringify({ states: 1, tables: [], skipped: [], controls: [
-  { route: '/', state: '', width: 1920, kind: 'button', name: 'Dead', cursor: 'pointer', clickChanged: false, hoverChanged: false },
+  { route: '/', state: '', width: 1920, kind: 'button', name: 'Dead', cursor: 'pointer', clickChanged: false, hoverChanged: false, look: { 'font-size': '14px' } },
 ] }));
 process.exit(Number(process.env.FAKE_EXIT || 0));
 `;
@@ -62,6 +62,7 @@ test('it runs the project Playwright on a temporary config over the project one,
   assert.match(read(root, '.claude/factory/crawl/crawl.md'), /dead-control: "Dead"/);
   assert.equal(JSON.parse(read(root, '.claude/factory/crawl/crawl.json')).findings.length, 1);
   assert.match(result.stdout, /dead-control/);
+  assert.deepEqual(JSON.parse(read(root, '.claude/factory/crawl/styles.json')), [{ route: '/', state: '', width: 1920, kind: 'button', name: 'Dead', look: { 'font-size': '14px' } }], 'the styles the browser applied, for whoever looks for a cause');
   assert.equal(existsSync(join(root, '.factory-crawl')), false);
 });
 
