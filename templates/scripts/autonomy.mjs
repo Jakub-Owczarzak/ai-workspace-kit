@@ -41,6 +41,21 @@ export const WORKER_DENY = [
 
 export const MANAGER_DENY = [...ALWAYS_DENY];
 
+// A deny rule `Bash(<glob>)` matches a command when the glob (a star is any text) matches it whole. A compound command is
+// refused when any part of it is, so each part is checked on its own (checked with Claude Code 2.1.332, see docs/autonomous-mode.md).
+/** The rule of the list that refuses this command, or null. */
+export function deniedBy(list, command) {
+  const globs = list.filter((rule) => rule.startsWith('Bash(') && rule.endsWith(')')).map((rule) => rule.slice(5, -1));
+  const parts = command.split(/&&|\|\||;|\|/).map((part) => part.trim()).filter(Boolean);
+  for (const part of parts) {
+    for (const glob of globs) {
+      const source = glob.split('*').map((piece) => piece.replace(/[.+?^${}()|[\]\\]/g, '\\$&')).join('.*');
+      if (new RegExp(`^${source}$`).test(part)) return `Bash(${glob})`;
+    }
+  }
+  return null;
+}
+
 export const AUTONOMY_ROLES = ['builder', 'fixer', 'escalation'];
 
 const flagIndex = (command, flag) => command.findIndex((part) => part === flag);

@@ -65,7 +65,7 @@ import { SPEC_FILE, connectSources, exportDesignReferences, extraNodesFor, missi
 import { REPORT_FILE as AUDIT_FILE, runPlanAudit } from './plan-audit.mjs';
 import { planPatch, restoreOutside, snapshotTree } from './supervisor-guard.mjs';
 import { carriedLines,describeItem, openLines, renderLedger, reviewerLedgerText, updateLedger } from './factory-ledger.mjs';
-import { makeAutonomous, usageLimitIn, usageLimitStop } from './autonomy.mjs';
+import { WORKER_DENY, deniedBy, makeAutonomous, usageLimitIn, usageLimitStop } from './autonomy.mjs';
 import { DIAGNOSER_RULES, diagnoserTask, diagnoserWorker, withDiagnosis } from './diagnoser.mjs';
 import { backendOnly, crawlApp, crawlGaps, crawlUnavailable,fixerText as crawlFixText, knownFrom, remember, reviewerText as crawlReviewText, sortFindings } from './factory-crawl.mjs';
 import { CAPTURE_DIR, MAX_DEPTH, MAX_FOLLOW_UPS, MAX_TRIES, SAVED_DIR, captureResult, childPlan, ensureExcluded, iconsInSources, iconsMissingFromPlan, isSparse, loadSources, publishCaptures, retrievalPrompt, reuseSources, validateCapture, writeCapture } from './mcp-capture.mjs';
@@ -1722,6 +1722,15 @@ async function run({ root, env, out, pushApproved, sourcesOnly = false, ghComman
   const reviewerText = reviewing ? agentInstructions(root, 'reviewer') : null;
   if (reviewing && !reviewerText) problems.push('The reviewer instructions were not found (.claude/agents/reviewer.md). Install the review gate option, or set review.mode to off.');
   if (reviewing && !existsSync(join(root, 'scripts', 'check-review-gate.mjs'))) problems.push('scripts/check-review-gate.mjs was not found, so a review cannot be recorded. Install the review gate option, or set review.mode to off.');
+  // An unattended worker is refused these commands whatever the plan says, so a project command on the list would only fail
+  // half way through a run.
+  if (orchestrator.autonomy === 'full' && orchestrator.workers.builder && isClaudeWorker(orchestrator.workers.builder)) {
+    const agents = existsSync(join(root, 'AGENTS.md')) ? readFileSync(join(root, 'AGENTS.md'), 'utf8') : '';
+    for (const [name, command] of Object.entries({ ...projectCommands(agents), e2e: e2eCommand(agents) })) {
+      const rule = command ? deniedBy(WORKER_DENY, command) : null;
+      if (rule) problems.push(`The ${name} command in AGENTS.md (\`${command}\`) matches ${rule}, which an unattended worker may never run. Change the command, or run without "autonomy": "full".`);
+    }
+  }
   if (problems.length) {
     for (const problem of problems) out(`problem: ${problem}`);
     return { status: 'not-ready', problems };
@@ -2248,7 +2257,7 @@ async function run({ root, env, out, pushApproved, sourcesOnly = false, ghComman
         out(`Warning: the ${role} worker started with ${result.startTokens.toLocaleString('en-US')} tokens of context before it read the task, and the model re-reads that on every turn. See docs/clean-start.md.`);
       }
       appendFileSync(join(root, FACTORY_DIR, 'usage.jsonl'), `${JSON.stringify({ at: new Date().toISOString(), bucket: String(id), role, round: number, tool: worker.tool, side: worker.side, exit: result.exit, timedOut: result.timedOut, seconds: result.seconds, promptChars: prompt.length, promptTokens, cleanStart: clean.applied, mcp: clean.mcpServers ?? [], startTokens: result.startTokens, context: contextStats(result.output), usage: parsed.usage })}\n`);
-      if (gitState() !== gitBefore) return { hard: true, reason: `the ${role} worker changed git state (a commit, a reset or another branch: now ${gitState()}, before ${gitBefore}); only the script may do that. Look at git log and git status before running again.`, details: parsed.text || result.output };
+      if (gitState() !== gitBefore) return { hard: true,reason: `the ${role} worker changed git state (a commit, a reset or another branch: now ${gitState()}, before ${gitBefore}); only the script may do that. Look at git log and git status before running again.`, details: parsed.text || result.output };
       // The usage limit of the account is not a failure of the work, and a second attempt meets the same limit: a hard stop with
       // the state kept, and the bucket is built again from where it was when the script is started after the reset.
       const limited = usageLimitIn(result.output);

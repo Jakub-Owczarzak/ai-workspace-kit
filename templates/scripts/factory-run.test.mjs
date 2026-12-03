@@ -3552,6 +3552,22 @@ describe('autonomous mode: "autonomy": "full" in .claude/orchestrator.json', () 
     git(project.root, 'add', '-A');
     git(project.root, 'commit', '-q', '-m', 'orchestrator');
   };
+  it('refuses to start when a project command is one no worker may run, and names it; with autonomy off it starts', async () => {
+    const make = (autonomy) => {
+      const project = makeProject({ names: ['Alpha'], worker: { tool: 'claude' } });
+      writeFileSync(join(project.root, 'AGENTS.md'), '# Demo\n\n## Commands\n\n```\nnode check.mjs   # test\ngit tag --list && node check.mjs   # lint\n```\n');
+      configure(project, (config) => { config.autonomy = autonomy; });
+      return project;
+    };
+    const full = make('full');
+    const refused = await full.run();
+    assert.equal(refused.status, 'not-ready', full.output.join('\n'));
+    assert.match(refused.problems.join('\n'), /lint[\s\S]*git tag --list[\s\S]*Bash\(git tag \*\)/);
+    assert.equal(full.allCalls().length, 0);
+    const off = make('off');
+    assert.equal((await off.run()).status, 'done', off.output.join('\n'));
+  });
+
   it('replaces the permission flags of a Claude builder with no prompts and the deny list, and leaves the reviewer alone', async () => {
     const project = makeProject({ names: ['Alpha'], worker: { tool: 'claude' } });
     configure(project, (config) => {

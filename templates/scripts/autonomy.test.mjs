@@ -1,26 +1,12 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { ALWAYS_DENY, MANAGER_DENY, WORKER_DENY, claudeAutonomyArgs, makeAutonomous, resetInstant, usageLimitIn, usageLimitStop } from './autonomy.mjs';
+import { ALWAYS_DENY, MANAGER_DENY, WORKER_DENY, claudeAutonomyArgs, deniedBy, makeAutonomous,resetInstant, usageLimitIn, usageLimitStop } from './autonomy.mjs';
 
 // What the worker output really looked like at the limit (arm 1d, 2026-11-28): a result line of the Claude Code stream.
 const FIVE_HOUR = '{"type":"result","subtype":"success","is_error":true,"api_error_status":429,"terminal_reason":"api_error","result":"You\'ve hit your 5-hour limit · resets 8:10pm (Europe/Warsaw)"}';
 const WEEKLY = '{"type":"result","is_error":true,"api_error_status":429,"result":"You\'ve hit your weekly limit · resets Nov 30, 6pm (Europe/Warsaw)"}';
 
 const BUILDER = ['claude', '-p', 'Read the file {prompt_file}', '--output-format', 'stream-json', '--verbose', '--permission-mode', 'acceptEdits', '--max-budget-usd', '1.2', '--allowedTools', 'Bash(git *) Bash(node *) Read Write Edit'];
-
-// A deny rule `Bash(<glob>)` matches a command when the glob (a star is any text) matches it whole. A compound command is
-// refused when any part of it is, so each part is checked on its own (checked with Claude Code 2.1.332, see docs/autonomous-mode.md).
-function deniedBy(list, command) {
-  const globs = list.filter((rule) => rule.startsWith('Bash(') && rule.endsWith(')')).map((rule) => rule.slice(5, -1));
-  const parts = command.split(/&&|\|\||;|\|/).map((part) => part.trim()).filter(Boolean);
-  for (const part of parts) {
-    for (const glob of globs) {
-      const source = glob.split('*').map((piece) => piece.replace(/[.+?^${}()|[\]\\]/g, '\\$&')).join('.*');
-      if (new RegExp(`^${source}$`).test(part)) return `Bash(${glob})`;
-    }
-  }
-  return null;
-}
 
 describe('the deny lists', () => {
   it('keep what must never happen unattended in every list', () => {
