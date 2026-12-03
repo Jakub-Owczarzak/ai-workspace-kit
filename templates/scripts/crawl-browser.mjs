@@ -67,6 +67,20 @@ export function readScreen(mark) {
     .filter(visible)
     // A header cell that holds a button is tried through its button.
     .filter((element) => !(element.matches(markedHeader) && element.querySelector('button, [role="button"], a[href]')));
+  // The look of a control: its box, and the letters of the first element in it that holds text.
+  const lookOf = (element) => {
+    const box = getComputedStyle(element);
+    const letters = getComputedStyle([element, ...element.querySelectorAll('*')].find((one) => [...one.childNodes].some((node) => node.nodeType === 3 && node.textContent.trim())) ?? element);
+    return {
+      font: letters.fontFamily,
+      'font size': letters.fontSize,
+      'font weight': letters.fontWeight,
+      'text colour': letters.color,
+      background: box.backgroundColor,
+      'corner radius': box.borderTopLeftRadius,
+      height: `${Math.round(element.getBoundingClientRect().height)}px`,
+    };
+  };
   const seen = new Map();
   const controls = found.map((element, index) => {
     element.setAttribute(mark, String(index));
@@ -77,7 +91,7 @@ export function readScreen(mark) {
     const occurrence = seen.get(`${kind} ${name}`) ?? 0;
     seen.set(`${kind} ${name}`, occurrence + 1);
     return {
-      index, kind, name, occurrence,
+      index, kind, name, occurrence, look: lookOf(element),
       selected: ['aria-selected', 'aria-current', 'aria-checked'].some((attribute) => !['false', null].includes(element.getAttribute(attribute))),
       disabled: element.disabled === true || element.getAttribute('aria-disabled') === 'true',
     };
