@@ -96,10 +96,11 @@ warns, and never stops the run, about:
 - an Intent Anchor that does not say what the start page (`/`) shows;
 - a screen width or a quoted label in the plan that no frame has (a text the design does not have yet is listed too);
 - a design bucket that does not say which widths to compare, and a bucket about a `shared` component that does not name every drawn
-  width or say `not compared`.
+  width or say `not compared`;
+- a number of navigation items or tabs that differs from what the nodes named like that draw in the bucket's frames.
 
 The warnings and the table of frames and buckets are in `.claude/factory/plan-audit.md`; `node scripts/plan-audit.mjs` runs the audit
-alone, without calling Figma. It does not yet compare item counts ("29 rows") with what the frames draw.
+alone, without calling Figma. Other counts (rows, columns, cards) are not compared.
 
 The folder holds one reference image per viewport and theme, named like `web-1440-light.png` and `phone-360-dark.png`; the
 bucket's e2e test saves one screenshot per viewport and theme, named like `home-web-1440-light.png`. The optional

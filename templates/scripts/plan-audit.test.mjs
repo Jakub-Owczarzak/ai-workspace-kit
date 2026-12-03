@@ -140,6 +140,27 @@ describe('the plan audit: which widths a bucket compares', () => {
   });
 });
 
+describe('the plan audit: how many items something has', () => {
+  const item = (id, label) => ({ id, name: 'Item', type: 'INSTANCE', children: [{ id: `${id}0`, name: 'icon', type: 'VECTOR' }, text(`${id}1`, label)] });
+  const nav = { id: '20:1', name: 'Top navigation', type: 'FRAME', children: [{ id: '20:2', name: 'row', type: 'FRAME', children: ['a', 'b', 'c', 'd', 'e', 'f'].map((label, index) => item(`21:${index}`, label)) }, { id: '20:3', name: 'old item', type: 'INSTANCE', visible: false, children: [text('20:4', 'gone')] }] };
+  const tabs = { id: '30:1', name: 'Tabs', type: 'FRAME', children: ['Values', 'Charts', 'Notes'].map((label, index) => item(`31:${index}`, label)) };
+  const spec = { ...SPEC, frames: [frame('10:1', 'Desktop 1920 · Table', 1920, [nav, tabs])] };
+  const counts = (...lines) => of(auditPlan({ planText: plan({ buckets: [{ lines: ['- Design: design/table', '- Design nodes: 10:1', '- Done when: matches at 1920', ...lines] }] }), spec }), 'count-differs');
+
+  it('warns when the plan names another number than the design draws', () => {
+    for (const line of ['- Goal: a navigation with four items', '- Goal: 4 nav items']) {
+      assert.equal(counts(line).length, 1, line);
+      assert.match(counts(line)[0], /4[\s\S]*"Top navigation"[\s\S]*6[\s\S]*bucket 1/);
+    }
+    assert.match(counts('- Verify by: both 2 tabs switch')[0], /2[\s\S]*"Tabs"[\s\S]*3/);
+  });
+
+  it('is quiet when the numbers agree, for a part of them, and where the design has no such container', () => {
+    assert.deepEqual(counts('- Goal: 6 nav items and the 3 tabs', '- Verify by: the first two tabs switch', '- Goal: five rows of 7 columns'), []);
+    assert.deepEqual(of(auditPlan({ planText: plan({ buckets: [{ lines: [...BOTH.lines, '- Goal: 4 nav items'] }] }), spec: SPEC }), 'count-differs'), []);
+  });
+});
+
 describe('the plan audit as a report and a command', () => {
   const roots = [];
   afterEach(() => { while (roots.length) rmSync(roots.pop(), { recursive: true, force: true }); });

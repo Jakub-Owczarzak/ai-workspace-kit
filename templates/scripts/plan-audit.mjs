@@ -126,6 +126,59 @@ function intentAnchor(planText) {
 const saysStartPage = (anchor) => anchor.split('\n').some((line) =>
   /(?<![\w/.])`?\/`?(?=[\s,.;:)]|$)/.test(line) && (line.replace(/\*\*Entry point\*\*|entry point|`[^`]*`/gi, '').match(/\p{L}{2,}/gu) ?? []).length >= 2);
 
+// How many items something has. Only the navigation and tabs: their design nodes are named so, and their items hold text.
+const NUMBERS = ['two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten', 'eleven', 'twelve'];
+const COUNT = `(\\d{1,2}|${NUMBERS.join('|')})`;
+const COUNTED = [
+  { noun: 'nav items', node: /\b(?:nav|navigation|navbar|menu)\b/i, phrases: [`${COUNT}\\s+(?:main\\s+)?(?:nav|navigation|menu)\\s+(?:items|links|entries)`, `\\b(?:nav|navigation|navbar|menu)(?:\\s+bar)?\\s+(?:with|has|of)\\s+${COUNT}\\s+(?:items|links|entries)`] },
+  { noun: 'tabs', node: /\btabs\b|\btab ?bar\b/i, phrases: [`${COUNT}\\s+tabs\\b`] },
+];
+// "the first two tabs" counts a part, not all of them.
+const PART = /\b(?:first|last|other|next|remaining)\s*$/i;
+
+function counted(line, { phrases }) {
+  const found = [];
+  for (const phrase of phrases) {
+    for (const match of line.matchAll(new RegExp(`(?<![\\w.])${phrase}`, 'gi'))) {
+      if (PART.test(line.slice(0, match.index))) continue;
+      const word = NUMBERS.indexOf(match[1].toLowerCase());
+      found.push(word === -1 ? Number(match[1]) : word + 2);
+    }
+  }
+  return found;
+}
+
+const holdsText = (node) => node.visible !== false && (Boolean(node.text) || (node.children ?? []).some(holdsText));
+
+/** The items of a container: its visible children that hold text, looking through wrappers with only one such child. */
+function itemCount(node) {
+  const items = (node.children ?? []).filter(holdsText);
+  return items.length === 1 ? itemCount(items[0]) : items.length;
+}
+
+/** The outermost drawn nodes whose name matches, with at least two items. */
+function containers(nodes, name) {
+  const found = [];
+  const walk = (node) => {
+    if (node.visible === false) return;
+    const count = name.test(node.name ?? '') ? itemCount(node) : 0;
+    if (count >= 2) found.push({ name: node.name, count });
+    else for (const child of node.children ?? []) walk(child);
+  };
+  for (const node of nodes) walk(node);
+  return found;
+}
+
+function nodesById(spec) {
+  const found = new Map();
+  const walk = (node) => {
+    found.set(node.id, node);
+    for (const child of node.children ?? []) walk(child);
+  };
+  for (const node of spec?.frames ?? []) walk(node);
+  return found;
+}
+
 export function auditPlan({ planText, spec }) {
   const plan = String(planText ?? '');
   const warnings = [];
@@ -172,6 +225,26 @@ export function auditPlan({ planText, spec }) {
   }
   for (const [width, where] of undrawnWidths) warn('width-not-drawn', `No frame is ${width} wide (the design has ${listed(drawn)}); named in ${[...where].join(', ')}.`);
   for (const [label, where] of undrawnLabels) warn('label-not-drawn', `No frame holds the text "${label}"; quoted in ${[...where].join(', ')}.`);
+
+  // A count is compared with the containers in the bucket's own frames, or in every frame when it names none.
+  const nodes = nodesById(spec);
+  for (const [where, part, id] of [['the Intent Anchor', anchor, null], ...pending.map((bucket) => [`bucket ${bucket.id}`, bucket.text, bucket.id])]) {
+    const own = frames.filter((frame) => frame.buckets.includes(id)).map((frame) => nodes.get(frame.id));
+    const roots = own.length ? own : spec.frames;
+    const said = new Set();
+    for (const line of part.split('\n')) {
+      if (/\bout of scope\b|\bnot compared\b|\bknown gap\b/i.test(line)) continue;
+      for (const kind of COUNTED) {
+        for (const number of counted(line, kind)) {
+          const drawnOnes = containers(roots, kind.node);
+          if (!drawnOnes.length || drawnOnes.some((one) => one.count === number) || said.has(`${kind.noun} ${number}`)) continue;
+          said.add(`${kind.noun} ${number}`);
+          const shown = [...new Set(drawnOnes.map((one) => `"${one.name}" with ${one.count}`))].join(', ');
+          warn('count-differs', `The plan says ${number} ${kind.noun}, and the design draws ${shown}; named in ${where}.`);
+        }
+      }
+    }
+  }
 
   for (const bucket of pending) {
     const said = widthsSaid(bucket.text, drawn);
