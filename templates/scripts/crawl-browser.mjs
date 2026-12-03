@@ -70,12 +70,11 @@ export function readScreen(mark) {
   // The look of a control: its box, and the letters of the first element in it that holds text.
   const lookOf = (element) => {
     const box = getComputedStyle(element);
-    const letters = getComputedStyle([element, ...element.querySelectorAll('*')].find((one) => [...one.childNodes].some((node) => node.nodeType === 3 && node.textContent.trim())) ?? element);
+    const written = [element, ...element.querySelectorAll('*')].find((one) => [...one.childNodes].some((node) => node.nodeType === 3 && node.textContent.trim()));
+    // A control that shows only an icon has no letters: its inherited font would differ without anyone seeing it.
+    const letters = written && getComputedStyle(written);
     return {
-      font: letters.fontFamily,
-      'font size': letters.fontSize,
-      'font weight': letters.fontWeight,
-      'text colour': letters.color,
+      ...(letters && { font: letters.fontFamily, 'font size': letters.fontSize, 'font weight': letters.fontWeight, 'text colour': letters.color }),
       background: box.backgroundColor,
       'corner radius': box.borderTopLeftRadius,
       height: `${Math.round(element.getBoundingClientRect().height)}px`,

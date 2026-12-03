@@ -88,6 +88,11 @@ test('controls that look the same, or are other controls, bring no difference', 
   assert.deepEqual(judge({ controls }).differences, []);
 });
 
+test('a property that one width does not have, such as the font of an icon, is not compared', () => {
+  const controls = [control({ look: look() }), control({ width: 360, look: { 'corner radius': '8px' } })];
+  assert.deepEqual(judge({ controls }).differences, []);
+});
+
 test('a long list of differences is cut in the report and says how many are left out', () => {
   const controls = Array.from({ length: 50 }, (_, index) => [1920, 360].map((width) => control({ name: `B${index}`, width, look: look({ font: String(width) }) }))).flat();
   assert.match(formatReport(judge({ controls })), /and 10 more in crawl\.json/);

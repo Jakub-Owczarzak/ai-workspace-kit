@@ -73,7 +73,8 @@ function compareWidths(controls) {
   }
   return [...seen.values()].flatMap((same) => {
     const byWidth = [...same].sort((a, b) => a.width - b.width);
-    const unequal = Object.keys(byWidth[0].look).filter((property) => new Set(byWidth.map((item) => item.look[property])).size > 1);
+    const shared = Object.keys(byWidth[0].look).filter((property) => byWidth.every((item) => property in item.look));
+    const unequal = shared.filter((property) => new Set(byWidth.map((item) => item.look[property])).size > 1);
     if (!unequal.length) return [];
     const detail = unequal.map((property) => `${property}: ${byWidth.map((item) => `${item.look[property]} at ${item.width}`).join(', ')}`).join('; ');
     const [{ route, state, name }] = byWidth;
