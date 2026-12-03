@@ -72,6 +72,32 @@ test('a page that scrolls sideways is reported at every width', () => {
   assert.deepEqual(types(judge({ pages: [{ ...pages[0], overflow: 1 }] })), [], 'one pixel is rounding');
 });
 
+const look = (over = {}) => ({ font: 'Inter', 'font size': '14px', 'corner radius': '8px', ...over });
+
+test('a control that looks different at another width is listed as a difference, not as a finding', () => {
+  const controls = [control({ look: look() }), control({ width: 360, look: look({ 'font size': '12px', 'corner radius': '8px' }) })];
+  const result = judge({ controls });
+  assert.deepEqual(types(result), []);
+  assert.equal(result.differences.length, 1);
+  assert.equal(result.differences[0].detail, 'font size: 12px at 360, 14px at 1920');
+  assert.match(formatReport(result), /Differences between widths[\s\S]*"Save" on \/: font size/);
+});
+
+test('controls that look the same, or are other controls, bring no difference', () => {
+  const controls = [control({ look: look() }), control({ width: 360, look: look() }), control({ name: 'Other', width: 360, look: look({ font: 'Serif' }) })];
+  assert.deepEqual(judge({ controls }).differences, []);
+});
+
+test('a property that one width does not have, such as the font of an icon, is not compared', () => {
+  const controls = [control({ look: look() }), control({ width: 360, look: { 'corner radius': '8px' } })];
+  assert.deepEqual(judge({ controls }).differences, []);
+});
+
+test('a long list of differences is cut in the report and says how many are left out', () => {
+  const controls = Array.from({ length: 50 }, (_, index) => [1920, 360].map((width) => control({ name: `B${index}`, width, look: look({ font: String(width) }) }))).flat();
+  assert.match(formatReport(judge({ controls })), /and 10 more in crawl\.json/);
+});
+
 test('the report says what was visited, so an empty list cannot pass for a crawl that saw nothing', () => {
   const text = formatReport(judge({ controls: [control({ kind: 'header' })], states: 3 }));
   assert.match(text, /1 controls \(1 column headers\) in 3 screens/);

@@ -1704,7 +1704,7 @@ describe('limits, retries and escalation', () => {
     const write = (data) => writeFileSync(join(base, '.claude', 'orchestrator.json'), JSON.stringify(data));
     const workers = { builder: { command: ['x'], side: 'local' } };
     write({ workers });
-    const defaults = { maxPromptTokens: null, maxAttempts: 2, maxOutputChars: 200000, checkTimeoutSeconds: 600, e2eTimeoutSeconds: 1200, reviewPairsPerCall: 6 };
+    const defaults = { maxPromptTokens: null, maxAttempts: 2, maxOutputChars: 200000, checkTimeoutSeconds: 600, e2eTimeoutSeconds: 1200, reviewPairsPerCall: 6, crawlTimeoutSeconds: 2700 };
     assert.deepEqual(loadOrchestratorConfig(base).limits, defaults);
     write({ workers, limits: { maxAttempts: 1, maxPromptTokens: 20000 } });
     assert.deepEqual(loadOrchestratorConfig(base).limits, { ...defaults, maxPromptTokens: 20000, maxAttempts: 1 });
@@ -3596,5 +3596,88 @@ describe('savedSourcesText: the saved design values as the text of a prompt', ()
     const text = savedSourcesText(project.root);
     assert.match(text, /design\/figma-spec\.json could not be read/);
     assert.match(text, /design\/sources\/figma\/index\.json could not be read/);
+  });
+});
+
+// The driver runs the real crawl runner; only Playwright's command line is a stand-in. It "sees" a control that was
+// dead before the run, and one that appears once the first bucket's file exists.
+describe('the interaction crawl in the factory run', () => {
+  const CRAWL_E2E = "import { mkdirSync, writeFileSync } from 'node:fs';\nmkdirSync('e2e-out', { recursive: true });\nwriteFileSync('e2e-out/home.png', 'png');\n";
+  const FAKE_PLAYWRIGHT = `
+const fs = require('node:fs');
+fs.mkdirSync('.claude/factory', { recursive: true });
+fs.appendFileSync('.claude/factory/crawl-runs.txt', 'run\\n');
+const dead = (name) => ({ route: '/', state: '', width: 1920, kind: 'button', name, cursor: 'pointer', hoverChanged: false, clickChanged: false });
+const controls = [dead('Old'), ...(fs.existsSync('1.txt') ? [dead('Fresh')] : [])];
+fs.writeFileSync(process.env.FACTORY_CRAWL_OUT, JSON.stringify({ states: 1, controls }));
+process.exit(fs.existsSync('.claude/factory/CRAWL_FAILS') ? 1 : 0);
+`;
+  const ENVIRONMENT = { ...ENV, TEST_E2E: 'browser', REVIEW_MODE: 'advisory' };
+
+  function crawlProject({ names = ['Alpha'], e2e = true, settings = {} } = {}) {
+    const project = makeProject({ names, review: {}, settings });
+    const write = (path, text) => {
+      mkdirSync(join(project.root, path, '..'), { recursive: true });
+      writeFileSync(join(project.root, path), text);
+    };
+    let plan = readFileSync(join(project.root, 'PLAN.md'), 'utf8');
+    if (e2e) plan = plan.replace(/^- Done when: .*$/gm, '$&\n- E2E: yes');
+    write('PLAN.md', plan);
+    write('AGENTS.md', '# Demo\n\n## Commands\n\n```\nnode check.mjs   # test\nnode e2e.mjs   # e2e\n```\n');
+    write('e2e.mjs', CRAWL_E2E);
+    write('playwright.config.mjs', 'export default {};\n');
+    write('.gitignore', '.claude/factory/\nnode_modules/\n');
+    write('node_modules/@playwright/test/package.json', '{ "name": "@playwright/test", "version": "0.0.0" }');
+    write('node_modules/@playwright/test/cli.js', FAKE_PLAYWRIGHT);
+    git(project.root, 'add', '-A');
+    git(project.root, 'commit', '-q', '--amend', '--no-edit');
+    const runs = () => {
+      const file = join(project.root, '.claude', 'factory', 'crawl-runs.txt');
+      return existsSync(file) ? readFileSync(file, 'utf8').split('\n').filter(Boolean).length : 0;
+    };
+    const prText = (id) => readFileSync(join(project.root, '.claude', 'factory', `pr-${id}.md`), 'utf8');
+    return { ...project, runs, prText };
+  }
+  const of = (project, role) => project.calls().filter((call) => call.role === role);
+
+  it('sends what is new since before the bucket to one fixer, lists everything for the reviewer, and does not stop', async () => {
+    const project = crawlProject();
+    const result = await project.run({ env: ENVIRONMENT });
+    assert.equal(result.status, 'done', JSON.stringify(result));
+    assert.equal(project.runs(), 3, 'before the bucket, after it, and after the fix');
+    assert.equal(of(project, 'fixer').length, 1);
+    assert.match(of(project, 'fixer')[0].prompt, /interaction crawl[\s\S]*dead-control: "Fresh"/);
+    assert.doesNotMatch(of(project, 'fixer')[0].prompt, /dead-control: "Old"/);
+    const [reviewer] = of(project, 'reviewer');
+    assert.match(reviewer.prompt, /New with this bucket:[\s\S]*"Fresh"[\s\S]*Already there before it:[\s\S]*"Old"/);
+    assert.match(project.prText(1), /Interaction crawl[\s\S]*"Fresh"/);
+    assert.equal(existsSync(join(project.root, '.factory-crawl')), false);
+  });
+
+  it('does not send a finding of an earlier bucket to a later one again', async () => {
+    const project = crawlProject({ names: ['Alpha', 'Beta'] });
+    const result = await project.run({ env: ENVIRONMENT });
+    assert.equal(result.status, 'done', JSON.stringify(result));
+    assert.deepEqual(of(project, 'fixer').map((call) => call.bucket), ['1']);
+    assert.equal(project.runs(), 4);
+  });
+
+  it('leaves a bucket without a user interface alone, and can be switched off', async () => {
+    const plain = crawlProject({ e2e: false });
+    await plain.run({ env: ENVIRONMENT });
+    assert.equal(plain.runs(), 0);
+    const off = crawlProject({ settings: { crawl: false } });
+    await off.run({ env: ENVIRONMENT });
+    assert.equal(off.runs(), 0);
+  });
+
+  it('a crawl that does not finish is reported as a gap, sends no fixer and does not stop the run', async () => {
+    const project = crawlProject();
+    mkdirSync(join(project.root, '.claude', 'factory'), { recursive: true });
+    writeFileSync(join(project.root, '.claude', 'factory', 'CRAWL_FAILS'), '');
+    const result = await project.run({ env: ENVIRONMENT });
+    assert.equal(result.status, 'done', JSON.stringify(result));
+    assert.equal(of(project, 'fixer').length, 0);
+    assert.match(project.prText(1), /interaction crawl did not finish/i);
   });
 });

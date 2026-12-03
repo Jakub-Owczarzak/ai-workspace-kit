@@ -171,12 +171,19 @@ leave more than a tenth of their frame empty or are cut off (`crawl.minFill`, 0.
 - It starts at the first page, follows links and tabs, and tries each control in a fresh browser context. The widths
   360, 740 and 1920 run side by side.
   While it clicks, only `GET` requests to the app's own server leave the page.
+- A control seen at several widths whose font, text or background colour, corner radius or height differs is listed
+  under "Differences between widths". Many are intended; compare them with the design.
 - It writes `.claude/factory/crawl/crawl.md` and `crawl.json`. Read the first line: it says how much was visited.
   A control it cannot find (no role, no link) is not tried.
 - Settings, all optional, under `crawl` in `.claude/orchestrator.json`: `routes`, `widths`, `maxRoutes` (20),
   `maxControls` per screen (60), `timeBudgetSeconds` (1800).
-- Findings are hints, not proof: a change too small to see reads as "nothing happened". The factory run does not
-  start the crawl by itself yet.
+- Findings are hints, not proof: a change too small to see reads as "nothing happened".
+
+In a factory run the crawl follows the checks of every bucket with `E2E: yes` or a `Design:` line, when `tests.e2e`
+is `browser` and the project has a `playwright.config`. One extra run before the first such bucket records what is
+already there. Findings that are new with the bucket go to one fixer round; the reviewer and the pull request get the
+list. Findings never stop the run. Each run takes as long as the crawl does (about 9 minutes on a 48-screen app), the
+limit is `limits.crawlTimeoutSeconds` (2700), and `"crawl": false` in `.claude/orchestrator.json` switches it off.
 
 ## Other AI tools
 

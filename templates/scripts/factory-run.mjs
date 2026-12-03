@@ -63,6 +63,7 @@ import { loadWorkflowConfig } from './workflow-config.mjs';
 import { copiedScreenshots, designPairs, designWarnings, filesRead, listImages, onlyFilter, parseDesignLine, parseScreenshotsLine, verifyReview } from './design-guard.mjs';
 import { SPEC_FILE, connectSources, exportDesignReferences, extraNodesFor, missingDesignNodes, parseNodesLine, parseSourcesLine, readSavedSpec, saveSpec, scopeSpec, specSummary, whyNotCovered } from './figma-spec.mjs';
 import { makeAutonomous, usageLimitIn, usageLimitStop } from './autonomy.mjs';
+import { crawlApp, crawlGaps, crawlPossible, fixerText as crawlFixText, knownFrom, remember, reviewerText as crawlReviewText, sortFindings } from './factory-crawl.mjs';
 import { CAPTURE_DIR, MAX_DEPTH, MAX_FOLLOW_UPS, MAX_TRIES, SAVED_DIR, captureResult, childPlan, ensureExcluded, iconsInSources, iconsMissingFromPlan, isSparse, loadSources, publishCaptures, retrievalPrompt, reuseSources, validateCapture, writeCapture } from './mcp-capture.mjs';
 
 const FACTORY_DIR = join('.claude', 'factory');
@@ -435,7 +436,7 @@ const DEFAULT_LOCAL_PROMPT_TOKENS = 25000;
 // worker that records every turn (claude with --output-format stream-json) can need more than the default.
 // `reviewPairsPerCall`: one reviewer call has a budget and a time limit, and with many design pairs it opened only a few of them, so
 // more pairs than this are compared in several calls.
-const DEFAULT_LIMITS = { maxPromptTokens: null, maxAttempts: 2, maxOutputChars: 200000, checkTimeoutSeconds: 600, e2eTimeoutSeconds: 1200, reviewPairsPerCall: 6 };
+const DEFAULT_LIMITS = { maxPromptTokens: null, maxAttempts: 2, maxOutputChars: 200000, checkTimeoutSeconds: 600, e2eTimeoutSeconds: 1200, reviewPairsPerCall: 6, crawlTimeoutSeconds: 2700 };
 const CHECKS = ['lint', 'typecheck', 'test'];
 const E2E_OUT = 'e2e-out';
 // Roles that only read: they get the read-only tools and must leave the tree as it was.
@@ -644,6 +645,7 @@ export function prFacts({ root, state, ids, baseline = {}, agentsText = '', e2eO
     gaps.push(...notChecked.split(/\r?\n/).map((line) => line.trim().replace(/^[-*]\s*/, '')).filter(Boolean).map((line) => `${label}Not checked by the reviewer: ${line}`));
     gaps.push(...(bucket.leftBugs ?? []).map((line) => `${label}Left after ${MAX_FIX_ROUNDS} fix rounds (not blocking, not fixed): ${line}`));
     gaps.push(...(bucket.leftOut ?? []).map((file) => `${label}Not committed, because git tracks the file although .gitignore lists it: ${file}`));
+    gaps.push(...crawlGaps(bucket.crawl).map((line) => `${label}${line}`));
   gaps.push(...(bucket.preExisting ?? []).map((line) => `${label}In code this change did not touch (not fixed): ${line.replace(/^(?:\d+\.|[-*])\s*/, '')}`));
     gaps.push(...handoffSection(handoff, 'Notes').filter((line) => /instruction|untrusted/i.test(line)).map((line) => `${label}Text that tried to give orders: ${line}`));
     // A question the plan's Decision policy settled (autonomous run): the owner did not decide it, so the owner reads it here.
@@ -746,7 +748,7 @@ export function loadOrchestratorConfig(root) {
   // and started after the worker is stopped.
   const ports = data?.ports ?? [];
   if (!Array.isArray(ports) || !ports.every((port) => Number.isInteger(port) && port > 0 && port < 65536)) problems.push('.claude/orchestrator.json, "ports" must be a list of port numbers, like [4173].');
-  return { workers, limits, ports: Array.isArray(ports) ? ports.filter(Number.isInteger) : [], autonomy: autonomy === 'full' ? 'full' : 'off',carryLocalFiles: data?.carryLocalFiles === true, commitDesignSources: data?.commitDesignSources === true, sourcesVia: sourcesVia === 'rest' ? 'rest' : 'mcp', reuseSources: data?.reuseSources !== false, supervisor: data?.supervisor !== false, budgetUsd: Number(budgetUsd) > 0 ? Number(budgetUsd) : null, problems };
+  return { workers, limits, ports: Array.isArray(ports) ? ports.filter(Number.isInteger) : [], autonomy: autonomy === 'full' ? 'full' : 'off',carryLocalFiles: data?.carryLocalFiles === true, commitDesignSources: data?.commitDesignSources === true, sourcesVia: sourcesVia === 'rest' ? 'rest' : 'mcp', reuseSources: data?.reuseSources !== false, supervisor: data?.supervisor !== false, crawl: data?.crawl,budgetUsd: Number(budgetUsd) > 0 ? Number(budgetUsd) : null, problems };
 }
 
 // ---- Clean start -----------------------------------------------------------------------------------------------
@@ -1926,6 +1928,24 @@ async function run({ root, env, out, pushApproved, sourcesOnly = false, ghComman
       : [];
     const designShots = () => (entry.shots ?? []).filter(onlyFilter(designLine?.only ?? [])).map((file) => join(root, file));
     const designOn = () => Boolean(designLine && designRefs.length && entry.shots?.length);
+    // The interaction crawl, for a bucket that changes the user interface (factory-crawl.mjs).
+    const crawlDue = Boolean(designLine || bucketE2e(planText, id)) && crawlPossible({ root, e2eControl: control('tests.e2e'), settings: orchestrator.crawl });
+    const runCrawl = async () => {
+      out(`Bucket ${id}: the interaction crawl clicks through the running app.`);
+      const crawled = await crawlApp({ root, id, run: async (args) => {
+        const started = Date.now();
+        const result = await runWorker({ root, args, timeoutSeconds: orchestrator.limits.crawlTimeoutSeconds });
+        if (result.timedOut) for (const line of freePorts(orchestrator.ports ?? [], started)) out(line);
+        return result;
+      } });
+      if (!crawled.complete) out(`Bucket ${id}: the interaction crawl did not finish; see ${crawled.report}.`);
+      return crawled;
+    };
+    // What is there before the first such bucket is built is old: only what comes after it can be new.
+    if (crawlDue && !state.crawlKnown && entry.step === 'build' && !entry.calls.builder) {
+      state.crawlKnown = knownFrom(await runCrawl());
+      writeState(root, state);
+    }
     let designFeedback = '';
     // The part of a split review that the next reviewer call is for ({ number, of, keys, first }), or null for a review in one call.
     let reviewPart = null;
@@ -1979,7 +1999,8 @@ async function run({ root, env, out, pushApproved, sourcesOnly = false, ghComman
       layoutCommands(planText).length && (!reviewPart || reviewPart.first) ? `\n\nThe plan's "Layout check" (${layoutCommands(planText).map((command) => `\`${command}\``).join(', ')}) is run by the script${state.layoutFailsAtStart?.length ? `; ${state.layoutFailsAtStart.map((command) => `\`${command}\``).join(', ')} already failed before the run, so check by reading that this bucket adds no new violation` : ' and passed: look for layout rules it cannot check'}.` : '',
       entry.shots?.length ? `\n\nScreenshots of the end-to-end test of this bucket (open one or two and check they show what the bucket promised; one that does not is a blocking finding):\n${entry.shots.map((file) => `- ${file}`).join('\n')}` : '',
       designText(),
-      designFeedback ? `\n\nYour previous report was sent back by the script because:\n${designFeedback}\n${reviewPart ? 'Do this part again, this time opening and comparing every pair listed above, and write its whole report again.' : 'Review the change again, this time opening and comparing every pair, and write the whole report again.'}` : '',
+      !reviewPart || reviewPart.first ? crawlReviewText(entry.crawl) : '',
+      designFeedback ?`\n\nYour previous report was sent back by the script because:\n${designFeedback}\n${reviewPart ? 'Do this part again, this time opening and comparing every pair listed above, and write its whole report again.' : 'Review the change again, this time opening and comparing every pair, and write the whole report again.'}` : '',
       `\n\nThe files of this bucket (staged): ${stagedFiles().join(', ') || '(none)'}. A problem you find in any other file is old code: list it under Other findings as \`[pre-existing] <file:line> ...\`. It is never blocking and never a [bug] of this bucket, and the script sends it to no fixer; it is reported to the user.`,
       editedTests().length && (!reviewPart || reviewPart.first) ? `\n\nExisting test files this bucket changed: ${editedTests().join(', ')}. Check that each was not weakened (an assertion removed or loosened, a test skipped or deleted, an expected value changed to match wrong output); a weakened test is a blocking finding.` : '',
       entry.lastReview ? `\n\nThis is review round ${entry.reviewRounds + 1}. The earlier review is in ${entry.lastReview}, and the fixer's report is the handoff file. First check that each earlier blocking and [bug] finding is fixed, in a section \`Earlier findings\` with one plain line each, \`- fixed: <finding>\` or \`- not fixed: <finding>\`, without a [bug] or [nit] tag; repeat a finding that is not fixed under Blocking findings or Other findings with its tag. Keep the earlier severities: do not raise an earlier [nit] to [bug] or blocking unless the code it points at changed since. Report new findings for new or changed code, or for a real bug the earlier review missed.` : '',
@@ -2196,6 +2217,7 @@ async function run({ root, env, out, pushApproved, sourcesOnly = false, ghComman
       entry.step = 'build';
       entry.fixRounds = 0;
       entry.reviewRounds = 0;
+      entry.crawlFixed = false;
       return stop(reason, details, next);
     };
     // The plan row and the staging come before the review: the review record is tied to the staged content, which must be
@@ -2249,6 +2271,20 @@ async function run({ root, env, out, pushApproved, sourcesOnly = false, ghComman
           entry.shots = verdict.shots;
           entry.e2eCommand = verdict.e2eCommand;
           entry.lastFailure = null;
+          // The checks passed: click through the app. What this bucket brought goes to one fixer round; the rest is
+          // for the reviewer and the pull request. The findings never stop the run.
+          if (crawlDue && !entry.ciFix) {
+            entry.crawl = sortFindings(await runCrawl(), state.crawlKnown);
+            if (entry.crawl.complete && entry.crawl.fresh.length && !entry.crawlFixed) {
+              entry.crawlFixed = true;
+              writeState(root, state);
+              out(`Bucket ${id}: the interaction crawl found ${entry.crawl.fresh.length} new with this bucket; a fixer gets them (once).`);
+              const failure = await callWorker('fixer', crawlFixText(entry.crawl));
+              if (failure) return stopAndRestart(`Bucket ${id}: ${failure.reason}`, failure.details);
+              continue;
+            }
+            state.crawlKnown = remember(state.crawlKnown, entry.crawl);
+          }
           const problem = stageBucket();
           if (problem) return stop(problem.reason, problem.details);
           entry.step = reviewing ? 'review' : 'commit';

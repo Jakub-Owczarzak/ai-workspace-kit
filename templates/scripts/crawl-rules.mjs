@@ -61,24 +61,50 @@ function collect(findings, observation, [type, detail]) {
   findings.set(key, found);
 }
 
+const DIFFERENCES_IN_REPORT = 40;
+
+// The same control seen at several widths, with the properties of its look that are not the same everywhere. Many such
+// differences are intended, so they are listed to be held against the design and are no findings.
+function compareWidths(controls) {
+  const seen = new Map();
+  for (const control of controls.filter((item) => item.look)) {
+    const key = [control.route, control.state, control.kind, control.name, control.occurrence].join('\u0000');
+    seen.set(key, [...(seen.get(key) ?? []), control]);
+  }
+  return [...seen.values()].flatMap((same) => {
+    const byWidth = [...same].sort((a, b) => a.width - b.width);
+    const shared = Object.keys(byWidth[0].look).filter((property) => byWidth.every((item) => property in item.look));
+    const unequal = shared.filter((property) => new Set(byWidth.map((item) => item.look[property])).size > 1);
+    if (!unequal.length) return [];
+    const detail = unequal.map((property) => `${property}: ${byWidth.map((item) => `${item.look[property]} at ${item.width}`).join(', ')}`).join('; ');
+    const [{ route, state, name }] = byWidth;
+    return [{ route, state, name, detail }];
+  });
+}
+
 export function judge({ controls = [], tables = [], pages = [], states = 0, skipped = [], minFill = MIN_FILL }) {
   const findings = new Map();
   for (const control of controls) for (const problem of controlProblems(control)) collect(findings, control, problem);
   for (const table of tables) for (const problem of tableProblems(table, minFill)) collect(findings, table, problem);
   for (const page of pages) for (const problem of pageProblems(page)) collect(findings, { name: 'the page', ...page }, problem);
   const headers = controls.filter((control) => control.kind === 'header').length;
-  return { findings: [...findings.values()], counts: { controls: controls.length, headers, states }, skipped };
+  return { findings: [...findings.values()], differences: compareWidths(controls), counts: { controls: controls.length, headers, states }, skipped };
 }
 
 const place = ({ route, state }) => (state ? `${route} after "${state}"` : route);
 
-export function formatReport({ findings, counts, skipped }) {
+export function formatReport({ findings, differences = [], counts, skipped }) {
   const lines = [
     counts.controls
       ? `Interaction crawl: ${counts.controls} controls (${counts.headers} column headers) in ${counts.states} screens, ${findings.length} findings.`
       : 'Interaction crawl: Nothing was crawled, so this says nothing about the app.',
     ...findings.map((found) => `- ${found.type}: "${found.name}" on ${place(found)} at ${found.widths.join(', ')}: ${found.detail}`),
   ];
+  if (differences.length) {
+    lines.push('Differences between widths (not defects on their own; check them against the design):');
+    lines.push(...differences.slice(0, DIFFERENCES_IN_REPORT).map((one) => `- "${one.name}" on ${place(one)}: ${one.detail}`));
+    if (differences.length > DIFFERENCES_IN_REPORT) lines.push(`- and ${differences.length - DIFFERENCES_IN_REPORT} more in crawl.json`);
+  }
   if (skipped.length) lines.push('Not crawled:', ...skipped.map((reason) => `- ${reason}`));
   return `${lines.join('\n')}\n`;
 }

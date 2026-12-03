@@ -41,6 +41,14 @@ test('a table whose last cells hold only icons is still found', () => {
   assert.match(tables[0].name, /Price Value Upside Check/);
 });
 
+test('a control that shows only an icon has no letters to compare', () => {
+  const button = { ...element({ width: 44, height: 44 }), childNodes: [], querySelectorAll: () => [] };
+  showTable({ columnWidth: 200 });
+  globalThis.document.querySelectorAll = (selector) => (selector.startsWith('button') ? [button] : []);
+  const [control] = readScreen('data-mark').controls;
+  assert.deepEqual(Object.keys(control.look), ['background', 'corner radius', 'height']);
+});
+
 test('what stands left of the columns, such as a pinned first column, counts as used width', () => {
   showTable({ columnWidth: 200 });
   assert.deepEqual([readScreen('data-mark').tables[0].contentWidth, readScreen('data-mark').tables[0].containerWidth], [1000, 1000]);
