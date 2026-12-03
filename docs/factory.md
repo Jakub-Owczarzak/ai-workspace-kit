@@ -297,6 +297,16 @@ the **top branch of the stack** (the one whose `PLAN.md` shows the buckets done)
 watching the pull requests of that stack (the current branch and its ancestors, not another run's), lowest layer first,
 with the attempt counts kept in `.claude/factory/state.json`. (GitHub only so far.)
 
+## The final sweep (script-driven)
+
+After the last bucket, and before anything is pushed, the script writes `.claude/factory/final-sweep.md`: how many
+design frames of the saved values were built, which were not (their bucket is not done, or no bucket names them), which
+built ones have no screenshot of their own (matched through the bucket's `Design images:` line), and what the last
+interaction crawl found. The app is clicked through once more only when something was built after the last crawl. The
+same text goes into the pull request text of the top branch. It reports and never stops a run; a project with no design
+values and no crawl has no sweep. Design pairs a reviewer has not opened never reach this point, because the review
+step does not let them through.
+
 ## Other stacks (script-driven)
 
 The script runs the project's own commands, so a backend in Python, C#, Go or another language goes through the same

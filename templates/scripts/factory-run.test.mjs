@@ -3908,6 +3908,36 @@ process.exit(fs.existsSync('.claude/factory/CRAWL_FAILS') ? 1 : 0);
     assert.equal(project.runs(), 4);
   });
 
+  const sweepOf = (project) => join(project.root, '.claude', 'factory', 'final-sweep.md');
+
+  it('sweeps after the last bucket, clicking through again only when something was built since the last look', async () => {
+    const single = crawlProject();
+    await single.run({ env: ENVIRONMENT });
+    assert.equal(single.runs(), 3, 'the look after the last fix is still current');
+    assert.match(readFileSync(sweepOf(single), 'utf8'), /# Final sweep[\s\S]*dead-control/);
+    assert.match(single.prText(1), /### Final sweep[\s\S]*dead-control: "Fresh"/);
+
+    const later = crawlProject({ names: ['Alpha', 'Beta'] });
+    const plan = readFileSync(join(later.root, 'PLAN.md'), 'utf8').replace(/(\*\*Bucket 2[\s\S]*?)\n- E2E: yes/, '$1');
+    writeFileSync(join(later.root, 'PLAN.md'), plan);
+    git(later.root, 'add', '-A');
+    git(later.root, 'commit', '-q', '--amend', '--no-edit');
+    const result = await later.run({ env: ENVIRONMENT });
+    assert.equal(result.status, 'done', later.output.join('\n'));
+    assert.equal(later.runs(), 4, 'before, after bucket 1, after its fix, and once more because bucket 2 came after');
+    assert.match(later.output.join('\n'), /Final sweep/);
+    assert.match(later.prText(2), /### Final sweep[\s\S]*dead-control/);
+    assert.doesNotMatch(later.prText(1), /### Final sweep/);
+  });
+
+  it('has nothing to sweep in a project without a user interface', async () => {
+    const plain = crawlProject({ e2e: false });
+    await plain.run({ env: ENVIRONMENT });
+    assert.equal(plain.runs(), 0);
+    assert.equal(existsSync(sweepOf(plain)), false);
+    assert.doesNotMatch(plain.output.join('\n'), /Final sweep/);
+  });
+
   it('does not click through the app again for a bucket that changed only backend files, and says so', async () => {
     const project = crawlProject();
     for (const folder of ['api', 'e2e']) mkdirSync(join(project.root, folder));

@@ -62,7 +62,8 @@ import { borrowLocalFiles, budgetProblem, budgetWarning, buildReport, bucketE2e,
 import { loadWorkflowConfig } from './workflow-config.mjs';
 import { copiedScreenshots, designPairs, designWarnings, filesRead, listImages, onlyFilter, parseDesignLine, parseScreenshotsLine, verifyReview } from './design-guard.mjs';
 import { SPEC_FILE, connectSources, exportDesignReferences, extraNodesFor, missingDesignNodes, parseNodesLine, parseSourcesLine, readSavedSpec, saveSpec, scopeSpec, specSummary, whyNotCovered } from './figma-spec.mjs';
-import { REPORT_FILE as AUDIT_FILE, runPlanAudit } from './plan-audit.mjs';
+import { REPORT_FILE as AUDIT_FILE, auditPlan, runPlanAudit } from './plan-audit.mjs';
+import { coverage, formatSweep, withSweepSection } from './final-sweep.mjs';
 import { planPatch, restoreOutside, snapshotTree } from './supervisor-guard.mjs';
 import { carriedLines,describeItem, openLines, renderLedger, reviewerLedgerText, updateLedger } from './factory-ledger.mjs';
 import { WORKER_DENY, deniedBy, makeAutonomous, usageLimitIn, usageLimitStop } from './autonomy.mjs';
@@ -521,6 +522,7 @@ const CHECKS = ['lint', 'typecheck', 'test'];
 const E2E_OUT = 'e2e-out';
 // Roles that only read: they get the read-only tools and must leave the tree as it was.
 const READ_ONLY_ROLES = new Set(['reviewer', 'writer', 'sources', 'diagnoser']);
+const lookOf = (sorted) => ({ complete: sorted.complete, report: sorted.report, findings: [...sorted.fresh, ...sorted.older] });
 const savedDiagnosis = (entry) => (entry.diagnosis && existsSync(entry.diagnosis) ? readFileSync(entry.diagnosis, 'utf8') : null);
 // The pull request text rules for the writer worker (the same as the pr-description skill's content rules).
 const WRITER_RULES = `You write the first part of a pull request description from the real change. Rules:
@@ -2151,6 +2153,7 @@ async function run({ root, env, out, pushApproved, sourcesOnly = false, ghComman
         ? ['## The last review of this bucket still had open findings', '', 'Check each against the current files (some may be fixed already), fix those that are not, and say in the handoff what you did with each. Leave findings tagged [pre-existing]: they are about old code. Where the user\'s answers disagree with a finding, the answers win.', '', readFileSync(entry.openReview, 'utf8').trim(), '']
         : [];
       const changesCode = role === 'builder' || role === 'escalation' || role === 'fixer';
+      if (changesCode) state.crawlStale = true; // what the last click through the app saw may no longer hold
       const limit = changesCode ? timeLimitFor({ planText: planExcerpt(planText, id), configured: worker.timeoutSeconds, records: readUsageRecords(root), bucket: id }) : { seconds: worker.timeoutSeconds, from: 'setting' };
       if (limit.from !== 'setting' && !announced.has(`limit-${id}`)) {
         announced.add(`limit-${id}`);
@@ -2399,6 +2402,8 @@ async function run({ root, env, out, pushApproved, sourcesOnly = false, ghComman
         if (crawlIdle) out(`Bucket ${id}: the interaction crawl is skipped: this bucket changed only backend files.`);
         if (crawlDue && !crawlIdle && !entry.ciFix) {
             entry.crawl = sortFindings(await runCrawl(), state.crawlKnown);
+            state.lastCrawl = lookOf(entry.crawl);
+            state.crawlStale = false;
             if (entry.crawl.complete && entry.crawl.fresh.length && !entry.crawlFixed) {
               entry.crawlFixed = true;
               writeState(root, state);
@@ -2644,6 +2649,33 @@ async function run({ root, env, out, pushApproved, sourcesOnly = false, ghComman
       writeState(root, state);
       out(`Bucket ${id}: PR text in ${join(FACTORY_DIR, `pr-${fileKey}.md`)}`);
     }
+  }
+  // After the last bucket, one look over the whole result: every design frame as built or not, and what a click through
+  // the app finds. The last look is used again when nothing was built after it. It reports and stops nothing.
+  if (built.length) {
+    const finalPlan = readFileSync(join(root, 'PLAN.md'), 'utf8');
+    const rows = coverage({ frames: auditPlan({ planText: finalPlan, spec: readSavedSpec(root) }).frames, planText: finalPlan, shots: Object.fromEntries(Object.entries(state.buckets).map(([key, bucket]) => [key, bucket.shots ?? []])) });
+    if (state.lastCrawl && state.crawlStale && crawlUnavailable({ root, e2eControl: control('tests.e2e'), settings: orchestrator.crawl }) === null) {
+      out('Final sweep: the interaction crawl clicks through the finished app.');
+      const crawled = await crawlApp({ root, id: 'final', run: async (args) => {
+        const started = Date.now();
+        const result = await runWorker({ root, args, timeoutSeconds: orchestrator.limits.crawlTimeoutSeconds });
+        if (result.timedOut) for (const line of freePorts(orchestrator.ports ?? [], started)) out(line);
+        return result;
+      } });
+      state.lastCrawl = lookOf(sortFindings(crawled, null));
+      state.crawlStale = false;
+    }
+    const sweepFile = join(root, FACTORY_DIR, 'final-sweep.md');
+    const sweep = formatSweep({ rows, crawl: state.lastCrawl ?? null });
+    rmSync(sweepFile, { force: true });
+    if (sweep) {
+      writeFactoryText(sweepFile, `# Final sweep\n\n${sweep}\n`);
+      out(`Final sweep: ${sweep.split('\n')[0]} Report: ${join(FACTORY_DIR, 'final-sweep.md')}`);
+      const top = state.buckets[built.at(-1).id]?.prText;
+      if (top && existsSync(join(root, top))) writeFactoryText(join(root, top), withSweepSection(readFileSync(join(root, top), 'utf8'), sweep));
+    }
+    writeState(root, state);
   }
   // 5. In pr mode: push the branches and open (or update) one pull request per branch, bottom up.
   let pushed = [];
