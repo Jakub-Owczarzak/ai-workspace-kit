@@ -63,7 +63,7 @@ describe('MCP servers for a clean-start worker', () => {
   });
 });
 
-import { stackSection, takeSupervisorNote, timeLimitFor, withStackSection } from './factory-run.mjs';
+import { blockerKey, stackSection, takeSupervisorNote, timeLimitFor, withStackSection } from './factory-run.mjs';
 import { canonicalRoot } from './factory-guard.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -1321,7 +1321,7 @@ describe('what stops the run, with a report and nothing committed', () => {
     assert.match(supervisorCalls(project)[0].prompt, /exit code 3/);
     assert.match(supervisorCalls(project)[0].prompt, /You are the supervisor of an unattended factory run/);
     const text = project.output.join('\n');
-    assert.match(text, /Supervisor 1 of 2: looking into/);
+    assert.match(text, /Supervisor 1 of any number: looking into/);
     assert.match(text, /Recovered \(supervisor\): removed the stale lock file/);
     const factory = join(project.root, '.claude', 'factory');
     assert.match(readFileSync(join(factory, 'recoveries.jsonl'), 'utf8'), /"fix":"supervisor"/);
@@ -1393,14 +1393,20 @@ describe('what stops the run, with a report and nothing committed', () => {
     assert.equal((await project.run()).status, 'stopped');
     assert.equal(supervisorCalls(project).length, 0);
   });
-  it('is called twice at most in a run, and says so', async () => {
-    const project = makeProject({ names: ['Alpha'], scenario: { '1:builder': { exit: 3 }, 'supervisor:supervisor:1': FIXED, 'supervisor:supervisor:2': FIXED } });
+  it('counts its calls across restarts, and logs a call that did not fix the stop', async () => {
+    const NOT_FIXED = { handoff: 'none', stdout: ['Status: not fixed: the port is held'] };
+    const project = makeProject({ names: ['Alpha'], scenario: { '1:builder': { exit: 3 }, 'supervisor:supervisor:1': NOT_FIXED } });
     withSupervisor(project);
-    const result = await project.run();
-    assert.equal(result.status, 'stopped');
-    assert.equal(supervisorCalls(project).length, 2);
-    assert.equal(project.allCalls().filter((call) => call.role === 'builder').length, 3);
-    assert.match(project.output.join('\n'), /The supervisor was already called 2 times in this run: the run stays stopped\./);
+    const env = { ...ENV, FACTORY_SUPERVISOR_CALLS: '1' };
+    assert.equal((await project.run({ env })).status, 'stopped');
+    assert.match(readFileSync(join(project.root, '.claude', 'factory', 'recoveries.jsonl'), 'utf8'), /"fix":"supervisor-gave-up".*"verdict":"not fixed"/);
+    assert.equal((await project.run({ env })).status, 'stopped');
+    assert.equal(supervisorCalls(project).length, 1, 'a restart does not give a new call');
+    assert.match(project.output.join('\n'), /The supervisor was already called 1 times in this run: the run stays stopped\. .*factory\.supervisorCalls/);
+  });
+  it('knows a blocker that comes back with other numbers in it', () => {
+    assert.equal(blockerKey('Bucket 2: the check failed after 41 s (port 5173)'), blockerKey('Bucket 2: the check failed after 7 s (port 5174)'));
+    assert.notEqual(blockerKey('Bucket 2: the check failed'), blockerKey('Bucket 3: the check failed'));
   });
   it('takes its limits from the controls: the number of calls, no limit, the cost cap, and off', async () => {
     const scenario = { '1:builder': { exit: 3 }, 'supervisor:supervisor:1': FIXED, 'supervisor:supervisor:2': FIXED, 'supervisor:supervisor:3': FIXED };

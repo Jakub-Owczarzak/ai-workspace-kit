@@ -25,9 +25,9 @@ describe('the supervisor controls', () => {
     assert.deepEqual(NAMES.map((name) => CONTROL_SPECS[name].env), ['FACTORY_SUPERVISOR', 'FACTORY_SUPERVISOR_CALLS', 'FACTORY_SUPERVISOR_BUDGET_USD']);
     assert.deepEqual(CONTROL_SPECS['factory.supervisor'].allowed, ['on', 'off']);
   });
-  it('are on, 2 calls and 1.5 dollars in every profile', () => {
+  it('are on, with no call limit and 1.5 dollars a call, in every profile', () => {
     for (const profile of ['solo', 'team', 'org']) {
-      assert.deepEqual(NAMES.map((name) => PROFILES[profile][name]), ['on', 2, 1.5], profile);
+      assert.deepEqual(NAMES.map((name) => PROFILES[profile][name]), ['on', 0, 1.5], profile);
     }
   });
   it('are read from workflow.json overrides, with 0 for no limit, and the environment wins', () => {
@@ -44,7 +44,7 @@ describe('the supervisor controls', () => {
   it('refuse a value that is not allowed', () => {
     const config = loadWorkflowConfig(project({ profile: 'solo', overrides: { 'factory.supervisor': 'maybe', 'factory.supervisorCalls': -1 } }), {});
     assert.equal(config.controls['factory.supervisor'].value, 'on', 'the default stays');
-    assert.equal(config.controls['factory.supervisorCalls'].value, 2);
+    assert.equal(config.controls['factory.supervisorCalls'].value, 0);
     assert.ok(config.warnings.length >= 1);
   });
 });

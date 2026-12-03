@@ -298,7 +298,7 @@ export async function superviseStop({ root, env = process.env, out, result, use,
     out(`The supervisor was already called ${times} times in this run: the run stays stopped. (factory.supervisorCalls sets the limit; 0 means no limit.)`);
     return false;
   }
-  const blocker = `supervisor-blocker:${String(result.reason).slice(0, 160)}`;
+  const blocker = `supervisor-blocker:${blockerKey(result.reason)}`;
   if ((use.get(blocker) ?? 0) >= SUPERVISOR_SAME_BLOCKER) {
     out(`The supervisor already tried this blocker ${SUPERVISOR_SAME_BLOCKER} times and it came back: the run stays stopped.`);
     return false;
@@ -313,8 +313,7 @@ export async function superviseStop({ root, env = process.env, out, result, use,
   use.set('supervisor', times + 1);
   use.set(blocker, (use.get(blocker) ?? 0) + 1);
   const dir = join(root, FACTORY_DIR, 'supervisor');
-  // The count of calls is per process (a restart is a new run, with its own calls); the number of the files is not: it continues
-  // after the highest on disk, so a result of an earlier process is never overwritten.
+  // The number of the files continues after the highest on disk, so an earlier result is never overwritten.
   const number = nextSupervisorNumber(dir);
   let report = '';
   try {
@@ -351,6 +350,7 @@ export async function superviseStop({ root, env = process.env, out, result, use,
     return true;
   }
   if (kind !== 'fixed') {
+    appendFileSync(join(root, FACTORY_DIR, 'recoveries.jsonl'), `${JSON.stringify({ at: new Date().toISOString(), fix: 'supervisor-gave-up', verdict: kind, reason: String(result.reason).slice(0, 300), note: said.slice(0, 500) })}\n`);
     out(`Supervisor ${number}: ${kind}${said ? `: ${said}` : ''}. The run stays stopped (see .claude/factory/supervisor/result-${number}.md).`);
     return false;
   }
@@ -358,6 +358,18 @@ export async function superviseStop({ root, env = process.env, out, result, use,
   appendFileSync(join(root, FACTORY_DIR, 'recoveries.jsonl'), `${JSON.stringify({ at: new Date().toISOString(), fix: 'supervisor', reason: String(result.reason).slice(0, 300), note: said.slice(0, 500) })}\n`);
   out(`Recovered (supervisor): ${said || 'fixed'}. The run starts again from its saved state.`);
   return true;
+}
+
+/** One blocker, however its numbers differ from stop to stop (seconds, ports, counts); the bucket's own number stays. */
+export const blockerKey = (reason) => String(reason ?? '').replace(/(?<!Bucket )\b\d+(?:\.\d+)?/g, '#').slice(0, 160);
+
+/** The counts of repairs and supervisor calls, kept in the saved run so that a restart does not give them out again. */
+function loadCounts(root, use) {
+  return existsSync(statePath(root)) ? new Map(Object.entries(readState(root).recoveries ?? {})) : use;
+}
+
+function saveCounts(root, use) {
+  if (existsSync(statePath(root))) writeState(root, { ...readState(root), recoveries: Object.fromEntries(use) });
 }
 
 /** The number of the next supervisor call's files: one above the highest prompt, log or result already in `dir`. */
@@ -1553,8 +1565,13 @@ export async function runFactory({ root, env = process.env, out = console.log, p
     for (;;) {
       const result = await run({ root, env, out, pushApproved: approved, sourcesOnly, ghCommand, ciWaitMs, ciTimeoutMs, newStart, budgetUsd, warned });
       newStart = false;
-      if (result.status === 'stopped' && await recoverFromStop({ root, out, result, use: recoveriesUsed, run: recoveryRun })) continue;
-      if (result.status === 'stopped' && await superviseStop({ root, env, out, result, use: recoveriesUsed, budgetUsd })) continue;
+      if (result.status === 'stopped') {
+        const use = loadCounts(root, recoveriesUsed);
+        const again = await recoverFromStop({ root, out, result, use, run: recoveryRun }) || await superviseStop({ root, env, out, result, use, budgetUsd });
+        saveCounts(root, use);
+        for (const [key, count] of use) recoveriesUsed.set(key, count);
+        if (again) continue;
+      }
       // A stop report of an earlier start of this run is not true of a run that finished.
       if (result.status === 'done') moveStopReport(root, 'report.stale.md');
       if (result.status !== 'ci-fix') return result;
@@ -2485,6 +2502,8 @@ async function run({ root, env, out, pushApproved, sourcesOnly = false, ghComman
         }
       }
       entry.step = 'done';
+      // The run moved on, so the repairs of the table are available again. The supervisor's counts stay with the saved run.
+      if (state.recoveries) state.recoveries = Object.fromEntries(Object.entries(state.recoveries).filter(([key]) => key.startsWith('supervisor')));
       if (entry.ciFix) entry.ciFix = false;
       else entry.commit = git(root, ['rev-parse', '--short', 'HEAD']).stdout.trim();
       writeState(root, state);

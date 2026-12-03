@@ -233,8 +233,8 @@
       "control": "factory.supervisorCalls",
       "since": "0.6.0",
       "title": "Factory: supervisor calls per run",
-      "what": "How many times the supervisor may be called in one run.",
-      "impact": "A number; the default is 2. 0 means no limit: it is called for every such blocker until the run finishes, the run's budget is spent, or the same blocker comes back twice after being fixed (it is never called a third time for the same one). Set budgetUsd in .claude/orchestrator.json too when you choose no limit.",
+      "what": "How many times the supervisor may be called for one saved run, restarts included.",
+      "impact": "A number; the default is 0, no limit: it is called for every such blocker until the run finishes, the run's budget is spent, or the same blocker comes back twice after being fixed (it is never called a third time for the same one). A call is capped at factory.supervisorBudgetUsd. Set a number here, or budgetUsd in .claude/orchestrator.json, to limit what it costs.",
       "valueHint": "number of calls per run, 0 = no limit",
       "touches": [".claude/workflow.json"]
     },
