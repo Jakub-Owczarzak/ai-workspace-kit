@@ -78,7 +78,7 @@ folder; the setup prompt and the `apply` program then put each piece you chose w
  npx ... init  ---copies everything--->             .claude/workspace-kit/     the kit's own folder
                                                           |   setup prompt + `apply`: only what you choose
                                                           v
- rules/        8 short rules          --apply-->    a marked block in CLAUDE.md (Claude Code alone)
+ rules/        9 short rules          --apply-->    a marked block in CLAUDE.md (Claude Code alone)
                                                     or in AGENTS.md (any other tool)
  skills/       11 skills              --apply-->    .claude/skills/wk-<name>/   (or .agents/skills/, .cline/skills/)
  templates/    AGENTS.md, PLAN.md,    --apply-->    AGENTS.md, PLAN.md, REVIEW.md, CHANGELOG.md (only if missing),

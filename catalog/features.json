@@ -175,6 +175,7 @@
     "rule.verification",
     "rule.test-discipline",
     "rule.skill-routing",
+    "rule.ui-markup",
     "rule.expo-docs-first",
     "skill.workspace-router",
     "skill.goal-first-planner",

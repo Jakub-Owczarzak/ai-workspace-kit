@@ -360,6 +360,17 @@
       "requires": ["skill.figma-sync"],
       "touches": ["always-on instruction file of each tool"]
     },
+    {
+      "id": "rule.ui-markup",
+      "kind": "rule",
+      "source": "rules/ui-markup.md",
+      "title": "Name UI elements in the markup",
+      "what": "Tables, column headers, tabs, buttons and links carry the right role and a name.",
+      "impact": "Tests, screen readers and the interaction check can only find elements that are marked.",
+      "default": false,
+      "appliesWhen": "The project has a user interface (web or mobile)",
+      "touches": ["always-on instruction file of each tool"]
+    },
 
     {
       "id": "skill.workspace-router",
