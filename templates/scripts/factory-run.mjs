@@ -58,7 +58,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { appendFileSync, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { basename, delimiter, dirname, isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { borrowLocalFiles, budgetProblem, budgetWarning, buildReport, bucketE2e, canonicalRoot, cleanCiLog, e2eCommand, handoffPath, handoffProblems, isProtectedBranch, planExcerpt, preflight, projectCommands, recordBaseline, setStep, stackSection, whenText, withStackSection, writeEvidence, writeFactoryText, writeReport } from './factory-guard.mjs';
+import { borrowLocalFiles, budgetProblem, budgetWarning, buildReport, bucketE2e, canonicalRoot, cleanCiLog, e2eCommand, handoffPath, handoffProblems, isProtectedBranch, linkAndVerify, planExcerpt, preflight, projectCommands, recordBaseline, setStep, stackSection, whenText, withStackSection, writeEvidence, writeFactoryText, writeReport } from './factory-guard.mjs';
 import { loadWorkflowConfig } from './workflow-config.mjs';
 import { copiedScreenshots, designPairs, designWarnings, filesRead, listImages, onlyFilter, parseDesignLine, parseScreenshotsLine, verifyReview } from './design-guard.mjs';
 import { SPEC_FILE, connectSources, exportDesignReferences, extraNodesFor, missingDesignNodes, parseNodesLine, parseSourcesLine, readSavedSpec, saveSpec, scopeSpec, specSummary, whyNotCovered } from './figma-spec.mjs';
@@ -1687,6 +1687,9 @@ async function run({ root, env, out, pushApproved, sourcesOnly = false, ghComman
     if (resuming && /^Every bucket is done/.test(problem)) continue;
     problems.push(problem);
   }
+  if (pre.mode === 'pr' && pre.host === 'github' && control('factory.prLayout') === 'stack' && pre.buckets.length > 1 && !/stack/.test(String(host(['extension', 'list']).stdout ?? ''))) {
+    problems.push('factory.prLayout is stack, and the gh stack extension is not installed, so the pull requests could not be linked as a stack. Install it (gh extension install github/gh-stack), or set factory.prLayout to single.');
+  }
   if (pre.mode === 'pr' && pre.host === 'gitlab') problems.push('The script-driven factory cannot open GitLab merge requests yet. Run it with --local (or factory.mode local), or use the interactive /wk-run-factory.');
   if (control('review.mode') !== 'off' && !orchestrator.workers.reviewer) {
     problems.push(`review.mode is ${control('review.mode')}, so a reviewer worker is needed (workers.reviewer in .claude/orchestrator.json). Set review.mode to off, or add one.`);
@@ -2651,6 +2654,8 @@ async function run({ root, env, out, pushApproved, sourcesOnly = false, ghComman
       out(`Bucket ${id}: CI is red on ${ci.fix.branch}; fix attempt ${state.ciAttempts[ci.fix.branch]} of ${control('factory.ciFixAttempts')}.`);
       return { status: 'ci-fix' };
     }
+    // Said after CI, so the pull requests are watched either way; the run is not complete without its stack.
+    if (outcome.unstacked) return stop(`The pull requests are open and chained by their base branches, but they are not a GitHub stack: ${outcome.unstacked.why}.`, '', `What to do next: run \`${outcome.unstacked.byHand}\` (or fix what it reports), then start the script again: it checks the stack on GitHub.`);
   }
   const table = writeUsage();
   if (table) out(`\n${table}`);
@@ -2712,8 +2717,8 @@ export function pushAndOpen({ root, state, pre, control, pushApproved, host, out
   const remoteSha = (branch) => git(root, ['ls-remote', 'origin', `refs/heads/${branch}`]).stdout.split(/\s/)[0] || null;
   const toPush = plan.filter((item) => remoteSha(item.branch) !== git(root, ['rev-parse', item.branch]).stdout.trim());
   if (!toPush.length && plan.every((item) => state.prs[item.branch])) {
-    stackPass({ root, state, plan, host, out, start: target });
-    return { pushed: [] };
+    const stacked = stackPass({ root, state, plan, host, out, start: target });
+    return { pushed: [], unstacked: unstackedOf(control, stacked) };
   }
   if (toPush.length && control('factory.pushConfirm') === 'ask' && !pushApproved) {
     const list = toPush.map((item) => (state.prs[item.branch]
@@ -2765,9 +2770,12 @@ export function pushAndOpen({ root, state, pre, control, pushApproved, host, out
     writeState(root, state);
     out(`${item.branch}: pushed; pull request ${state.prs[item.branch].url} (base ${item.base})`);
   }
-  stackPass({ root, state, plan, host, out, start: target });
-  return { pushed };
+  const stacked = stackPass({ root, state, plan, host, out, start: target });
+  return { pushed, unstacked: unstackedOf(control, stacked) };
 }
+
+/** The failed stack of a run whose layout asks for one, or null. */
+const unstackedOf = (control, stacked) => (control('factory.prLayout') === 'stack' && !stacked.linked ? stacked : null);
 
 // The stack section of a pull request body lives in factory-guard.mjs (`stackSection`, `withStackSection`, `stackLink`), so that the
 // driver and the manager write the same text. They are re-exported here for the callers and tests that import them from this file.
@@ -2775,11 +2783,12 @@ export { stackSection, withStackSection };
 
 /**
  * After the pull requests exist: puts the stack section into each body and links the branches into a GitHub stack
- * (`gh stack link`, which takes the open pull requests of those branches and corrects their bases). All of it is
- * best effort: the pull requests are already stacked by their base branches, so a failure only says so.
+ * (`gh stack link`, which takes the open pull requests of those branches and corrects their bases), then reads the stack back
+ * from GitHub. The script does this, so it does not depend on what a worker's model knows about stacks. The sections are best
+ * effort; the stack is not: returns `{ linked: false, why, byHand }` when GitHub does not show it.
  */
 function stackPass({ root, state, plan, host, out, start }) {
-  if (plan.length < 2 || !plan.every((item) => state.prs[item.branch])) return;
+  if (plan.length < 2 || !plan.every((item) => state.prs[item.branch])) return { linked: true };
   const layers = plan.map((item) => ({ number: state.prs[item.branch].number, title: item.title }));
   plan.forEach((item, index) => {
     const number = state.prs[item.branch].number;
@@ -2798,16 +2807,17 @@ function stackPass({ root, state, plan, host, out, start }) {
     if (edited.status !== 0) out(`${item.branch}: could not add the stack section to pull request #${number}.`);
   });
   const branches = plan.map((item) => item.branch);
-  if (state.stack?.linked && JSON.stringify(state.stack.branches) === JSON.stringify(branches)) return;
-  const linked = host(['stack', 'link', '--base', start, ...branches]);
-  if (linked.status === 0) {
-    state.stack = { linked: true, branches };
+  if (state.stack?.linked && state.stack.number && JSON.stringify(state.stack.branches) === JSON.stringify(branches)) return { linked: true };
+  const result = linkAndVerify({ host, start, branches, numbers: layers.map((layer) => layer.number) });
+  const byHand = `gh stack link --base ${start} ${branches.join(' ')}`;
+  if (result.linked) {
+    state.stack = { linked: true, branches, number: result.stack };
     writeState(root, state);
-    out(`Linked ${branches.length} pull requests into a GitHub stack (gh stack link).`);
-  } else {
-    const why = `${linked.stderr ?? ''}${linked.stdout ?? ''}`.trim().split(/\r?\n/)[0] || `exit ${linked.status}`;
-    out(`The pull requests are stacked by their base branches but not linked as a GitHub stack: gh stack link failed (${why}). To link them by hand: gh stack link --base ${start} ${branches.join(' ')}`);
+    out(`Linked ${branches.length} pull requests into a GitHub stack (gh stack link). GitHub shows them as stack ${result.stack}.`);
+    return { linked: true };
   }
+  out(`The pull requests are stacked by their base branches but not linked as a GitHub stack: ${result.why}. To link them by hand: ${byHand}`);
+  return { linked: false, why: result.why, byHand };
 }
 
 // Words in a CI log that mean a person outside the run has to approve something (a protected environment, a first-time

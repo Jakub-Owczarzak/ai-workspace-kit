@@ -30,6 +30,10 @@ let err = '';
 if (args[0] === 'pr' && args[1] === 'view') { const pr = data.prs.find((item) => String(item.number) === args[2]); out = JSON.stringify({ body: pr.body }); }
 // data.stackFail makes "gh stack link" fail the way gh does when the extension is not installed.
 if (args[0] === 'stack' && args[1] === 'link' && data.stackFail) { code = 1; err = 'unknown command "stack" for "gh"'; }
+if (args[0] === 'stack' && args[1] === 'link' && !data.stackFail) data.linked = true;
+if (args[0] === 'extension') out = data.noStackExtension ? '' : 'gh stack github/gh-stack v0.3.0';
+// What GitHub says about a pull request's stack; data.stackUnseen is a link that reports success and makes no stack.
+if (args[0] === 'api') out = data.linked && !data.stackUnseen ? '1' : '';
 // CI: data.checks maps a PR number to the results of its next watches ('pass', 'fail' or 'none'); a missing one passes.
 if (args[0] === 'pr' && args[1] === 'checks') {
   if (args.includes('--json')) out = JSON.stringify([{ name: 'test', state: 'FAILURE', link: 'https://github.com/owner/repo/actions/runs/77/job/1' }]);
@@ -189,10 +193,24 @@ process.exit(code);
     assert.equal(calls.filter((call) => call[0] === 'stack').length, 1, 'linked once');
   });
 
-  it('a failed gh stack link is not a stop: the pull requests stay chained and the output says how to link them', async () => {
+  it('a run whose pull requests GitHub does not show as a stack is not done', async () => {
+    const project = prProject({ ci: { stackUnseen: true } });
+    const result = await project.runPr();
+    assert.notEqual(result.status, 'done', JSON.stringify(result));
+    assert.match(project.output.join('\n'), /GitHub does not show them in one stack after gh stack link \(#1, #2\)/);
+  });
+
+  it('a stacked run does not start without the gh stack extension', async () => {
+    const project = prProject({ ci: { noStackExtension: true } });
+    const result = await project.runPr();
+    assert.equal(result.status, 'not-ready', JSON.stringify(result));
+    assert.equal(project.gh().prs.length, 0);
+  });
+
+  it('a failed gh stack link leaves the pull requests chained, ends the run as not done and says how to link them', async () => {
     const project = prProject({ ci: { stackFail: true } });
     const result = await project.runPr();
-    assert.equal(result.status, 'done', JSON.stringify(result));
+    assert.notEqual(result.status, 'done', JSON.stringify(result));
     assert.equal(project.gh().prs.length, 2);
     assert.match(project.gh().prs[1].body, /## Stack/);
     assert.match(project.output.join('\n'), /not linked as a GitHub stack: gh stack link failed \(unknown command "stack" for "gh"\)/);
