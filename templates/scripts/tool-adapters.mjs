@@ -1,6 +1,8 @@
 // What each agent tool can do for the script-driven factory (scripts/factory-run.mjs), one adapter per tool. Everything the
 // factory does differently for one tool belongs here, and what a tool cannot do is said in words at the start of a run:
 // nothing is switched off without a line about it. A tool without an adapter runs with the `other` one.
+import { existsSync } from 'node:fs';
+import { join } from 'node:path';
 
 /** `claude`, `opencode` or `other`, from the worker's `tool` or the name of the program it starts. */
 export function toolKind(worker) {
@@ -60,10 +62,42 @@ function claudeWithMcp(worker, name, url) {
   return { ...worker, cleanStart: { ...options, mcp: { ...(options.mcp ?? {}), [name]: { type: 'http', url } } } };
 }
 
+/**
+ * How an OpenCode worker is started: `{ command, env, override, files, notes, applied }`. `override` wins over the worker's
+ * own `env`, because it is that env's inline config with rules added. Every worker is refused the question tool (nobody can
+ * answer an unattended run), and a read-only role loses the edit tools and subagents. These are not switched off by
+ * `"cleanStart": false`, which only keeps your own Claude Code skills and instructions loaded. They are also kept loaded when
+ * the project's skills are only in .claude/skills, which the same setting would hide. Rules later in the list win.
+ */
+export function openCodeStart(worker, readOnly, { root = process.cwd(), env = process.env } = {}) {
+  const notes = [];
+  const given = worker.env?.OPENCODE_CONFIG_CONTENT ?? env.OPENCODE_CONFIG_CONTENT;
+  let content = {};
+  try {
+    content = JSON.parse(given ?? '{}');
+  } catch {
+    notes.push('OPENCODE_CONFIG_CONTENT was not valid JSON and was replaced');
+  }
+  const deny = (action) => ({ action, resource: '*', effect: 'deny' });
+  const rules = [deny('question'), ...(readOnly ? [deny('edit'), deny('subagent')] : [])];
+  content.permissions = [...(Array.isArray(content.permissions) ? content.permissions : []), ...rules];
+  notes.push(readOnly ? 'no questions, no edit tools and no subagents (the shell can still write; a changed file stops the run)' : 'no questions');
+  const added = {};
+  if (worker.cleanStart !== false && worker.env?.OPENCODE_DISABLE_CLAUDE_CODE_SKILLS === undefined) {
+    if (existsSync(join(root, '.claude', 'skills')) && !existsSync(join(root, '.agents', 'skills'))) {
+      notes.push('your own skills are still loaded: this project has skills only in .claude/skills (run the kit\'s apply so they are in .agents/skills too)');
+    } else {
+      added.OPENCODE_DISABLE_CLAUDE_CODE_SKILLS = '1';
+      notes.push('your Claude Code skills are skipped');
+    }
+  }
+  return { command: worker.command, env: added, override: { OPENCODE_CONFIG_CONTENT: JSON.stringify(content) }, files: {}, notes, applied: true };
+}
+
 // What the factory can ask of a tool, in the words a run uses for the ones a tool does not give.
 export const FEATURES = {
-  cleanStart: 'a clean start (your own settings, instructions, skills and MCP servers are still loaded)',
-  readOnlyReview: 'a reviewer that cannot write (it is only told not to; a changed file stops the run)',
+  cleanStart: 'a full clean start (some of your own settings, instructions or MCP servers are still loaded)',
+  readOnlyReview: 'a reviewer that cannot write by any route (a changed file stops the run)',
   autonomy: '"autonomy": "full" (set the tool\'s own permissions in its command or config)',
   callBudget: 'a money cap per call (only the time limit holds)',
   cost: 'a reported cost (the run budget in dollars cannot count these calls)',

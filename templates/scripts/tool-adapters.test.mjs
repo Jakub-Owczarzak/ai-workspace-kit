@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
+import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { test } from 'node:test';
-import { FEATURES, adapterFor, featureNotices, missingFeatures, parseOpenCodeEvents, toolKind } from './tool-adapters.mjs';
+import { FEATURES, adapterFor, featureNotices, missingFeatures, openCodeStart, parseOpenCodeEvents, toolKind } from './tool-adapters.mjs';
 
 const worker = (tool, command = [tool], extra = {}) => ({ tool, command, side: 'local', env: {}, ...extra });
 
@@ -44,6 +47,36 @@ test('a Claude worker gets a design server in its clean start, and none when the
   assert.equal(adapterFor(given).withMcp(given, 'figma', 'u').cleanStart.mcp.figma.url, 'u');
   const own = worker('claude', ['claude'], { cleanStart: false });
   assert.equal(adapterFor(own).withMcp(own, 'figma', 'u'), own);
+});
+
+test('an OpenCode worker is refused questions, and a reviewer also the edit tools and subagents, after its own rules', () => {
+  const given = worker('opencode', ['opencode'], { env: { OPENCODE_CONFIG_CONTENT: '{"model":"a/b","permissions":[{"action":"edit","resource":"*","effect":"allow"}]}' } });
+  const rulesOf = (result) => JSON.parse(result.override.OPENCODE_CONFIG_CONTENT).permissions.map((rule) => `${rule.action}:${rule.effect}`);
+  const root = mkdtempSync(join(tmpdir(), 'adapters-'));
+  assert.deepEqual(rulesOf(openCodeStart(given, false, { root, env: {} })), ['edit:allow', 'question:deny']);
+  assert.deepEqual(rulesOf(openCodeStart(given, true, { root, env: {} })), ['edit:allow', 'question:deny', 'edit:deny', 'subagent:deny']);
+  assert.deepEqual(rulesOf(openCodeStart({ ...given, cleanStart: false }, false, { root, env: {} })), ['edit:allow', 'question:deny']);
+  rmSync(root, { recursive: true, force: true });
+});
+
+test('the inline config of the shell that started the run is kept', () => {
+  const root = mkdtempSync(join(tmpdir(), 'adapters-'));
+  const result = openCodeStart(worker('opencode'), false, { root, env: { OPENCODE_CONFIG_CONTENT: '{"model":"x/y"}' } });
+  assert.equal(JSON.parse(result.override.OPENCODE_CONFIG_CONTENT).model, 'x/y');
+  rmSync(root, { recursive: true, force: true });
+});
+
+test('your own skills are skipped unless that would hide the project\'s only copy', () => {
+  const root = mkdtempSync(join(tmpdir(), 'adapters-'));
+  assert.equal(openCodeStart(worker('opencode'), false, { root, env: {} }).env.OPENCODE_DISABLE_CLAUDE_CODE_SKILLS, '1');
+  mkdirSync(join(root, '.claude', 'skills'), { recursive: true });
+  const only = openCodeStart(worker('opencode'), false, { root, env: {} });
+  assert.deepEqual(only.env, {});
+  assert.match(only.notes.join(' '), /still loaded/);
+  mkdirSync(join(root, '.agents', 'skills'), { recursive: true });
+  assert.equal(openCodeStart(worker('opencode'), false, { root, env: {} }).env.OPENCODE_DISABLE_CLAUDE_CODE_SKILLS, '1');
+  assert.deepEqual(openCodeStart(worker('opencode', ['opencode'], { cleanStart: false }), false, { root, env: {} }).env, {});
+  rmSync(root, { recursive: true, force: true });
 });
 
 test('OpenCode tokens and the last reply are read from its events', () => {

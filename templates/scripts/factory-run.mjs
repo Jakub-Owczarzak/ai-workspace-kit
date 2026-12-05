@@ -65,7 +65,7 @@ import { SPEC_FILE, connectSources, exportDesignReferences, extraNodesFor, missi
 import { REPORT_FILE as AUDIT_FILE, auditPlan, runPlanAudit } from './plan-audit.mjs';
 import { coverage, formatSweep, withSweepSection } from './final-sweep.mjs';
 import { planPatch, restoreOutside, snapshotTree } from './supervisor-guard.mjs';
-import { adapterFor, featureNotices, parseOpenCodeEvents, toolKind } from './tool-adapters.mjs';
+import { adapterFor, featureNotices, openCodeStart, parseOpenCodeEvents, toolKind } from './tool-adapters.mjs';
 import { carriedLines,describeItem, openLines, renderLedger, reviewerLedgerText, updateLedger } from './factory-ledger.mjs';
 import { WORKER_DENY, deniedBy, makeAutonomous, usageLimitIn, usageLimitStop } from './autonomy.mjs';
 import { DIAGNOSER_RULES, diagnoserTask, diagnoserWorker, withDiagnosis } from './diagnoser.mjs';
@@ -359,7 +359,7 @@ export async function superviseStop({ root, env = process.env, out, result, use,
   const promptFile = writeFactoryText(join(dir, `prompt-${number}.md`), supervisorPrompt({ reason: result.reason, report, root }));
   const given = { ...worker, command: cap > 0 ? withBudgetCap(worker.command, cap) : worker.command };
   const cleanPaths = { mcp: join(root, FACTORY_DIR, 'clean', 'mcp-supervisor.json'), settings: join(root, FACTORY_DIR, 'clean', 'settings-supervisor.json') };
-  const clean = cleanStartFor(given, 'fixer', cleanPaths);
+  const clean = cleanStartFor(given, 'fixer', cleanPaths, { root });
   for (const [key, text] of Object.entries(clean.files)) writeFactoryText(cleanPaths[key], key === 'settings' ? supervisorSettings(text) : text);
   // What it may not change is also checked afterwards: not every tool honours permission rules, and a shell command can get round them.
   const planFile = join(root, 'PLAN.md');
@@ -368,7 +368,7 @@ export async function superviseStop({ root, env = process.env, out, result, use,
   const before = snapshotTree(root);
   const values = { '{prompt_file}': promptFile, '{handoff}': '', '{bucket}': 'supervisor', '{role}': 'supervisor', '{cwd}': root };
   const args = clean.command.map((part) => Object.entries(values).reduce((text, [key, value]) => text.replaceAll(key, value), part));
-  const outcome = await runWorker({ root, args, timeoutSeconds: given.timeoutSeconds, env: { ...clean.env, ...given.env }, maxOutputChars: orchestrator.limits.maxOutputChars });
+  const outcome = await runWorker({ root, args, timeoutSeconds: given.timeoutSeconds, env: { ...clean.env, ...given.env, ...clean.override }, maxOutputChars: orchestrator.limits.maxOutputChars });
   writeFactoryText(join(dir, `log-${number}.log`), outcome.output);
   const parsed = parseWorkerOutput(outcome.output);
   appendFileSync(join(root, FACTORY_DIR, 'usage.jsonl'), `${JSON.stringify({ at: new Date().toISOString(), bucket: 'supervisor', role: 'supervisor', round: number, tool: given.tool, side: given.side, exit: outcome.exit, timedOut: outcome.timedOut, seconds: outcome.seconds, cleanStart: clean.applied, usage: parsed.usage })}\n`);
@@ -868,8 +868,10 @@ const isCleanStartSetting = (value) => value === undefined || typeof value === '
  * `paths` says where the two small config files go (`mcp`, `settings`); `files` holds their text, only for the ones the
  * command now refers to. `notes` says in words what was changed (nothing for what the user already set).
  */
-export function cleanStartFor(worker, role, paths) {
+export function cleanStartFor(worker, role, paths, context = {}) {
   const unchanged = { command: worker.command, env: {}, files: {}, notes: [], applied: false };
+  // OpenCode has its own settings, and its restrictions hold with or without a clean start (scripts/tool-adapters.mjs).
+  if (toolKind(worker) === 'opencode') return openCodeStart(worker, READ_ONLY_ROLES.has(role), context);
   if (worker.cleanStart === false) return unchanged;
   if (!isClaudeWorker(worker)) {
     return worker.cleanStart === undefined ? unchanged : { ...unchanged, notes: [`no clean start adapter for "${worker.tool}", the command is unchanged`] };
@@ -1832,14 +1834,14 @@ async function run({ root, env, out, pushApproved, sourcesOnly = false, ghComman
       const promptFile = writeFactoryText(join(root, FACTORY_DIR, 'prompts', `sources-${label}.md`), prompt);
       const given = withServer(source);
       const cleanPaths = { mcp: join(root, FACTORY_DIR, 'clean', `mcp-sources.json`), settings: join(root, FACTORY_DIR, 'clean', 'settings.json') };
-      const clean = cleanStartFor(given, 'sources', cleanPaths);
+      const clean = cleanStartFor(given, 'sources', cleanPaths, { root });
       for (const [key, text] of Object.entries(clean.files)) writeFactoryText(cleanPaths[key], text);
       const values = { '{prompt_file}': promptFile, '{handoff}': '', '{bucket}': 'sources', '{role}': 'sources', '{cwd}': root };
       const args = clean.command.map((part) => Object.entries(values).reduce((text, [key, value]) => text.replaceAll(key, value), part));
       // The whole stream is kept (not only its tail): the raw result is in it.
       const overBudget = budgetProblem(root, orchestrator.budgetUsd);
       if (overBudget) return { budget: overBudget, problem: overBudget };
-      const result = await runWorker({ root, args, timeoutSeconds: given.timeoutSeconds, env: { ...clean.env, ...given.env }, maxOutputChars: Math.max(orchestrator.limits.maxOutputChars, 5000000) });
+      const result = await runWorker({ root, args, timeoutSeconds: given.timeoutSeconds, env: { ...clean.env, ...given.env, ...clean.override }, maxOutputChars: Math.max(orchestrator.limits.maxOutputChars, 5000000) });
       const logFile = join(root, FACTORY_DIR, 'logs', `sources-${label}.log`);
       mkdirSync(dirname(logFile), { recursive: true });
       writeFileSync(logFile, result.output);
@@ -2173,7 +2175,7 @@ async function run({ root, env, out, pushApproved, sourcesOnly = false, ghComman
       const cleanPaths = { mcp: join(root, FACTORY_DIR, 'clean', `mcp-${role}.json`), settings: join(root, FACTORY_DIR, 'clean', 'settings.json') };
       // Autonomous mode: no permission prompts for a Claude worker that changes files, and the deny list instead of an allowed list.
       const autonomous = orchestrator.autonomy === 'full' && isClaudeWorker(worker) ? makeAutonomous(worker.command, role) : { applied: false };
-      const clean = cleanStartFor(autonomous.applied ? { ...worker, command: autonomous.command } : worker, role, cleanPaths);
+      const clean = cleanStartFor(autonomous.applied ? { ...worker, command: autonomous.command } : worker, role, cleanPaths, { root });
       for (const [key, text] of Object.entries(clean.files)) writeFactoryText(cleanPaths[key], text);
       if (clean.notes.length && !announced.has(role)) {
         announced.add(role);
@@ -2209,7 +2211,7 @@ async function run({ root, env, out, pushApproved, sourcesOnly = false, ghComman
         out(nearBudget);
       }
       const workerStarted = Date.now();
-      const result = await runWorker({ root, args, timeoutSeconds: limit.seconds, env: { ...clean.env, ...worker.env }, maxOutputChars: orchestrator.limits.maxOutputChars });
+      const result = await runWorker({ root, args, timeoutSeconds: limit.seconds, env: { ...clean.env, ...worker.env, ...clean.override }, maxOutputChars: orchestrator.limits.maxOutputChars });
   if (result.timedOut) for (const line of freePorts(orchestrator.ports ?? [], workerStarted)) out(line);
       const logFile = join(root, FACTORY_DIR, 'logs', `${String(id).replace(/[^\w.-]+/g, '-')}-${role}-${number}.log`);
       mkdirSync(dirname(logFile), { recursive: true });
