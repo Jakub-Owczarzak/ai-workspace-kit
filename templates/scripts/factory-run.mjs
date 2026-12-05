@@ -65,6 +65,7 @@ import { SPEC_FILE, connectSources, exportDesignReferences, extraNodesFor, missi
 import { REPORT_FILE as AUDIT_FILE, auditPlan, runPlanAudit } from './plan-audit.mjs';
 import { coverage, formatSweep, withSweepSection } from './final-sweep.mjs';
 import { planPatch, restoreOutside, snapshotTree } from './supervisor-guard.mjs';
+import { adapterFor, featureNotices, parseOpenCodeEvents, toolKind } from './tool-adapters.mjs';
 import { carriedLines,describeItem, openLines, renderLedger, reviewerLedgerText, updateLedger } from './factory-ledger.mjs';
 import { WORKER_DENY, deniedBy, makeAutonomous, usageLimitIn, usageLimitStop } from './autonomy.mjs';
 import { DIAGNOSER_RULES, diagnoserTask, diagnoserWorker, withDiagnosis } from './diagnoser.mjs';
@@ -853,7 +854,7 @@ const CLEAN_FILES = { mcp: '{"mcpServers":{}}\n', settings: '{"disableClaudeAiCo
 const CLEAN_TOOLS = { reviewer: 'Bash,Read,Glob,Grep', other: 'Bash,Read,Write,Edit,MultiEdit,Glob,Grep' };
 
 const hasFlag = (command, flag) => command.some((part) => part === flag || part.startsWith(`${flag}=`));
-const isClaudeWorker = (worker) => worker.tool === 'claude' || /^claude(\.exe|\.cmd)?$/i.test(String(worker.command[0]).split(/[\\/]/).pop());
+const isClaudeWorker = (worker) => toolKind(worker) === 'claude';
 const isPlainObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
 // `cleanStart` is true, false, or `{ model?, mcp? }`; `mcp` names the MCP servers this worker may use, in the usual
 // `mcpServers` shape ({ "figma": { "type": "http", "url": "..." } }).
@@ -1167,35 +1168,6 @@ export function parseWorkerOutput(output) {
     return { text: result.result, usage };
   }
   return parseOpenCodeEvents(text) ?? { text, usage: null };
-}
-
-/** OpenCode's `--format json`: one event per line; each model turn ends with a `step_finish` that carries its tokens. */
-function parseOpenCodeEvents(output) {
-  const events = [];
-  for (const line of output.split(/\r?\n/)) {
-    if (!line.startsWith('{')) continue;
-    try {
-      events.push(JSON.parse(line));
-    } catch {
-      // A line that is not an event (a warning, a broken line) is skipped.
-    }
-  }
-  const finishes = events.filter((event) => event?.type === 'step_finish' && event.part?.tokens);
-  if (!finishes.length) return null;
-  const number = (value) => (Number.isFinite(Number(value)) ? Number(value) : 0);
-  const usage = { turns: finishes.length, input: 0, cacheWrite: 0, cacheRead: 0, output: 0, cost: 0 };
-  for (const { part } of finishes) {
-    usage.input += number(part.tokens.input);
-    usage.output += number(part.tokens.output) + number(part.tokens.reasoning);
-    usage.cacheRead += number(part.tokens.cache?.read);
-    usage.cacheWrite += number(part.tokens.cache?.write);
-    usage.cost += number(part.cost);
-  }
-  // The reply is what the last message said: its text parts in order.
-  const texts = events.filter((event) => event?.type === 'text' && typeof event.part?.text === 'string');
-  const lastMessage = texts.at(-1)?.part.messageID;
-  const reply = texts.filter((event) => event.part.messageID === lastMessage).map((event) => event.part.text).join('');
-  return { text: reply, usage };
 }
 
 /**
@@ -1740,6 +1712,7 @@ async function run({ root, env, out, pushApproved, sourcesOnly = false, ghComman
   }
   if (newStart) setOldStopReportsAside(root, out);
   out(`Time: ${whenText(new Date())}`);
+  for (const line of featureNotices(orchestrator.workers)) out(line);
 
   const todo = [...pre.buckets];
   for (const [id, bucket] of inProgress) if (!todo.some((item) => item.id === id)) todo.unshift({ id, name: bucket.name });
@@ -1846,26 +1819,10 @@ async function run({ root, env, out, pushApproved, sourcesOnly = false, ghComman
   }
   if (declared.sources.length && !state.mcpSources) {
     const worker = workerFor(orchestrator.workers, 'sources');
-    const flavor = isClaudeWorker(worker) ? 'claude' : /opencode/i.test(`${worker.tool} ${worker.command[0]}`) ? 'opencode' : 'other';
-    // The server of the call is given to the worker the way its tool takes it: a Claude worker through its clean-start MCP file,
-    // an OpenCode worker through OPENCODE_CONFIG_CONTENT (which Unsloth's own settings leave alone).
-    const withServer = (source) => {
-      if (flavor === 'claude' && worker.cleanStart !== false) {
-        const options = worker.cleanStart && typeof worker.cleanStart === 'object' ? worker.cleanStart : {};
-        return { ...worker, cleanStart: { ...options, mcp: { ...(options.mcp ?? {}), [source.server ?? source.name]: { type: 'http', url: source.url } } } };
-      }
-      if (flavor === 'opencode') {
-        let content = {};
-        try {
-          content = JSON.parse(worker.env.OPENCODE_CONFIG_CONTENT ?? '{}');
-        } catch {
-          // An unreadable setting is replaced: the call needs the server.
-        }
-        content.mcp = { ...(content.mcp ?? {}), servers: { ...(content.mcp?.servers ?? {}), [source.server ?? source.name]: { type: 'remote', url: source.url } } };
-        return { ...worker, env: { ...worker.env, OPENCODE_CONFIG_CONTENT: JSON.stringify(content) } };
-      }
-      return worker;
-    };
+    const adapter = adapterFor(worker);
+    const flavor = adapter.kind;
+    // The server of the call is given to the worker the way its tool takes it (scripts/tool-adapters.mjs).
+    const withServer = (source) => adapter.withMcp(worker, source.server ?? source.name, source.url);
     const retrieve = async (source, call, attempt) => {
       const label = `${source.name}-${call.file.replace(/[^\w.-]+/g, '-')}-${attempt}`;
       const prompt = retrievalPrompt({ source, call, flavor });
