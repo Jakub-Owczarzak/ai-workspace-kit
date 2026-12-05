@@ -65,7 +65,7 @@ import { SPEC_FILE, connectSources, exportDesignReferences, extraNodesFor, missi
 import { REPORT_FILE as AUDIT_FILE, auditPlan, runPlanAudit } from './plan-audit.mjs';
 import { coverage, formatSweep, withSweepSection } from './final-sweep.mjs';
 import { planPatch, restoreOutside, snapshotTree } from './supervisor-guard.mjs';
-import { adapterFor, featureNotices, openCodeStart, parseOpenCodeEvents, toolKind } from './tool-adapters.mjs';
+import { adapterFor, featureNotices, localRunProblems, openCodeStart, parseOpenCodeEvents, toolKind } from './tool-adapters.mjs';
 import { carriedLines,describeItem, openLines, renderLedger, reviewerLedgerText, updateLedger } from './factory-ledger.mjs';
 import { WORKER_DENY, deniedBy, makeAutonomous, usageLimitIn, usageLimitStop } from './autonomy.mjs';
 import { DIAGNOSER_RULES, diagnoserTask, diagnoserWorker, withDiagnosis } from './diagnoser.mjs';
@@ -838,7 +838,7 @@ export function loadOrchestratorConfig(root) {
   // and started after the worker is stopped.
   const ports = data?.ports ?? [];
   if (!Array.isArray(ports) || !ports.every((port) => Number.isInteger(port) && port > 0 && port < 65536)) problems.push('.claude/orchestrator.json, "ports" must be a list of port numbers, like [4173].');
-  return { workers, limits, ports: Array.isArray(ports) ? ports.filter(Number.isInteger) : [], autonomy: autonomy === 'full' ? 'full' : 'off',carryLocalFiles: data?.carryLocalFiles === true, commitDesignSources: data?.commitDesignSources === true, sourcesVia: sourcesVia === 'rest' ? 'rest' : 'mcp', reuseSources: data?.reuseSources !== false, supervisor: data?.supervisor !== false, crawl: data?.crawl,budgetUsd: Number(budgetUsd) > 0 ? Number(budgetUsd) : null, problems };
+  return { workers, limits, ports: Array.isArray(ports) ? ports.filter(Number.isInteger) : [], autonomy: autonomy === 'full' ? 'full' : 'off',carryLocalFiles: data?.carryLocalFiles === true, commitDesignSources: data?.commitDesignSources === true, sourcesVia: sourcesVia === 'rest' ? 'rest' : 'mcp', reuseSources: data?.reuseSources !== false, supervisor: data?.supervisor !== false, allowPaidWorkers: Array.isArray(data?.allowPaidWorkers) ? data.allowPaidWorkers : [], crawl: data?.crawl,budgetUsd: Number(budgetUsd) > 0 ? Number(budgetUsd) : null, problems };
 }
 
 // ---- Clean start -----------------------------------------------------------------------------------------------
@@ -1598,7 +1598,7 @@ function runWorker({ root, args, timeoutSeconds, env = {}, maxOutputChars = DEFA
  * Builds every pending bucket of PLAN.md in local mode. Returns `{ status, problems?, reason?, built? }` where status is
  * `done`, `stopped` (a report was written) or `not-ready` (nothing was changed). `out(line)` prints progress.
  */
-export async function runFactory({ root, env = process.env, out = console.log, pushApproved = false, sourcesOnly = false, ghCommand = ['gh'], ciWaitMs = 60000, ciTimeoutMs = 3600000, recoveryRun = spawnSync, budgetUsd }) {
+export async function runFactory({ root, env = process.env, out = console.log, pushApproved = false, sourcesOnly = false, ghCommand = ['gh'], ciWaitMs = 60000, ciTimeoutMs = 3600000, recoveryRun = spawnSync, budgetUsd, requireLocalWorkers = false }) {
   try {
     // A red CI run sends the bucket back through fix, checks, review and commit (status `ci-fix`), then the run goes on.
     // The user's yes to push covers one push: a fix needs its own when factory.pushConfirm is ask.
@@ -1608,7 +1608,7 @@ export async function runFactory({ root, env = process.env, out = console.log, p
     let newStart = true;
     const warned = new Set();
     for (;;) {
-      const result = await run({ root, env, out, pushApproved: approved, sourcesOnly, ghCommand, ciWaitMs, ciTimeoutMs, newStart, budgetUsd, warned });
+      const result = await run({ root, env, out, pushApproved: approved, sourcesOnly, ghCommand, ciWaitMs, ciTimeoutMs, newStart, budgetUsd, warned, requireLocalWorkers });
       newStart = false;
       if (result.status === 'stopped') {
         const use = loadCounts(root, recoveriesUsed);
@@ -1656,7 +1656,7 @@ function withBudgetFlag(orchestrator, budgetUsd) {
   return { ...orchestrator, budgetUsd: Number(budgetUsd) };
 }
 
-async function run({ root, env, out, pushApproved, sourcesOnly = false, ghCommand, ciWaitMs, ciTimeoutMs, newStart = false, budgetUsd, warned = new Set() }) {
+async function run({ root, env, out, pushApproved, sourcesOnly = false, ghCommand, ciWaitMs, ciTimeoutMs, newStart = false, budgetUsd, warned = new Set(), requireLocalWorkers = false }) {
   const settings = loadWorkflowConfig(root, env);
   const control = (name) => settings.controls[name].value;
   const orchestrator = withBudgetFlag(loadOrchestratorConfig(root), budgetUsd);
@@ -1683,6 +1683,9 @@ async function run({ root, env, out, pushApproved, sourcesOnly = false, ghComman
   const resuming = inProgress.length > 0 || withoutText.length > 0 || unpushed.length > 0 || watching;
 
   const problems = [...orchestrator.problems, ...programProblems(orchestrator.workers, root)];
+  // A run started as local must not pay by accident: the same rule the local model check applies, enforced here too.
+  const localOnly = requireLocalWorkers ? localRunProblems(orchestrator) : { problems: [], notes: [] };
+  problems.push(...localOnly.problems);
   for (const problem of pre.problems) {
     // A run that stopped half way leaves changes on its branch, and a bucket whose plan row is already done but not committed.
     if (resuming && /^There are uncommitted changes/.test(problem) && inProgress.some(([, bucket]) => bucket.branch === pre.branch)) continue;
@@ -1717,7 +1720,7 @@ async function run({ root, env, out, pushApproved, sourcesOnly = false, ghComman
   }
   if (newStart) setOldStopReportsAside(root, out);
   out(`Time: ${whenText(new Date())}`);
-  for (const line of featureNotices(orchestrator.workers)) out(line);
+  for (const line of [...localOnly.notes, ...featureNotices(orchestrator.workers)]) out(line);
 
   const todo = [...pre.buckets];
   for (const [id, bucket] of inProgress) if (!todo.some((item) => item.id === id)) todo.unshift({ id, name: bucket.name });
@@ -3008,7 +3011,8 @@ async function assess({ root, handoff, agentsText, baseline, planText, id, e2eOn
  * `--root <dir>` (default: the current folder), `--budget <dollars>` (the cap of this start, in place of "budgetUsd") and
  * `--local`: run in local mode this once, whatever factory.mode says
  * (the same as FACTORY_MODE=local, without setting a variable, which some permission setups refuse). `--sources-only` reads and
- * saves the design sources (the Sources line, .claude/sources.json) and builds nothing.
+ * saves the design sources (the Sources line, .claude/sources.json) and builds nothing. `--require-local-workers` refuses to
+ * start while a worker is paid (unless "allowPaidWorkers" names it).
  */
 export function parseArgs(argv, env = process.env) {
   const at = argv.indexOf('--root');
@@ -3021,6 +3025,7 @@ export function parseArgs(argv, env = process.env) {
     env: argv.includes('--local') ? { ...env, FACTORY_MODE: 'local' } : env,
     pushApproved: argv.includes('--push-approved'),
     sourcesOnly: argv.includes('--sources-only'),
+    ...(argv.includes('--require-local-workers') ? { requireLocalWorkers: true } : {}),
     ...(budget === -1 ? {} : { budgetUsd: Number(argv[budget + 1]) }),
   };
 }

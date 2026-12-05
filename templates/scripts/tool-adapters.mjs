@@ -13,6 +13,31 @@ export function toolKind(worker) {
   return 'other';
 }
 
+/** True when a worker runs on this machine's model: what its "side" says, and without one, OpenCode is taken as local. */
+export function isLocalWorker(worker) {
+  return worker?.side ? worker.side === 'local' : toolKind(worker) === 'opencode';
+}
+
+/**
+ * What stands in the way of a run meant for local models, from `.claude/orchestrator.json`: `{ problems, notes }`. At least
+ * one worker must be local, and each paid one is a problem unless its role is named in "allowPaidWorkers" there. A role
+ * without a worker of its own uses another one's, so only the configured workers are looked at.
+ */
+export function localRunProblems(config) {
+  const entries = Object.entries(config?.workers ?? {});
+  const paid = entries.filter(([, worker]) => !isLocalWorker(worker));
+  const named = ([role, worker]) => `${role} (${worker?.tool ?? worker?.command?.[0] ?? 'unknown'})`;
+  const how = 'Set them with node scripts/factory-workers.mjs';
+  if (paid.length === entries.length) {
+    return { problems: [`This is a local run, but no worker in .claude/orchestrator.json is local: ${paid.map(named).join(', ') || 'no workers are set'}. ${how}.`], notes: [] };
+  }
+  const allowed = Array.isArray(config?.allowPaidWorkers) ? config.allowPaidWorkers : [];
+  return {
+    problems: paid.filter(([role]) => !allowed.includes(role)).map((entry) => `This is a local run, but the ${entry[0]} worker (${entry[1]?.tool ?? 'unknown'}) is paid. ${how}, or, if you want to pay for this one, add "${entry[0]}" to "allowPaidWorkers" in .claude/orchestrator.json.`),
+    notes: paid.filter(([role]) => allowed.includes(role)).map((entry) => `The ${named(entry)} worker is paid, and "allowPaidWorkers" allows it.`),
+  };
+}
+
 const number = (value) => (Number.isFinite(Number(value)) ? Number(value) : 0);
 
 /** OpenCode's `--format json`: one event per line; each model turn ends with a `step_finish` that carries its tokens. */

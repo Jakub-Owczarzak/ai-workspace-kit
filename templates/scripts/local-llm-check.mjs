@@ -1,15 +1,17 @@
 #!/usr/bin/env node
 // Checks that the local model server behind the factory's local workers answers, before a long run starts.
 // Usage: node scripts/local-llm-check.mjs [--root <dir>] [--timeout <seconds>] [--min-context <tokens>] [--json]
-// Exit 0: nothing to fix (a local server answered with the model loaded, or no worker is local); 1: a problem.
+// Exit 0: a local server answered with the model loaded; 1: a problem, also when no worker is local or a worker is paid
+// without being named in "allowPaidWorkers".
 //
-// It reads .claude/orchestrator.json, takes the workers that are local (tool "opencode" or side "local"), works out
-// the model and the server from the worker's OPENCODE_CONFIG file and OPENCODE_CONFIG_CONTENT, and asks the server
+// It reads .claude/orchestrator.json, takes the workers that are local ("side": "local"), works out the model and the
+// server from OPENCODE_CONFIG and OPENCODE_CONFIG_CONTENT (the worker's "env", else this shell's), and asks the server
 // for its model list (GET <baseURL>/models). The first request after loading a model can be slow, so one request that
 // times out is tried once more. It sends no prompt and never prints the API key.
 import { existsSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { isLocalWorker, localRunProblems } from './tool-adapters.mjs';
 
 export const DEFAULT_TIMEOUT_SECONDS = 30;
 // The largest context a builder reached in a measured local run was about 204K tokens.
@@ -24,8 +26,9 @@ function readJson(file) {
 }
 
 /** The model, server address and key a local worker is set up with: { model, modelId, baseURL, apiKey, configuredContext } or { problem }. */
-export function localWorkerSettings(worker) {
-  const env = worker?.env ?? {};
+export function localWorkerSettings(worker, shellEnv = {}) {
+  // A worker without settings of its own gets the ones of the shell that starts the factory.
+  const env = { OPENCODE_CONFIG: shellEnv.OPENCODE_CONFIG, OPENCODE_CONFIG_CONTENT: shellEnv.OPENCODE_CONFIG_CONTENT, ...worker?.env };
   let fromFile = null;
   if (env.OPENCODE_CONFIG) {
     fromFile = readJson(env.OPENCODE_CONFIG);
@@ -77,18 +80,16 @@ async function askServer({ baseURL, apiKey }, timeoutSeconds, fetchFn) {
 }
 
 /** The check itself: { ok, problems, notes, servers }. */
-export async function checkLocalLlm({ root, timeoutSeconds = DEFAULT_TIMEOUT_SECONDS, minContext = DEFAULT_MIN_CONTEXT, fetchFn = fetch } = {}) {
-  const problems = [];
-  const notes = [];
+export async function checkLocalLlm({ root, timeoutSeconds = DEFAULT_TIMEOUT_SECONDS, minContext = DEFAULT_MIN_CONTEXT, fetchFn = fetch, env = process.env } = {}) {
   const servers = [];
   const config = readJson(join(root, '.claude', 'orchestrator.json'));
-  if (!config) return { ok: false, problems: ['.claude/orchestrator.json is missing or not valid JSON.'], notes, servers };
-  const local = Object.entries(config.workers ?? {}).filter(([, worker]) => worker?.tool === 'opencode' || worker?.side === 'local');
-  if (!local.length) return { ok: true, problems, notes: ['No worker is local, so there is no local model server to check.'], servers };
+  if (!config) return { ok: false, problems: ['.claude/orchestrator.json is missing or not valid JSON.'], notes: [], servers };
+  const { problems, notes } = localRunProblems(config);
+  const local = Object.entries(config.workers ?? {}).filter(([, worker]) => isLocalWorker(worker));
 
   const asked = new Map();
   for (const [name, worker] of local) {
-    const settings = localWorkerSettings(worker);
+    const settings = localWorkerSettings(worker, env);
     if (settings.problem) {
       problems.push(`Worker ${name}: ${settings.problem}`);
       continue;

@@ -1,11 +1,33 @@
 {
-  "_comment": "Example worker file for the script-driven factory with a local model through OpenCode. Copy it to .claude/orchestrator.json and replace the placeholders. The driver reads only .claude/orchestrator.json. Tested once with a local Qwen3.8-27B on a tiny project (a 32K window is tight: the one bucket used 32,419 tokens). The OpenCode settings (OPENCODE_CONFIG and OPENCODE_CONFIG_CONTENT) come from the environment of the shell that starts node scripts/factory-run.mjs; with Unsloth, `unsloth start opencode --no-launch` prints them. Add \"permission\":{\"question\":\"deny\"} to the content so the model cannot wait for an answer.",
-  "limits": { "maxAttempts": 2 },
+  "_comment": "Example worker file for the script-driven factory with a local model through OpenCode. Easier than copying it: node scripts/factory-workers.mjs --builder opencode:<provider>/<model> writes the real file. The driver reads only .claude/orchestrator.json. By hand: copy it there and replace the placeholders. A worker without an \"env\" takes OPENCODE_CONFIG and OPENCODE_CONFIG_CONTENT from the shell that starts node scripts/factory-run.mjs; with Unsloth, `unsloth start opencode --no-launch` prints them. The factory itself refuses a worker the question tool. A single local builder was tried once with a local Qwen3.8-27B on a tiny project (a 32K window is tight: the one bucket used 32,419 tokens).",
+  "limits": { "maxAttempts": 2, "maxOutputChars": 20000000 },
   "workers": {
     "builder": {
       "tool": "opencode",
       "side": "local",
-      "timeoutSeconds": 1500,
+      "timeoutSeconds": 3600,
+      "command": [
+        "<path to the opencode program>",
+        "run", "--standalone", "--auto", "--format", "json",
+        "-m", "<provider>/<model>",
+        "Read the file {prompt_file} completely and do exactly what it says. It is your whole task."
+      ]
+    },
+    "reviewer": {
+      "tool": "opencode",
+      "side": "local",
+      "timeoutSeconds": 1800,
+      "command": [
+        "<path to the opencode program>",
+        "run", "--standalone", "--auto", "--format", "json",
+        "-m", "<provider>/<model>",
+        "Read the file {prompt_file} completely and do exactly what it says. It is your whole task."
+      ]
+    },
+    "supervisor": {
+      "tool": "opencode",
+      "side": "local",
+      "timeoutSeconds": 1800,
       "command": [
         "<path to the opencode program>",
         "run", "--standalone", "--auto", "--format", "json",

@@ -2,7 +2,7 @@ import { afterEach, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { createServer } from 'node:http';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -103,11 +103,40 @@ describe('local-llm-check', () => {
     assert.match(result.notes.join('\n'), /context of 32768 tokens, below 131072/);
   });
 
-  it('has nothing to check when no worker is local', async () => {
-    const root = makeProject({ baseURL: 'http://127.0.0.1:1/v1', workers: { builder: { tool: 'claude', side: 'paid', command: ['claude'] } } });
+  it('fails when no worker is local: a local run must not turn into a paid one', async () => {
+    const paid = { tool: 'claude', side: 'paid', command: ['claude'] };
+    const root = makeProject({ baseURL: 'http://127.0.0.1:1/v1', workers: { builder: paid, reviewer: paid } });
     const result = await checkLocalLlm({ root });
-    assert.equal(result.ok, true);
-    assert.match(result.notes.join('\n'), /No worker is local/);
+    assert.equal(result.ok, false);
+    assert.match(result.problems.join('\n'), /no worker in \.claude\/orchestrator\.json is local: builder \(claude\), reviewer \(claude\)/);
+    const script = await runScript(['--root', root]);
+    assert.equal(script.status, 1);
+    assert.doesNotMatch(script.stdout, /server is ready/);
+  });
+
+  it('fails on one paid worker beside local ones, until "allowPaidWorkers" names it', async () => {
+    const server = await startServer({ models: [{ id: 'm/x', loaded: true }] });
+    const root = makeProject({ baseURL: server.baseURL });
+    const file = join(root, '.claude', 'orchestrator.json');
+    const config = JSON.parse(readFileSync(file, 'utf8'));
+    config.workers.reviewer = { tool: 'claude', side: 'paid', command: ['claude'] };
+    writeFileSync(file, JSON.stringify(config));
+    const refused = await checkLocalLlm({ root, timeoutSeconds: 5 });
+    assert.equal(refused.ok, false);
+    assert.match(refused.problems.join('\n'), /the reviewer worker \(claude\) is paid/);
+    writeFileSync(file, JSON.stringify({ ...config, allowPaidWorkers: ['reviewer'] }));
+    const allowed = await checkLocalLlm({ root, timeoutSeconds: 5 });
+    assert.equal(allowed.ok, true, JSON.stringify(allowed));
+    assert.match(allowed.notes.join('\n'), /reviewer \(claude\) worker is paid/);
+  });
+
+  it('reads the OpenCode settings of the shell for a worker that has none of its own', async () => {
+    const server = await startServer({ models: [{ id: 'm/x', loaded: true }] });
+    const bare = { tool: 'opencode', side: 'local', command: [process.execPath, 'run', '-m', 'local/m/x', 'prompt'] };
+    const root = makeProject({ baseURL: server.baseURL, workers: { builder: bare } });
+    const env = { OPENCODE_CONFIG: join(root, 'provider.json') };
+    assert.equal((await checkLocalLlm({ root, timeoutSeconds: 5, env })).ok, true);
+    assert.match((await checkLocalLlm({ root, timeoutSeconds: 5, env: {} })).problems.join('\n'), /no provider "local"/);
   });
 
   it('reports a worker whose config file is missing, and a missing program', async () => {

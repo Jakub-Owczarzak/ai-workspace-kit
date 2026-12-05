@@ -81,6 +81,9 @@ in the order they build on each other, and keep work that does not build on the 
 plan gets its own stack. GitHub's documentation on stacked pull requests:
 https://docs.github.com/en/pull-requests/reference/stacked-pull-requests
 
+**Planning ends with the plan.** Never start the factory yourself, not even when the plan was written for it: tell the
+user which command starts it and stop. Starting it spends money or machine time and may push branches, so it is theirs.
+
 ## Phase 4 — Per-bucket loop
 
 For the current bucket, present a plan **before doing it**:
