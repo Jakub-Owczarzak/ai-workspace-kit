@@ -252,6 +252,17 @@ builds, reviews and supervises is set with `node scripts/factory-workers.mjs`, w
 subagents unless its worker says `"subagents": true`: the subagents of one worker share the model server's one memory pool,
 and several at once made it drop requests and read the whole prompt again. Every pending bucket's `Design images:` line is
 checked when the run starts, so a mistake in a late bucket stops the run before the first one is built.
+Notes from the measured local runs (a 35B model on one 32 GB GPU):
+- **Give the server enough context.** Start it with at least 131072 tokens (`--max-seq-length`). At 65536 a builder filled the
+  window, kept cutting its own history and re-reading the task, and the bucket ran out of time. The run asks the server at its
+  start and prints a `Warning:` when the context is below that, and again when a call used 95 percent of it.
+- **Watch the GPU memory.** A browser or another program that takes the free memory makes the server crash or crawl; the
+  warning above also names little free memory. Do not let the driver spill the model into main memory.
+- **Plain `unsloth start opencode` loads your personal Claude Code skills** into OpenCode's first call. The factory starts
+  its workers clean (see `docs/clean-start.md`); start OpenCode by hand only for the planning conversation, and expect the
+  skills list to be long there.
+- **The script keeps its own UTF-8 copy of its output** in `.claude/factory/run-log.txt`. A PowerShell `>` redirect re-encodes
+  the output (UTF-16 or broken dashes); read the log file, not the redirected one.
 Then it watches CI on each pull request, bottom up (`gh pr checks --watch`): a red run goes back to a fixer with the
 cleaned failed log, through the usual checks, review and commit, up to `factory.ciFixAttempts` times per branch; the
 layers above a fixed one are restacked by merge. It never merges or force-pushes, and does not support GitLab yet. Commands in

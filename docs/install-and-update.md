@@ -151,6 +151,17 @@ After it runs, look at `git status` and `git diff`. One limit: a JSON file the u
 layout, and a file with comments is never rewritten, only reported for you to edit. A project installed by a version
 without a manifest cannot be uninstalled this way; the command says so and changes nothing.
 
+### Two things a project's own tooling can do to the kit's files
+
+Both were met when the kit went into a project with a formatter and lint-staged; the kit's own hook cannot fix them, because
+the staged-file list comes from the project's `lint-staged` setup, not from the kit.
+- **A project that ignores `.claude/`** (for example `.claude/` in its `.gitignore`): kit files there are tracked, but a hook that
+  hands staged paths to a tool that refuses ignored files fails on them. Ignore only what the kit ignores
+  (`.claude/state/`, `.claude/reviews/`, `.claude/factory/`) or exclude `.claude/` from the lint-staged globs.
+- **A formatter (Prettier and the like) rewrites the kit's JSON files** (`.claude/*.json`, `design/*.json`) at commit, so the
+  tree differs from what the kit wrote and the next upgrade sees them as edited. Add them to the formatter's ignore file
+  (`.prettierignore`: `.claude/` and `design/`).
+
 ### Change the setup later (the manager)
 
 After the setup has run, you change it with `config`, not by running the setup again. Three ways to the same engine:
