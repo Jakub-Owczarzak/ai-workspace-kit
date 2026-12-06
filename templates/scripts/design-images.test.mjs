@@ -62,6 +62,14 @@ describe('parseImagesLine', () => {
     assert.equal(parseImagesLine('- Design: design/home\n- Goal: x'), null);
     assert.equal(parseImagesLine(undefined), null);
   });
+  it('takes "none" as a bucket that exports nothing on purpose, and still stops on a sentence', () => {
+    for (const text of ['none', 'None', 'none.', 'n/a']) assert.deepEqual(parseImagesLine(`- Design images: ${text}\n`), { images: [], problems: [], none: true }, text);
+    const sentence = parseImagesLine('- Design images: (exported by the earlier buckets; this bucket only pairs them)');
+    assert.equal(sentence.none, undefined);
+    assert.match(sentence.problems[0], /is not "<node id> = <image name>"/);
+    assert.equal(parseImagesLine('- Design images: none, 1:1 = mobile-360-dark').none, undefined, 'none with pairs is a problem, not none');
+    assert.ok(parseImagesLine('- Design images: none, 1:1 = mobile-360-dark').problems.length > 0);
+  });
   it('names each problem: a part that is not a pair, a name the design guard would ignore, a name used twice, an empty line', () => {
     assert.match(parseImagesLine('- Design images: 28:11').problems[0], /"28:11" is not "<node id> = <image name>"/);
     assert.match(parseImagesLine('- Design images: 28:11 = landscape-740-dark').problems[0], /does not end in <device>-<width>-<theme>.*would ignore it/);
@@ -135,6 +143,8 @@ describe('exportDesignReferences', () => {
     const stand = await figma();
     assert.deepEqual(await exportDesignReferences({ root, dir: 'design/x', blockText: '- Design images: 1:1 = mobile-360-dark', fileKey: KEY, env: { FIGMA_TOKEN: 't' }, apiBase: stand.base }), { ok: true, created: [] });
     assert.deepEqual(await exportDesignReferences({ root, dir: 'design/x', blockText: '- Design: design/x', fileKey: KEY, env: {}, apiBase: stand.base }), { ok: true, created: [] });
+    // "none" needs no folder, no file key and no token: the bucket exports nothing.
+    assert.deepEqual(await exportDesignReferences({ root, dir: undefined, blockText: '- Design images: none', fileKey: undefined, env: {}, apiBase: stand.base }), { ok: true, created: [] });
     assert.equal(stand.requests.length, 0);
   });
   it('stops with the fix when the token is missing, and does not call Figma', async () => {

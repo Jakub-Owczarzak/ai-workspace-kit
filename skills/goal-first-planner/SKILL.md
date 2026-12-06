@@ -135,7 +135,9 @@ has `"side": "local"` ones), the context window is the scarce thing, and the pla
   steps and many design nodes is split before the run, because a builder that runs out of time or room costs more than two
   small buckets.
 - Write every technical line in its exact form. `Design images:` holds `<node id> = <name>` pairs and nothing else, never a
-  sentence; the factory checks the line of every bucket when it starts, and a sentence there stops the run.
+  sentence; the factory checks the line of every bucket when it starts, and a sentence there stops the run. A bucket that
+  exports nothing of its own (a sweep that pairs the images other buckets exported) leaves the line out, or writes
+  `Design images: none`; put the explanation in another line, such as `Goal:`.
 
 Check the plan twice before presenting it: could an engineer who has never seen this conversation implement the change from the plan alone? And, for a plan of code work, is it shorter than the code it describes? (A plan longer than the code has written the code.)
 
