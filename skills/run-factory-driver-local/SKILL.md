@@ -106,5 +106,9 @@ After a finished run, `.claude/factory/summary.md` holds the script's own summar
 - Never push, open a pull request, merge, deploy, switch branches or reset anything yourself. Never add
   `--push-approved` without the user's clear yes in this conversation.
 - Never change `.claude/orchestrator.json`, `.claude/workflow.json` or a worker's budget to make a run go through.
+- Never write a file in `.claude/factory/answers/`, and never answer a ledger item, a design question or any other stop
+  that says only the owner can go on. The script cannot tell who wrote the file, so an answer written by an agent
+  looks like the owner's. On such a stop show the user its lines word for word and wait for their reply in this
+  conversation; do not start the script again before it, not even in a scheduled check.
 - Never start or load the model server yourself, and never start `/wk-run-factory` or `/wk-run-factory-driver` on your
   own after this run.

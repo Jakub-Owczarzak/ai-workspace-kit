@@ -74,6 +74,28 @@ describe('the ledger over several buckets', () => {
     assert.deepEqual(updateLedger(state, { bucket: '4', reviewText: quiet }).overdue, []);
     assert.equal(state.ledger.items[0].status, 'open');
     assert.equal(carriedLines(state.ledger, ['4']).length, 1);
+    assert.match(renderLedger(state.ledger), /open \(kept by an answers file\)/, 'the script cannot tell who wrote the file');
+  });
+
+  it('with full autonomy keeps old items that are not bugs open by the autonomy rule, and still holds the commit for a bug', () => {
+    const state = {};
+    updateLedger(state, { bucket: '1', reviewText: REVIEW, leftBugs: [bug], autonomy: 'full' });
+    updateLedger(state, { bucket: '2', reviewText: quiet, autonomy: 'full' });
+    const third = updateLedger(state, { bucket: '3', reviewText: quiet, autonomy: 'full' });
+    assert.deepEqual(third.overdue.map((item) => item.kind), ['bug']);
+    assert.ok(third.autoKept.length >= 3, 'the doubts and the "not checked" lines');
+    assert.ok(third.autoKept.every((item) => item.kind !== 'bug' && item.keptBy === 'autonomy' && item.status === 'open'));
+    assert.deepEqual(updateLedger(state, { bucket: '3', reviewText: quiet, autonomy: 'full' }).autoKept, [], 'asked again, nothing is kept twice');
+    assert.match(renderLedger(state.ledger), /open \(kept by the autonomy rule: yours to decide at the end\)/);
+    assert.ok(carriedLines(state.ledger, ['4']).some((line) => /kept open by the autonomy rule, not answered by anyone/.test(line)));
+    // Without full autonomy all of them hold the commit, as before.
+    const off = {};
+    updateLedger(off, { bucket: '1', reviewText: REVIEW, leftBugs: [bug] });
+    updateLedger(off, { bucket: '2', reviewText: quiet });
+    const held = updateLedger(off, { bucket: '3', reviewText: quiet });
+    assert.ok(held.overdue.length > 1 && held.autoKept.length === 0);
+    // The owner can still answer the bug.
+    assert.deepEqual(updateLedger(state, { bucket: '3', reviewText: quiet, ownerText: ['L1: accepted'], autonomy: 'full' }).overdue, []);
   });
 
   it('closes an item a later reviewer closes, but not one the bucket\'s own reviewer closes', () => {

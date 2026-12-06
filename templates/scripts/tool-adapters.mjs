@@ -104,9 +104,12 @@ export function openCodeStart(worker, readOnly, { root = process.cwd(), env = pr
     notes.push('OPENCODE_CONFIG_CONTENT was not valid JSON and was replaced');
   }
   const deny = (action) => ({ action, resource: '*', effect: 'deny' });
-  const rules = [deny('question'), ...(readOnly ? [deny('edit'), deny('subagent')] : [])];
+  // A local writer gets no subagents unless its worker says `"subagents": true`: the subagents of one builder share the model
+  // server's one memory pool, and four of them in a row made the server drop requests and re-read the whole prompt (the Qwen4 run).
+  const noSubagents = readOnly || (worker.side === 'local' && worker.subagents !== true);
+  const rules = [deny('question'), ...(readOnly ? [deny('edit')] : []), ...(noSubagents ? [deny('subagent')] : [])];
   content.permissions = [...(Array.isArray(content.permissions) ? content.permissions : []), ...rules];
-  notes.push(readOnly ? 'no questions, no edit tools and no subagents (the shell can still write; a changed file stops the run)' : 'no questions');
+  notes.push(readOnly ? 'no questions, no edit tools and no subagents (the shell can still write; a changed file stops the run)' : noSubagents ? 'no questions and no subagents (a local model server shares one memory pool between them; set "subagents": true on the worker to allow them)' : 'no questions');
   const added = {};
   if (worker.cleanStart !== false && worker.env?.OPENCODE_DISABLE_CLAUDE_CODE_SKILLS === undefined) {
     if (existsSync(join(root, '.claude', 'skills')) && !existsSync(join(root, '.agents', 'skills'))) {

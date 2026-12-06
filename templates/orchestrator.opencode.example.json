@@ -5,7 +5,8 @@
     "builder": {
       "tool": "opencode",
       "side": "local",
-      "timeoutSeconds": 3600,
+      "timeoutSeconds": 5400,
+      "subagents": false,
       "command": [
         "<path to the opencode program>",
         "run", "--standalone", "--auto", "--format", "json",

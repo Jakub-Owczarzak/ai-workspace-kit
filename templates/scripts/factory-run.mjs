@@ -61,7 +61,7 @@ import { fileURLToPath } from 'node:url';
 import { borrowLocalFiles, budgetProblem, budgetWarning, buildReport, bucketE2e, canonicalRoot, cleanCiLog, e2eCommand, handoffPath, handoffProblems, isProtectedBranch, linkAndVerify, planExcerpt, preflight, projectCommands, recordBaseline, setStep, stackSection, whenText, withStackSection, writeEvidence, writeFactoryText, writeReport } from './factory-guard.mjs';
 import { loadWorkflowConfig } from './workflow-config.mjs';
 import { copiedScreenshots, designPairs, designWarnings, filesRead, listImages, onlyFilter, parseDesignLine, parseScreenshotsLine, verifyReview } from './design-guard.mjs';
-import { SPEC_FILE, connectSources, exportDesignReferences, extraNodesFor, missingDesignNodes, parseNodesLine, parseSourcesLine, readSavedSpec, saveSpec, scopeSpec, specSummary, whyNotCovered } from './figma-spec.mjs';
+import { SPEC_FILE, connectSources, exportDesignReferences, extraNodesFor, missingDesignNodes, parseImagesLine, parseNodesLine, parseSourcesLine, readSavedSpec, saveSpec, scopeSpec, specSummary, whyNotCovered } from './figma-spec.mjs';
 import { REPORT_FILE as AUDIT_FILE, auditPlan, runPlanAudit } from './plan-audit.mjs';
 import { coverage, formatSweep, withSweepSection } from './final-sweep.mjs';
 import { planPatch, restoreOutside, snapshotTree } from './supervisor-guard.mjs';
@@ -296,7 +296,7 @@ export function supervisorPrompt({ reason, report, root }) {
     '',
     '## A technical line of the plan',
     '',
-    'When the stop comes from a wrong technical line of PLAN.md and a sentence of the plan itself (a bucket\'s "Done when", the Decision policy) already settles the right value, you may correct it. Only these lines: `Screenshots:`, `Design:`, `Design images:`, `Design nodes:`, `Sources:` and `E2E:`. Never remove one, never switch end-to-end tests off, and never touch a goal, a step, "Done when" or anything settled by the owner. Quote the sentence word for word on its own line, `Plan rule: "<the sentence>"`, and end with `Status: patched the plan: <what you changed and why>`. Anything else in PLAN.md is put back.',
+    'When the stop comes from a wrong technical line of PLAN.md and a sentence of the plan itself (a bucket\'s "Done when", the Decision policy) already settles the right value, you may correct it. Only these lines: `Screenshots:`, `Design:`, `Design images:`, `Design nodes:`, `Sources:` and `E2E:`. Never remove one, never switch end-to-end tests off, and never touch a goal, a step, "Done when" or anything settled by the owner. When the same fault is in the same kind of line of another bucket (the stop names one bucket; the plan may hold the same mistake in others), correct every one of them in this call and name each in your status. Quote the sentence word for word on its own line, `Plan rule: "<the sentence>"`, and end with `Status: patched the plan: <what you changed and why>`. Anything else in PLAN.md is put back.',
     '',
     '## How to finish',
     '',
@@ -1491,8 +1491,9 @@ export function timeLimitFor({ planText = '', configured, records = [], bucket }
   }
   const times = records.filter((record) => record.role === 'builder' && record.exit === 0 && !record.timedOut && record.bucket !== String(bucket) && record.seconds > 0)
     .map((record) => record.seconds).sort((a, b) => a - b);
-  if (times.length < 2) return { seconds: configured, from: 'setting' };
-  const wanted = Math.round(Math.max(3 * times[Math.floor((times.length - 1) / 2)], 1.5 * times.at(-1)));
+  if (!times.length) return { seconds: configured, from: 'setting' };
+  // One finished build is enough to go on: 1.5 times its time (bucket 2 of the Qwen4 run waited for two).
+  const wanted = Math.round(times.length < 2 ? 1.5 * times[0] : Math.max(3 * times[Math.floor((times.length - 1) / 2)], 1.5 * times.at(-1)));
   const seconds = Math.min(2 * configured, Math.max(configured, wanted));
   return { seconds, from: seconds > configured ? 'history' : 'setting' };
 }
@@ -1964,6 +1965,15 @@ async function run({ root, env, out, pushApproved, sourcesOnly = false, ghComman
     return { status: 'done', sourcesOnly: true };
   }
 
+  // The "Design images:" line of every pending bucket is checked now, not when the bucket's turn comes: a sentence in place of
+  // `<node id> = <image name>` stopped bucket 3 hours into a run, and bucket 7 had the same fault (the Qwen4 run).
+  {
+    const faults = todo.flatMap((item) => (parseImagesLine(planExcerpt(planText, item.id))?.problems ?? []).map((problem) => ({ id: item.id, problem })));
+    if (faults.length) {
+      return stop(`Bucket ${faults[0].id}: Design images: ${faults[0].problem}.`, `The "Design images:" line of every pending bucket was checked before the first bucket was built:\n${faults.map((fault) => `- Bucket ${fault.id}: ${fault.problem}`).join('\n')}`, 'What to do next: correct these lines of PLAN.md (<node id> = <device>-<width>-<theme>, for example 28:11 = mobile-360-dark), all of them, then start `node scripts/factory-run.mjs` again.');
+    }
+  }
+
   const built = [];
   const announced = new Set(); // the roles whose clean start has been announced: once per run each
   const warnedStart = new Set(); // the roles already warned about a large starting context
@@ -2237,7 +2247,9 @@ async function run({ root, env, out, pushApproved, sourcesOnly = false, ghComman
         entry.timeouts = [...(entry.timeouts ?? []), { role, seconds: limit.seconds, log }];
         entry.lastTimeout = { role, seconds: limit.seconds, log, actions: lastActions(result.output) };
         writeState(root, state);
-        return { reason: `the ${role} worker ran past its time limit of ${limit.seconds} s and was stopped.`, details: result.output };
+        // `progressed`: the call changed files or wrote a handoff before it ran out of time, so the next try builds on real work.
+        const progressed = treeBefore !== null && (treeFingerprint(root) !== treeBefore || handoffTime() !== handoffBefore);
+        return { reason: `the ${role} worker ran past its time limit of ${limit.seconds} s and was stopped.`, details: result.output, timedOut: true, progressed };
       }
       if (changesCode && result.exit === 0) delete entry.lastTimeout;
       if (result.exit !== 0) return { reason: `the ${role} worker failed (exit code ${result.exit}).`, details: result.output };
@@ -2278,17 +2290,24 @@ async function run({ root, env, out, pushApproved, sourcesOnly = false, ghComman
       // The builder gets `limits.maxAttempts` tries (a timeout, a crash or a call that changed no files is a failed try; a
       // prompt that is too large is not tried again, and a blocked handoff is the worker's own decision, judged below).
       // After that the `escalation` worker, when one is configured, builds the bucket once; otherwise the run stops.
+      // One call that ran out of time after it had changed files gets one more try on top of the others: it was working, not
+      // stuck (bucket 4 of the Qwen4 run needed 2 more minutes after 80, and the run would have stopped had that failed).
       let failure = null;
       let tries = 0;
-      for (; tries < orchestrator.limits.maxAttempts; tries += 1) {
+      let extra = 0;
+      for (; tries < orchestrator.limits.maxAttempts + extra; tries += 1) {
         failure = await callWorker('builder', null);
         if (!failure) break;
-        out(`Bucket ${id}: builder attempt ${tries + 1} of ${orchestrator.limits.maxAttempts} failed: ${failure.reason}`);
+        out(`Bucket ${id}: builder attempt ${tries + 1} of ${orchestrator.limits.maxAttempts + extra} failed: ${failure.reason}`);
         if (failure.tooLarge) {
           tries += 1;
           break;
         }
         if (failure.hard) return stop(`Bucket ${id}: ${failure.reason}`, failure.details);
+        if (failure.timedOut && failure.progressed && extra < 1) {
+          extra += 1;
+          out(`Bucket ${id}: the builder ran out of time but had changed files, so it gets one more try on top of the ${orchestrator.limits.maxAttempts}; it builds on what is there.`);
+        }
       }
       if (failure && orchestrator.workers.escalation) {
         out(`Bucket ${id}: escalating to the ${orchestrator.workers.escalation.tool} worker.`);
@@ -2544,12 +2563,15 @@ async function run({ root, env, out, pushApproved, sourcesOnly = false, ghComman
         .map((file) => readFileSync(join(answersDir, file), 'utf8').trim())
         .filter((text) => !isAutoAnswer(text));
       const reviewText = entry.review?.findings && existsSync(entry.review.findings) ? readFileSync(entry.review.findings, 'utf8') : '';
-      const { overdue } = updateLedger(state, { bucket: id, reviewText, leftBugs: entry.leftBugs, preExisting: entry.preExisting, ownerText });
+      // With full autonomy only a bug left in the code holds the commit; the other old items stay listed (ledger.md, the pull request's
+      // Known gaps) and are the owner's to decide at the end.
+      const { overdue, autoKept } = updateLedger(state, { bucket: id, reviewText, leftBugs: entry.leftBugs, preExisting: entry.preExisting, ownerText, autonomy: orchestrator.autonomy });
       writeState(root, state);
       if (state.ledger.items.length) writeFactoryText(join(root, FACTORY_DIR, 'ledger.md'), renderLedger(state.ledger));
+      if (autoKept.length) out(`Bucket ${id}: ${autoKept.length} older open item(s) are kept open by the autonomy rule, not answered by anyone, and listed for you: ${autoKept.map((item) => item.id).join(', ')} (.claude/factory/ledger.md).`);
       if (overdue.length) {
         const answerFile = `${FACTORY_DIR.replaceAll('\\', '/')}/answers/${String(id).replace(/[^\w.-]+/g, '-')}.md`;
-        return stop(`Bucket ${id}: ${overdue.length} item(s) left open by earlier buckets are older than one bucket, and only you can let this commit go on.`, `Open ledger items older than one bucket (all items: .claude/factory/ledger.md):\n${overdue.map((item) => `- ${describeItem(item)}`).join('\n')}`, `What to do next: write one line for each item in \`${answerFile}\`: \`${overdue[0].id}: accepted\` (closes it for good) or \`${overdue[0].id}: keep open\` (commits, and keeps listing it). Then start \`node scripts/factory-run.mjs\` again.`);
+        return stop(`Bucket ${id}: ${overdue.length} item(s) left open by earlier buckets are older than one bucket, and only you can let this commit go on.`, `This decision belongs to the owner, a person. If you are an AI agent that started this run: show this stop to the user and wait. Do not write the answers file, do not answer for the user, and do not start the run again.\n\nOpen ledger items older than one bucket (all items: .claude/factory/ledger.md):\n${overdue.map((item) => `- ${describeItem(item)}`).join('\n')}`, `What to do next (the owner, not an AI agent): write one line for each item in \`${answerFile}\`: \`${overdue[0].id}: accepted\` (closes it for good) or \`${overdue[0].id}: keep open\` (commits, and keeps listing it). Then start \`node scripts/factory-run.mjs\` again. The script reads the file and cannot tell who wrote it; the ledger shows the answer as given by an answers file.`);
       }
       // The review gate checks the staged content against its record, as the interactive factory does before a commit.
       if (reviewing) {

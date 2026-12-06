@@ -45,6 +45,8 @@ if (step.orphanServer) {
   execFileSync(process.execPath, ['-e', middle]);
 }
 for (const text of step.early ?? []) console.log(text);
+// Files written before the wait: a worker that was making progress when it ran out of time.
+for (const [file, text] of Object.entries(step.writesFirst ?? {})) fs.writeFileSync(file, text);
 if (step.sleepMs) await new Promise((resolve) => setTimeout(resolve, step.sleepMs));
 const writes = step.writes ?? (role === 'builder' ? { [bucket + '.txt']: 'built ' + bucket } : {});
 for (const [file, text] of Object.entries(writes)) fs.writeFileSync(file, text);

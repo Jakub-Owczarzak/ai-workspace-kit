@@ -180,7 +180,7 @@ marked `unverified` or `Cannot verify`, and each `Not checked` line. Each item g
 in `.claude/factory/ledger.md`. The next reviewer gets the open items and closes each one with what it checked, or lists it as open;
 an item it does not answer stays open. The pull request and the final report list what is still open.
 
-An item still open one bucket after the next holds that bucket's commit, also in an unattended run. Only you can answer it, with one
+An item still open one bucket after the next holds that bucket's commit. Only you can answer it, with one
 line per item in `.claude/factory/answers/<bucket>.md`:
 
 ```
@@ -190,6 +190,13 @@ L2: keep open
 
 `accepted` closes the item for good; `keep open` lets commits go on and keeps listing it. Then start the script again. Expect this
 for things no reviewer can check, such as a real device.
+
+The script reads that file and cannot tell who wrote it, so write it yourself: an AI agent that runs the script must show the
+stop and wait (the driver skills forbid writing the file). The ledger marks such an answer as given by "an answers file".
+
+With `"autonomy": "full"` in `.claude/orchestrator.json` only a `[bug]` left in the code holds the commit. An older item of any
+other kind (a check nobody ran, a doubt, a finding in code the bucket did not change) is kept open by the autonomy rule instead:
+the run goes on, says so, and the ledger and the pull request's Known gaps list the item as yours to decide at the end.
 
 ## Interaction crawl
 
@@ -241,7 +248,10 @@ For workers on a local model server, start it with `/wk-run-factory-driver-local
 server does not answer or the model is not loaded, and then starts the same script with `--require-local-workers`:
 neither starts while a worker is paid, unless `"allowPaidWorkers"` in `.claude/orchestrator.json` names its role. Who
 builds, reviews and supervises is set with `node scripts/factory-workers.mjs`, which setup runs from your answers
-(Claude Code or OpenCode; other tools are written by hand and are untested).
+(Claude Code or OpenCode; other tools are written by hand and are untested). A local OpenCode builder or fixer gets no
+subagents unless its worker says `"subagents": true`: the subagents of one worker share the model server's one memory pool,
+and several at once made it drop requests and read the whole prompt again. Every pending bucket's `Design images:` line is
+checked when the run starts, so a mistake in a late bucket stops the run before the first one is built.
 Then it watches CI on each pull request, bottom up (`gh pr checks --watch`): a red run goes back to a fixer with the
 cleaned failed log, through the usual checks, review and commit, up to `factory.ciFixAttempts` times per branch; the
 layers above a fixed one are restacked by merge. It never merges or force-pushes, and does not support GitLab yet. Commands in
@@ -272,8 +282,9 @@ sends nothing back, so make it look at new and changed files only.
 
 Time limits: a bucket may carry a `- Time limit: 45 min` line (or `h`, `s`), which applies to each of its build and fix
 calls. Without one the worker's `timeoutSeconds` applies, raised to at most twice that when the finished builds of other
-buckets came close to it. The next builder or fixer after a time-out is told how long the last one ran, what it did last
-and where its log is. Each check has its own limit (`limits.checkTimeoutSeconds`, default 600; `limits.e2eTimeoutSeconds`,
+buckets came close to it (one finished build is enough). A builder that ran out of time after it had changed files gets one
+more try on top of `limits.maxAttempts`, because it was working, not stuck. The next builder or fixer after a time-out is told
+how long the last one ran, what it did last and where its log is. Each check has its own limit (`limits.checkTimeoutSeconds`, default 600; `limits.e2eTimeoutSeconds`,
 default 1200) and leaves its whole output in `.claude/factory/logs/<bucket>-check-<name>.log`. After two time-outs of a
 bucket the supervisor is asked for the cause and a split. The preflight warns about a pending bucket with far more numbered
 steps and design nodes than any finished one.

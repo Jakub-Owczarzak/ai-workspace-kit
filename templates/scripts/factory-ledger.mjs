@@ -61,8 +61,11 @@ export function ownerLines(text) {
 /**
  * Brings the ledger up to date before `bucket` is committed: the reviewer's and the owner's answers, then what this review
  * leaves open. `overdue` holds the items that stop the commit. Safe to call again for the same bucket.
+ * With `autonomy: 'full'` only a bug left in the code stops the commit: an old item of any other kind (a check nobody ran, a
+ * doubt, a finding in code the bucket did not touch) is kept open by the autonomy rule, stays listed for the owner and is returned
+ * in `autoKept`, so an unattended run does not wait for an answer that changes nothing it builds.
  */
-export function updateLedger(state, { bucket, reviewText = '', leftBugs, preExisting, ownerText = [] }) {
+export function updateLedger(state, { bucket, reviewText = '', leftBugs, preExisting, ownerText = [], autonomy = 'off' }) {
   const ledger = (state.ledger ??= { items: [], buckets: [] });
   const id = String(bucket);
   if (!ledger.buckets.includes(id)) ledger.buckets.push(id);
@@ -82,11 +85,15 @@ export function updateLedger(state, { bucket, reviewText = '', leftBugs, preExis
   for (const [name, answer] of ownerText.flatMap((text) => [...ownerLines(text)])) {
     const item = ledger.items.find((entry) => entry.id === name && entry.status === 'open');
     if (!item) continue;
-    if (answer === 'accepted') item.status = 'accepted';
-    else item.kept = true;
+    // The script reads a file; it cannot tell who wrote it, so the ledger says "an answers file", not "the owner".
+    if (answer === 'accepted') Object.assign(item, { status: 'accepted', acceptedBy: 'file' });
+    else Object.assign(item, { kept: true, keptBy: 'file' });
   }
   const overdue = ledger.items.filter((item) => item.status === 'open' && !item.kept && turn - ledger.buckets.indexOf(item.bucket) >= 2);
-  return { added, overdue };
+  if (autonomy !== 'full') return { added, overdue, autoKept: [] };
+  const autoKept = overdue.filter((item) => item.kind !== 'bug');
+  for (const item of autoKept) Object.assign(item, { kept: true, keptBy: 'autonomy' });
+  return { added, overdue: overdue.filter((item) => item.kind === 'bug'), autoKept };
 }
 
 const openBefore = (ledger, ids) => (ledger?.items ?? []).filter((item) => item.status === 'open' && !ids.map(String).includes(item.bucket));
@@ -100,13 +107,14 @@ export function reviewerLedgerText(ledger, bucket) {
 }
 
 /** The open items from buckets outside this pull request, for its Known gaps. */
-export const carriedLines = (ledger, ids) => openBefore(ledger, ids).map((item) => `Carried forward ${describeItem(item)}`);
+export const carriedLines = (ledger, ids) => openBefore(ledger, ids).map((item) => `Carried forward ${describeItem(item)}${item.keptBy === 'autonomy' ? ' [kept open by the autonomy rule, not answered by anyone: yours to decide]' : ''}`);
 
 export const openLines = (ledger) => openBefore(ledger, []).map(describeItem);
 
 export function renderLedger(ledger) {
   const cell = (value) => String(value ?? '').replace(/\|/g, '\\|');
-  const status = (item) => (item.status === 'closed' ? `closed in bucket ${item.closedIn}` : item.status === 'open' && item.kept ? 'open (kept by the owner)' : item.status);
+  const kept = (item) => (item.keptBy === 'autonomy' ? 'open (kept by the autonomy rule: yours to decide at the end)' : 'open (kept by an answers file)');
+  const status = (item) => (item.status === 'closed' ? `closed in bucket ${item.closedIn}` : item.status === 'open' && item.kept ? kept(item) : item.status === 'accepted' && item.acceptedBy === 'file' ? 'accepted (by an answers file)' : item.status);
   const rows = (ledger?.items ?? []).map((item) => `| ${item.id} | ${item.bucket} | ${item.kind} | ${status(item)} | ${cell(item.text)}${item.note ? ` — ${cell(item.note)}` : ''} |`);
   return ['# Carry-forward ledger', '', '| Item | Bucket | Kind | State | What |', '|---|---|---|---|---|', ...rows, ''].join('\n');
 }

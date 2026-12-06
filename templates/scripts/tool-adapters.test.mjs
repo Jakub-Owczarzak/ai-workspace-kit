@@ -53,9 +53,13 @@ test('an OpenCode worker is refused questions, and a reviewer also the edit tool
   const given = worker('opencode', ['opencode'], { env: { OPENCODE_CONFIG_CONTENT: '{"model":"a/b","permissions":[{"action":"edit","resource":"*","effect":"allow"}]}' } });
   const rulesOf = (result) => JSON.parse(result.override.OPENCODE_CONFIG_CONTENT).permissions.map((rule) => `${rule.action}:${rule.effect}`);
   const root = mkdtempSync(join(tmpdir(), 'adapters-'));
-  assert.deepEqual(rulesOf(openCodeStart(given, false, { root, env: {} })), ['edit:allow', 'question:deny']);
+  const local = { ...given, side: 'local' };
+  // A local writer gets no subagents (they share one model server's memory pool) unless its worker allows them; a paid one keeps them.
+  assert.deepEqual(rulesOf(openCodeStart(local, false, { root, env: {} })), ['edit:allow', 'question:deny', 'subagent:deny']);
+  assert.deepEqual(rulesOf(openCodeStart({ ...local, subagents: true }, false, { root, env: {} })), ['edit:allow', 'question:deny']);
+  assert.deepEqual(rulesOf(openCodeStart({ ...given, side: 'paid' }, false, { root, env: {} })), ['edit:allow', 'question:deny']);
   assert.deepEqual(rulesOf(openCodeStart(given, true, { root, env: {} })), ['edit:allow', 'question:deny', 'edit:deny', 'subagent:deny']);
-  assert.deepEqual(rulesOf(openCodeStart({ ...given, cleanStart: false }, false, { root, env: {} })), ['edit:allow', 'question:deny']);
+  assert.deepEqual(rulesOf(openCodeStart({ ...local, cleanStart: false }, false, { root, env: {} })), ['edit:allow', 'question:deny', 'subagent:deny']);
   rmSync(root, { recursive: true, force: true });
 });
 

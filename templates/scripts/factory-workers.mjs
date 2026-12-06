@@ -17,7 +17,7 @@ import { localRunProblems } from './tool-adapters.mjs';
 
 export const ROLES = ['builder', 'reviewer', 'fixer', 'supervisor'];
 const PROMPT = 'Read the file {prompt_file} completely and do exactly what it says. It is your whole task.';
-const SECONDS = { claude: { builder: 1800, reviewer: 900, fixer: 1800, supervisor: 900 }, opencode: { builder: 3600, reviewer: 1800, fixer: 3600, supervisor: 1800 } };
+const SECONDS = { claude: { builder: 1800, reviewer: 900, fixer: 1800, supervisor: 900 }, opencode: { builder: 5400, reviewer: 1800, fixer: 5400, supervisor: 1800 } };
 const WRITE_TOOLS = 'Bash(git *) Bash(node *) Bash(npm *) Bash(npx *) Read Write Edit MultiEdit Glob Grep';
 const READ_TOOLS = 'Bash(git *) Bash(npm run *) Bash(npm test) Bash(npm test *) Read Glob Grep';
 

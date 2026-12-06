@@ -16,10 +16,11 @@ describe('the carry-forward ledger in the factory run', () => {
   const env = { ...ENV, REVIEW_MODE: 'advisory' };
 
   it('gives an open item to the next reviewer, and holds the third bucket until the owner answers it', async () => {
-    const project = makeProject({ names: ['Alpha', 'Beta', 'Gamma'], review: {}, scenario: { '1:reviewer': OPEN }, settings: { autonomy: 'full' } });
+    const project = makeProject({ names: ['Alpha', 'Beta', 'Gamma'], review: {}, scenario: { '1:reviewer': OPEN }, settings: { autonomy: 'off' } });
     const held = await project.run({ env });
     assert.equal(held.status, 'stopped', project.output.join('\n'));
     assert.match(held.reason, /^Bucket 3: .*older than one bucket.*only you/);
+    assert.match(read(project, '.claude', 'factory', 'report.md'), /If you are an AI agent .*Do not write the answers file/s);
     const prompt = project.calls().find((call) => call.role === 'reviewer' && String(call.bucket) === '2').prompt;
     assert.match(prompt, /L1 \(bucket 1, not checked\): the app on a real phone/);
     assert.match(read(project, '.claude', 'factory', 'pr-2.md'), /Carried forward L1 \(bucket 1, not checked\)/);
@@ -35,7 +36,17 @@ describe('the carry-forward ledger in the factory run', () => {
     const done = await project.run({ env });
     assert.equal(done.status, 'done', project.output.join('\n'));
     assert.equal(git(project.root, 'log', '--format=%s', '-1'), 'Gamma (factory bucket 3)');
-    assert.match(read(project, '.claude', 'factory', 'ledger.md'), /\| L1 \| 1 \| not checked \| accepted \|/);
+    assert.match(read(project, '.claude', 'factory', 'ledger.md'), /\| L1 \| 1 \| not checked \| accepted \(by an answers file\) \|/);
+  });
+
+  it('with full autonomy keeps an old "not checked" item open and lists it, instead of waiting for an answer', async () => {
+    const project = makeProject({ names: ['Alpha', 'Beta', 'Gamma'], review: {}, scenario: { '1:reviewer': OPEN }, settings: { autonomy: 'full' } });
+    const result = await project.run({ env });
+    assert.equal(result.status, 'done', project.output.join('\n'));
+    assert.equal(git(project.root, 'log', '--format=%s', '-1'), 'Gamma (factory bucket 3)');
+    assert.match(project.output.join('\n'), /Bucket 3: 1 older open item\(s\) are kept open by the autonomy rule, not answered by anyone/);
+    assert.match(read(project, '.claude', 'factory', 'ledger.md'), /\| L1 \| 1 \| not checked \| open \(kept by the autonomy rule: yours to decide at the end\) \|/);
+    assert.match(read(project, '.claude', 'factory', 'pr-3.md'), /Carried forward L1 .*kept open by the autonomy rule/);
   });
 
   it('lets the run go on when the next reviewer closes the item', async () => {
@@ -43,6 +54,23 @@ describe('the carry-forward ledger in the factory run', () => {
     const result = await project.run({ env });
     assert.equal(result.status, 'done', project.output.join('\n'));
     assert.match(read(project, '.claude', 'factory', 'ledger.md'), /\| L1 \| 1 \| not checked \| closed in bucket 2 \|/);
+  });
+});
+
+describe('the plan lines are checked before the first bucket is built', () => {
+  it('stops at the start on a "Design images:" sentence in a later bucket, names every faulty bucket and builds nothing', async () => {
+    const project = makeProject({ names: ['Alpha', 'Beta', 'Gamma'] });
+    const file = join(project.root, 'PLAN.md');
+    const after = (text, number, name, line) => text.replace(`- Done when: file ${number}.txt exists (${name}).`, `- Done when: file ${number}.txt exists (${name}).\n${line}`);
+    writeFileSync(file, after(after(readFileSync(file, 'utf8'), 2, 'Beta', '- Design images: (none)'), 3, 'Gamma', '- Design images: (exported by the earlier buckets)'));
+    git(project.root, 'commit', '-q', '-a', '-m', 'plan');
+    const result = await project.run();
+    assert.equal(result.status, 'stopped', project.output.join('\n'));
+    assert.match(result.reason, /^Bucket 2: Design images: "\(none\)" is not "<node id> = <image name>"/);
+    assert.equal(project.allCalls().length, 0, 'no worker was started');
+    const report = readFileSync(join(project.root, '.claude', 'factory', 'report.md'), 'utf8');
+    assert.match(report, /- Bucket 2: .*\n- Bucket 3: /);
+    assert.equal(git(project.root, 'log', '--format=%s', '-1'), 'plan', 'nothing was built');
   });
 });
 
