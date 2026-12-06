@@ -355,7 +355,9 @@ export async function superviseStop({ root, env = process.env, out, result, use,
   } catch {
     // The stop may have left no report.
   }
-  out(`Supervisor ${times + 1} of ${limit > 0 ? limit : 'any number'}: looking into "${String(result.reason).slice(0, 160)}" (${cap > 0 ? `at most ${cap} dollars` : 'no cap of its own'}).`);
+  // A local worker costs no money: the dollar cap is only named for a paid one (and only holds when its command has the flag).
+  const capText = worker.side === 'local' ? 'a local worker, no dollars' : cap > 0 ? `at most ${cap} dollars` : 'no cap of its own';
+  out(`Supervisor ${times + 1} of ${limit > 0 ? limit : 'any number'}: looking into "${String(result.reason).slice(0, 160)}" (${capText}).`);
   const promptFile = writeFactoryText(join(dir, `prompt-${number}.md`), supervisorPrompt({ reason: result.reason, report, root }));
   const given = { ...worker, command: cap > 0 ? withBudgetCap(worker.command, cap) : worker.command };
   const cleanPaths = { mcp: join(root, FACTORY_DIR, 'clean', 'mcp-supervisor.json'), settings: join(root, FACTORY_DIR, 'clean', 'settings-supervisor.json') };
@@ -2009,7 +2011,12 @@ async function run({ root, env, out, pushApproved, sourcesOnly = false, ghComman
     const referenceEnv = { ...process.env, ...env };
     const exportedRefs = await exportDesignReferences({ root, dir: designLine?.dir, blockText: planExcerpt(planText, id), fileKey: state.sources?.fileKey ?? parseSourcesLine(planText)?.fileKey, env: referenceEnv, apiBase: referenceEnv.FIGMA_API_BASE });
     if (!exportedRefs.ok) return stop(`Bucket ${id}: ${exportedRefs.reason}`, '', `What to do next: ${exportedRefs.next}`);
-    if (exportedRefs.created.length) out(`Bucket ${id}: exported ${exportedRefs.created.length} reference image(s) from Figma into ${designLine.dir}: ${exportedRefs.created.join(', ')}.`);
+    if (exportedRefs.created.length) {
+      out(`Bucket ${id}: exported ${exportedRefs.created.length} reference image(s) from Figma into ${designLine.dir}: ${exportedRefs.created.join(', ')}.`);
+      // The script wrote these, not the builder: the handoff need not list them (the Qwen4 run spent a fix call on it).
+      entry.exportedRefs = [...new Set([...(entry.exportedRefs ?? []), ...exportedRefs.created.map((name) => `${designLine.dir}/${name}`.replaceAll('\\', '/'))])];
+      writeState(root, state);
+    }
     const designRefs = designLine ? listImages(join(root, designLine.dir)) : [];
     const designDocs = designLine
       ? [...['README.md'].map((name) => join(root, designLine.dir, name)).filter((file) => existsSync(file)).map((file) => ({ file: `${designLine.dir}/${basename(file)}`, text: readFileSync(file, 'utf8') })), { file: 'PLAN.md', text: planExcerpt(planText, id) }]
@@ -2371,7 +2378,7 @@ async function run({ root, env, out, pushApproved, sourcesOnly = false, ghComman
           git(root, ['checkout', 'HEAD', '--', 'CHANGELOG.md']);
           out(`Bucket ${id}: CHANGELOG.md was changed by a worker; put back to its committed text, because the commit hook writes the entry.`);
         }
-        const verdict = await assess({ limits: orchestrator.limits, ports: orchestrator.ports ?? [], out, root, handoff, agentsText, baseline, planText, id, e2eOn,skip: state.untrackedAtStart ?? [], layoutFailsAtStart: state.layoutFailsAtStart ?? [], only:[...(designLine?.only ?? []), ...parseScreenshotsLine(planExcerpt(planText, id))] });
+        const verdict = await assess({ limits: orchestrator.limits, ports: orchestrator.ports ?? [], out, root, handoff, agentsText, baseline, planText, id, e2eOn, skip: [...(state.untrackedAtStart ?? []), ...(entry.exportedRefs ?? [])], layoutFailsAtStart: state.layoutFailsAtStart ?? [], only:[...(designLine?.only ?? []), ...parseScreenshotsLine(planExcerpt(planText, id))] });
         // The platform is missing (or the e2e command is): nothing a worker can fix, and the build is fine, so the next run
         // checks again from here instead of building the bucket afresh.
         if (verdict.kind === 'halt') return stop(`Bucket ${id}: ${verdict.reason}`, verdict.details, 'What to do next: provide what is named above, then start `node scripts/factory-run.mjs` again. It runs the checks and the end-to-end test of this bucket again; the build is kept.');

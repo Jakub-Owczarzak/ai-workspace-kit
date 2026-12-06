@@ -18,13 +18,13 @@ afterEach(() => {
 });
 
 /** A model server stand-in: answers GET /v1/models with `models` (or never answers when `hang` is set). */
-async function startServer({ models = [], hang = false, status = 200 } = {}) {
+async function startServer({ models = [], hang = false, status = 200, props = null } = {}) {
   const seen = [];
   const server = createServer((request, response) => {
     seen.push({ url: request.url, authorization: request.headers.authorization });
     if (hang) return;
     response.writeHead(status, { 'content-type': 'application/json' });
-    response.end(JSON.stringify({ data: models }));
+    response.end(JSON.stringify(props && request.url === '/props' ? props : { data: models }));
   });
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   cleanups.push(() => {
@@ -57,6 +57,26 @@ describe('local-llm-check', () => {
     assert.equal(server.seen[0].url, '/v1/models');
     assert.equal(server.seen[0].authorization, `Bearer ${KEY}`);
     assert.doesNotMatch(JSON.stringify(result), new RegExp(KEY));
+  });
+
+  it('reads the context from the server\'s /props when the model list does not say, and names one below the minimum', async () => {
+    const server = await startServer({ models: [{ id: 'm/x', loaded: true }], props: { default_generation_settings: { n_ctx: 65536 } } });
+    const result = await checkLocalLlm({ root: makeProject({ baseURL: server.baseURL }), timeoutSeconds: 5, freeMemory: () => null });
+    assert.equal(result.ok, true, JSON.stringify(result));
+    assert.equal(result.servers[0].context, 65536);
+    assert.match(result.notes.join('\n'), /context of 65536 tokens, below 131072/);
+    assert.ok(server.seen.some((item) => item.url === '/props'));
+  });
+
+  it('names little free GPU memory for a server on this machine, and says nothing when it is enough or cannot be read', async () => {
+    const server = await startServer({ models: [{ id: 'm/x', loaded: true, context_length: 204800 }] });
+    const root = makeProject({ baseURL: server.baseURL });
+    const low = await checkLocalLlm({ root, timeoutSeconds: 5, freeMemory: () => [900, 4000] });
+    assert.match(low.notes.join('\n'), /The GPU has 900 MiB free/);
+    assert.equal(low.ok, true, 'a note, not a problem: the run may still go on');
+    for (const free of [() => [4000], () => null, () => []]) {
+      assert.doesNotMatch((await checkLocalLlm({ root, timeoutSeconds: 5, freeMemory: free })).notes.join('\n'), /GPU/);
+    }
   });
 
   it('fails when the model is listed but not loaded', async () => {

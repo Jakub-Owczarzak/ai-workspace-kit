@@ -8,6 +8,7 @@
 // server from OPENCODE_CONFIG and OPENCODE_CONFIG_CONTENT (the worker's "env", else this shell's), and asks the server
 // for its model list (GET <baseURL>/models). The first request after loading a model can be slow, so one request that
 // times out is tried once more. It sends no prompt and never prints the API key.
+import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -16,6 +17,38 @@ import { isLocalWorker, localRunProblems } from './tool-adapters.mjs';
 export const DEFAULT_TIMEOUT_SECONDS = 30;
 // The largest context a builder reached in a measured local run was about 204K tokens.
 export const DEFAULT_MIN_CONTEXT = 131072;
+// Free GPU memory below this (MiB) is named: a larger context, a browser or another app can fill it, and a server that runs out
+// either crashes or spills into system memory and slows to a crawl (the Qwen4 run dipped to 379 MiB free at a 131K context).
+export const GPU_FREE_NOTE_MIB = 1000;
+
+/** Free memory (MiB) of each NVIDIA GPU, or null when nvidia-smi is not there. */
+export function nvidiaFreeMemory() {
+  const run = spawnSync('nvidia-smi', ['--query-gpu=memory.free', '--format=csv,noheader,nounits'], { encoding: 'utf8', timeout: 10000 });
+  if (run.error || run.status !== 0) return null;
+  const values = String(run.stdout).split(/\r?\n/).map((line) => line.trim()).filter(Boolean).map(Number).filter(Number.isFinite);
+  return values.length ? values : null;
+}
+
+const isThisMachine = (baseURL) => {
+  try {
+    return ['localhost', '127.0.0.1', '[::1]', '::1'].includes(new URL(baseURL).hostname);
+  } catch {
+    return false;
+  }
+};
+
+/** llama.cpp's own answer for the context it runs with (GET /props, next to /v1), when /models does not say. */
+async function serverContext({ baseURL, apiKey }, timeoutSeconds, fetchFn) {
+  try {
+    const response = await fetchFn(`${baseURL.replace(/\/+$/, '').replace(/\/v1$/, '')}/props`, { headers: apiKey ? { Authorization: `Bearer ${apiKey}` } : {}, signal: AbortSignal.timeout(Math.min(timeoutSeconds, 10) * 1000) });
+    if (!response.ok) return undefined;
+    const body = await response.json();
+    const context = body?.default_generation_settings?.n_ctx ?? body?.n_ctx;
+    return typeof context === 'number' ? context : undefined;
+  } catch {
+    return undefined;
+  }
+}
 
 function readJson(file) {
   try {
@@ -80,7 +113,7 @@ async function askServer({ baseURL, apiKey }, timeoutSeconds, fetchFn) {
 }
 
 /** The check itself: { ok, problems, notes, servers }. */
-export async function checkLocalLlm({ root, timeoutSeconds = DEFAULT_TIMEOUT_SECONDS, minContext = DEFAULT_MIN_CONTEXT, fetchFn = fetch, env = process.env } = {}) {
+export async function checkLocalLlm({ root, timeoutSeconds = DEFAULT_TIMEOUT_SECONDS, minContext = DEFAULT_MIN_CONTEXT, fetchFn = fetch, env = process.env, freeMemory = nvidiaFreeMemory } = {}) {
   const servers = [];
   const config = readJson(join(root, '.claude', 'orchestrator.json'));
   if (!config) return { ok: false, problems: ['.claude/orchestrator.json is missing or not valid JSON.'], notes: [], servers };
@@ -106,7 +139,8 @@ export async function checkLocalLlm({ root, timeoutSeconds = DEFAULT_TIMEOUT_SEC
       else if (!entry) result.problem = `the server at ${settings.baseURL} does not list the model ${settings.modelId}. It lists: ${answer.models.slice(0, 5).map((item) => item?.id).join(', ') || 'nothing'}.`;
       else if (entry.loaded === false || ['unloaded', 'not_loaded', 'loading'].includes(String(entry.status ?? '').toLowerCase())) result.problem = `the model ${settings.modelId} is listed but not loaded (status ${entry.status ?? 'unknown'}). Load it, then start again.`;
       else {
-        const context = entry.context_length ?? entry.max_context_length;
+        let context = entry.context_length ?? entry.max_context_length;
+        if (typeof context !== 'number') context = await serverContext(settings, timeoutSeconds, fetchFn);
         if (typeof context === 'number') {
           result.context = context;
           if (context < minContext) notes.push(`The server runs the model with a context of ${context} tokens, below ${minContext}; a builder reached about 204000 in a measured local run, so long buckets may compact or fail.`);
@@ -119,6 +153,11 @@ export async function checkLocalLlm({ root, timeoutSeconds = DEFAULT_TIMEOUT_SEC
     asked.get(key).workers.push(name);
   }
   for (const result of servers) if (result.problem) problems.push(`Workers ${result.workers.join(', ')}: ${result.problem}`);
+  // A server on this machine shares its GPU with everything else you run; name it when little is free.
+  if (servers.some((result) => !result.problem && isThisMachine(result.baseURL))) {
+    const free = freeMemory?.();
+    if (free?.length && Math.min(...free) < GPU_FREE_NOTE_MIB) notes.push(`The GPU has ${Math.min(...free)} MiB free. A browser, a larger context or another program can fill it, and then the model server crashes or slows to a crawl. Close what you do not need before a long run.`);
+  }
   return { ok: problems.length === 0, problems, notes, servers };
 }
 

@@ -577,6 +577,21 @@ describe('the design guard in the review loop (scripts/design-guard.mjs)', () =>
         stand.close();
       }
     });
+    it('does not ask the builder to list the images the script itself exported', async () => {
+      const stand = await imageServer();
+      try {
+        const hidden = REF_NAMES.map((name) => `design/home/${name}.png`);
+        const project = designProject({ refs: false, scenario: { '1:builder': { hideFromHandoff: hidden } } });
+        withImageLine(project);
+        await project.run({ env: { ...ENV_DESIGN, FIGMA_TOKEN: 'test-token', FIGMA_API_BASE: stand.base } });
+        const prompts = project.allCalls().map((call) => call.prompt);
+        assert.ok(project.allCalls().some((call) => call.role === 'reviewer'), `the run reached the review: ${project.output.join('\n')}`);
+        assert.ok(!prompts.some((text) => /does not list these changed files/.test(text)), 'no fix call for the exported images');
+      } finally {
+        stand.close();
+      }
+    });
+
     it('stops before any worker, with the fix, when the images are asked for and there is no token', async () => {
       const project = designProject({ refs: false });
       withImageLine(project);

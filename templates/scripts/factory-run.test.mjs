@@ -704,7 +704,7 @@ describe('what stops the run, with a report and nothing committed', () => {
     withSupervisor(free);
     assert.equal((await free.run({ env: { ...ENV, FACTORY_SUPERVISOR_CALLS: '0', FACTORY_SUPERVISOR_BUDGET_USD: '0' } })).status, 'stopped');
     assert.equal(supervisorCalls(free).length, 2);
-    assert.match(free.output.join('\n'), /Supervisor 1 of any number: looking into .* \(no cap of its own\)/);
+    assert.match(free.output.join('\n'), /Supervisor 1 of any number: looking into .* \(a local worker, no dollars\)/);
     assert.match(free.output.join('\n'), /The supervisor already tried this blocker 2 times and it came back: the run stays stopped\./);
     assert.doesNotMatch(free.output.join('\n'), /was already called/);
 
@@ -713,10 +713,12 @@ describe('what stops the run, with a report and nothing committed', () => {
     assert.equal((await off.run({ env: { ...ENV, FACTORY_SUPERVISOR: 'off' } })).status, 'stopped');
     assert.equal(supervisorCalls(off).length, 0, 'factory.supervisor = off');
 
-    const dollars = makeProject({ names: ['Alpha'], scenario });
+    // A paid worker is named with its dollar cap; a local one costs nothing and says so.
+    const dollars = makeProject({ names: ['Alpha'], scenario, worker: { side: 'paid' } });
     withSupervisor(dollars);
     await dollars.run({ env: { ...ENV, FACTORY_SUPERVISOR_CALLS: '1' } });
     assert.match(dollars.output.join('\n'), /\(at most 1\.5 dollars\)/, 'the default cost cap');
+    assert.match(one.output.join('\n'), /Supervisor 1 of 1: looking into .* \(a local worker, no dollars\)/);
   });
   it('moves the stop report of an earlier start aside when the run finishes', async () => {
     const project = makeProject({ names: ['Alpha'], scenario: { '1:builder:1': { handoff: 'blocked', question: 'which colour should the CTA be?' } } });
