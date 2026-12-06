@@ -6,7 +6,8 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
-import { restoreDependencies, savedSourcesText, verifyBy } from './factory-run.mjs';
+import { createServer } from 'node:http';
+import { contextFullWarning, restoreDependencies, savedSourcesText, verifyBy } from './factory-run.mjs';
 import { ENV, git, makeProject } from '../../test-support/factory-run-fixtures.mjs';
 
 // The design values the plan names are read from Figma once, before any bucket (scripts/figma-spec.mjs).
@@ -71,6 +72,35 @@ describe('the plan lines are checked before the first bucket is built', () => {
     const report = readFileSync(join(project.root, '.claude', 'factory', 'report.md'), 'utf8');
     assert.match(report, /- Bucket 2: .*\n- Bucket 3: /);
     assert.equal(git(project.root, 'log', '--format=%s', '-1'), 'plan', 'nothing was built');
+  });
+});
+
+describe('the context of the local model server', () => {
+  it('names 95 percent of the context as the point to warn at', () => {
+    assert.equal(contextFullWarning(65536), 62259);
+    assert.equal(contextFullWarning(131072), 124518);
+  });
+
+  it('a run that must stay local names a server context below the minimum at its start, and a call that filled it', async () => {
+    const server = createServer((request, response) => {
+      response.writeHead(200, { 'content-type': 'application/json' });
+      response.end(JSON.stringify(request.url === '/props' ? { default_generation_settings: { n_ctx: 65536 } } : { data: [{ id: 'm/x', loaded: true }] }));
+    });
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    try {
+      const baseURL = `http://127.0.0.1:${server.address().port}/v1`;
+      const config = JSON.stringify({ model: 'local/m/x', provider: { local: { options: { baseURL }, models: {} } } });
+      const full = JSON.stringify({ type: 'assistant', message: { id: 'm1', usage: { input_tokens: 65000, cache_creation_input_tokens: 0, cache_read_input_tokens: 400, output_tokens: 5 } } });
+      const project = makeProject({ names: ['Alpha'], worker: { env: { OPENCODE_CONFIG_CONTENT: config } }, scenario: { '1:builder': { early: [full] } } });
+      const result = await project.run({ requireLocalWorkers: true });
+      assert.equal(result.status, 'done', project.output.join('\n'));
+      const output = project.output.join('\n');
+      assert.match(output, /Warning: The server runs the model with a context of 65536 tokens, below 131072/);
+      assert.match(output, /Warning: the builder worker of bucket 1 used 65,400 of the server's 65,536 tokens of context/);
+    } finally {
+      server.closeAllConnections();
+      server.close();
+    }
   });
 });
 

@@ -112,9 +112,13 @@ async function askServer({ baseURL, apiKey }, timeoutSeconds, fetchFn) {
   return { error: lastError };
 }
 
-/** The check itself: { ok, problems, notes, servers }. */
+/**
+ * The check itself: { ok, problems, notes, serverNotes, servers }. `serverNotes` are the notes about the running server (its
+ * context, the free GPU memory): a run prints only these when it checks the server itself at its start.
+ */
 export async function checkLocalLlm({ root, timeoutSeconds = DEFAULT_TIMEOUT_SECONDS, minContext = DEFAULT_MIN_CONTEXT, fetchFn = fetch, env = process.env, freeMemory = nvidiaFreeMemory } = {}) {
   const servers = [];
+  const serverNotes = [];
   const config = readJson(join(root, '.claude', 'orchestrator.json'));
   if (!config) return { ok: false, problems: ['.claude/orchestrator.json is missing or not valid JSON.'], notes: [], servers };
   const { problems, notes } = localRunProblems(config);
@@ -143,8 +147,8 @@ export async function checkLocalLlm({ root, timeoutSeconds = DEFAULT_TIMEOUT_SEC
         if (typeof context !== 'number') context = await serverContext(settings, timeoutSeconds, fetchFn);
         if (typeof context === 'number') {
           result.context = context;
-          if (context < minContext) notes.push(`The server runs the model with a context of ${context} tokens, below ${minContext}; a builder reached about 204000 in a measured local run, so long buckets may compact or fail.`);
-          if (typeof settings.configuredContext === 'number' && context < settings.configuredContext) notes.push(`The worker config allows ${settings.configuredContext} tokens, but the server runs ${context}.`);
+          if (context < minContext) serverNotes.push(`The server runs the model with a context of ${context} tokens, below ${minContext}. A builder that fills it keeps cutting its own history and re-reading, and the bucket runs out of time (a server restarted at 65536 did that to a bucket in the Qwen4 run); builders reached 118000 to 204000 when they had room.`);
+          if (typeof settings.configuredContext === 'number' && context < settings.configuredContext) serverNotes.push(`The worker config allows ${settings.configuredContext} tokens, but the server runs ${context}.`);
         }
       }
       asked.set(key, result);
@@ -156,9 +160,9 @@ export async function checkLocalLlm({ root, timeoutSeconds = DEFAULT_TIMEOUT_SEC
   // A server on this machine shares its GPU with everything else you run; name it when little is free.
   if (servers.some((result) => !result.problem && isThisMachine(result.baseURL))) {
     const free = freeMemory?.();
-    if (free?.length && Math.min(...free) < GPU_FREE_NOTE_MIB) notes.push(`The GPU has ${Math.min(...free)} MiB free. A browser, a larger context or another program can fill it, and then the model server crashes or slows to a crawl. Close what you do not need before a long run.`);
+    if (free?.length && Math.min(...free) < GPU_FREE_NOTE_MIB) serverNotes.push(`The GPU has ${Math.min(...free)} MiB free. A browser, a larger context or another program can fill it, and then the model server crashes or slows to a crawl. Close what you do not need before a long run.`);
   }
-  return { ok: problems.length === 0, problems, notes, servers };
+  return { ok: problems.length === 0, problems, notes: [...notes, ...serverNotes], serverNotes, servers };
 }
 
 function parseArgs(argv) {

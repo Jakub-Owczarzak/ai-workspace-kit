@@ -932,6 +932,8 @@ export function cleanStartFor(worker, role, paths, context = {}) {
 // A worker that already holds this many tokens before it has read the task is carrying a lot of baggage: the model re-reads it
 // on every turn. For comparison, a clean start measured 7,359 tokens and a normal start 56,256 (docs/clean-start.md).
 const START_TOKENS_WARNING = 30000;
+/** The context a call must reach, of what the server gives, to be named: 95 percent of it (a call that is cut at the ceiling shows 99). */
+export const contextFullWarning = (available) => Math.floor(available * 0.95);
 
 /** The tokens in the context of the first turn of a Claude stream-json line (the main session only), or null. */
 export function firstTurnTokens(line) {
@@ -1979,6 +1981,22 @@ async function run({ root, env, out, pushApproved, sourcesOnly = false, ghComman
     return { status: 'done', sourcesOnly: true };
   }
 
+  // A run that must stay local asks its own model server once, at the start: a context smaller than the buckets need made a whole
+  // bucket run out of time (the Qwen4 run, restarted at 65536), and nobody reads a check that was not asked for. Notes only; the
+  // skill's own check (local-llm-check.mjs) is the one that stops a run. Skipped when the kit's check is not installed.
+  let serverContext;
+  if (requireLocalWorkers) {
+    try {
+      const { checkLocalLlm } = await import('./local-llm-check.mjs');
+      const check = await checkLocalLlm({ root, env, timeoutSeconds: 15 });
+      for (const note of check.serverNotes ?? []) out(`Warning: ${note}`);
+      const sizes = (check.servers ?? []).map((server) => server.context).filter((value) => typeof value === 'number');
+      if (sizes.length) serverContext = Math.min(...sizes);
+    } catch {
+      // No check, no note.
+    }
+  }
+
   // The "Design images:" line of every pending bucket is checked now, not when the bucket's turn comes: a sentence in place of
   // `<node id> = <image name>` stopped bucket 3 hours into a run, and bucket 7 had the same fault (the Qwen4 run).
   {
@@ -1991,6 +2009,7 @@ async function run({ root, env, out, pushApproved, sourcesOnly = false, ghComman
   const built = [];
   const announced = new Set(); // the roles whose clean start has been announced: once per run each
   const warnedStart = new Set(); // the roles already warned about a large starting context
+  const warnedFull = new Set(); // the bucket and role pairs already warned about a call that filled the server's context
   for (const item of todo) {
     const { id, name } = item;
     const entry = (state.buckets[id] ??= { name, step: 'build', calls: {}, fixRounds: 0 });
@@ -2253,6 +2272,11 @@ async function run({ root, env, out, pushApproved, sourcesOnly = false, ghComman
       if (result.startTokens !== null && result.startTokens > START_TOKENS_WARNING && !warnedStart.has(role)) {
         warnedStart.add(role);
         out(`Warning: the ${role} worker started with ${result.startTokens.toLocaleString('en-US')} tokens of context before it read the task, and the model re-reads that on every turn. See docs/clean-start.md.`);
+      }
+      const reached = contextStats(result.output).maxContext;
+      if (serverContext && reached >= contextFullWarning(serverContext) && !warnedFull.has(`${id}:${role}`)) {
+        warnedFull.add(`${id}:${role}`);
+        out(`Warning: the ${role} worker of bucket ${id} used ${reached.toLocaleString('en-US')} of the server's ${serverContext.toLocaleString('en-US')} tokens of context. A worker that fills it cuts its own history and re-reads the task, and the call runs out of time; start the server with a larger context (--max-seq-length) if the buckets are large.`);
       }
       appendFileSync(join(root, FACTORY_DIR, 'usage.jsonl'), `${JSON.stringify({ at: new Date().toISOString(), bucket: String(id), role, round: number, tool: worker.tool, side: worker.side, exit: result.exit, timedOut: result.timedOut, seconds: result.seconds, promptChars: prompt.length, promptTokens, cleanStart: clean.applied, mcp: clean.mcpServers ?? [], startTokens: result.startTokens, context: contextStats(result.output), usage: parsed.usage })}\n`);
       writeUsage(); // the summary is current after every call, so a run can be watched while it goes
