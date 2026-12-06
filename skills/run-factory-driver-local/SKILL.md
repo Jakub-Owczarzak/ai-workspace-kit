@@ -64,7 +64,8 @@ stop: nothing was pushed. A yes covers that one push: after a CI fix the script 
 The exit code is 0 when every bucket is done and 1 when the run stopped or could not start, but a finished command
 proves nothing by itself. Check:
 
-- the last 30 lines of `.claude/factory/driver-output.txt`: a line `Done: ...` means every bucket is done; a line
+- the last 30 lines of `.claude/factory/run-log.txt` (the script's own copy of its output, always UTF-8; the redirected
+  `driver-output.txt` can come out in another encoding on Windows): a line `Done: ...` means every bucket is done; a line
   starting with `problem:` means it did not start and changed nothing; `Report: ...` means it stopped;
 - `git log --oneline -5` and `git status --short`: one commit per finished bucket, and a clean tree;
 - on a stop, `.claude/factory/report.md`: why it stopped and what the user can do. If a worker call timed out or failed

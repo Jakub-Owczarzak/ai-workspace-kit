@@ -74,6 +74,18 @@ describe('the plan lines are checked before the first bucket is built', () => {
   });
 });
 
+describe('the run log', () => {
+  it('keeps everything the run prints in .claude/factory/run-log.txt as UTF-8, whatever the shell does to its output', async () => {
+    const project = makeProject({ names: ['Alpha'] });
+    const result = await project.run();
+    assert.equal(result.status, 'done', project.output.join('\n'));
+    const bytes = readFileSync(join(project.root, '.claude', 'factory', 'run-log.txt'));
+    assert.notEqual(bytes[0], 0xff, 'not UTF-16');
+    assert.equal(bytes.toString('utf8'), `${project.output.join('\n')}\n`);
+    assert.match(bytes.toString('utf8'), /Bucket 1 Alpha: built and committed/);
+  });
+});
+
 describe('projects on other stacks', () => {
   const restored = (files) => {
     const root = mkdtempSync(join(tmpdir(), 'factory-stack-'));
