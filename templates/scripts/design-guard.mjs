@@ -46,6 +46,28 @@ export function copiedScreenshots(dir, files) {
     .map((group) => `${group.join(', ')} are the same picture under different viewport names. Set each viewport in the e2e test and take its own screenshot; do not copy a file.`);
 }
 
+/**
+ * A picture saved as light and also as dark: usually the test did not switch the theme (a local run's theme-switch test saved
+ * the dark screen under a light name). Said only when the same run does change with the theme elsewhere, so an app without a
+ * dark theme is not nagged. Returns one line for each such picture.
+ */
+export function sameInBothThemes(dir, files) {
+  const groups = new Map();
+  const pairs = new Map(); // name without the theme -> { light, dark } hashes
+  for (const file of [...files].sort()) {
+    const variant = parseVariant(file);
+    if (!variant) continue;
+    const hash = createHash('sha256').update(readFileSync(join(dir, file))).digest('hex');
+    groups.set(hash, [...(groups.get(hash) ?? []), file]);
+    const subject = file.replace(/[-_](?:light|dark)(?=\.\w+$)/i, '').toLowerCase();
+    pairs.set(subject, { ...pairs.get(subject), [variant.theme]: hash });
+  }
+  if (![...pairs.values()].some((pair) => pair.light && pair.dark && pair.light !== pair.dark)) return [];
+  return [...groups.values()]
+    .filter((group) => new Set(group.map((file) => parseVariant(file).theme)).size > 1)
+    .map((group) => `${group.join(', ')} are the same picture, saved as light and as dark.`);
+}
+
 /** The content of one screenshot as a hash: two files with the same one show the same picture. */
 export const shotHash = (file) => createHash('sha256').update(readFileSync(file)).digest('hex');
 

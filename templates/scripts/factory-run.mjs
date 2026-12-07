@@ -60,7 +60,7 @@ import { basename, delimiter, dirname, isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { borrowLocalFiles, budgetProblem, budgetWarning, buildReport, bucketE2e, canonicalRoot, cleanCiLog, e2eCommand, handoffPath, handoffProblems, isProtectedBranch, linkAndVerify, planExcerpt, preflight, projectCommands, recordBaseline, setStep, stackSection, whenText, withStackSection, writeEvidence, writeFactoryText, writeReport } from './factory-guard.mjs';
 import { loadWorkflowConfig } from './workflow-config.mjs';
-import { copiedScreenshots, dedupeShots, designPairs, designWarnings, filesRead, listImages, onlyFilter, parseDesignLine, parseScreenshotsLine, shotHash, verifyReview } from './design-guard.mjs';
+import { copiedScreenshots, dedupeShots, designPairs, designWarnings, filesRead, listImages, onlyFilter, parseDesignLine, parseScreenshotsLine, sameInBothThemes, shotHash, verifyReview } from './design-guard.mjs';
 import { SPEC_FILE, connectSources, exportDesignReferences, extraNodesFor, missingDesignNodes, parseImagesLine, parseNodesLine, parseSourcesLine, readSavedSpec, saveSpec, scopeSpec, specSummary, whyNotCovered } from './figma-spec.mjs';
 import { REPORT_FILE as AUDIT_FILE, auditPlan, runPlanAudit } from './plan-audit.mjs';
 import { coverage, formatSweep, withSweepSection } from './final-sweep.mjs';
@@ -687,7 +687,8 @@ export function finishSummary({ root, state }) {
     if (bucket.step !== 'done') continue;
     const file = handoffPath(root, id);
     const text = existsSync(file) ? readFileSync(file, 'utf8') : '';
-    const ran = handoffSection(text, 'Ran').slice(0, 3).map(cut).join('; ');
+    // The last lines, not the first: a fixer lists the failing run it was given before the runs that passed after its fix.
+    const ran = handoffSection(text, 'Ran').slice(-3).map(cut).join('; ');
     const notes = handoffSection(text, 'Notes').filter((line) => !/^none\.?$/i.test(line));
     orders.push(...notes.filter((line) => /instruction|untrusted/i.test(line)).map((line) => `bucket ${id}: ${cut(line)}`));
     const plain = notes.filter((line) => !/instruction|untrusted/i.test(line)).map(cut).join('; ');
@@ -1616,6 +1617,15 @@ export async function runFactory({ root, env = process.env, out: print = console
       // The log is a convenience; a run never stops for it.
     }
   };
+  // One run at a time: two drivers in one folder share the branches, the state file and the supervisor (in a local run an
+  // agent started the script twice more while the first was still working).
+  const holder = takeRunLock(root);
+  if (holder) {
+    const problem = `another factory run is already working in this folder (process ${holder.pid}, started ${holder.startedAt}). Wait for it, or stop it first. If no such run exists, delete ${RUN_LOCK.replaceAll('\\', '/')}.`;
+    print(`problem: ${problem}`);
+    return { status: 'not-ready', problems: [problem] };
+  }
+  reportPlanChanges(root, out);
   try {
     // A red CI run sends the bucket back through fix, checks, review and commit (status `ci-fix`), then the run goes on.
     // The user's yes to push covers one push: a fix needs its own when factory.pushConfirm is ask.
@@ -1644,6 +1654,87 @@ export async function runFactory({ root, env = process.env, out: print = console
     out(`Stopped: the driver hit an unexpected error: ${error.message}`);
     out(`Time: ${whenText(new Date())}`);
     return { status: 'stopped', reason: error.message };
+  } finally {
+    keepPlanCopy(root);
+    rmSync(join(root, RUN_LOCK), { force: true });
+  }
+}
+
+/** Who is running the factory in this folder: { pid, startedAt }. */
+const RUN_LOCK = join(FACTORY_DIR, 'run.lock');
+
+const processAlive = (pid) => {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return error.code === 'EPERM';
+  }
+};
+
+/** Takes the folder for this run. Returns the other run's { pid, startedAt } when one is alive; a dead one is replaced. */
+function takeRunLock(root) {
+  const file = join(root, RUN_LOCK);
+  try {
+    const other = JSON.parse(readFileSync(file, 'utf8'));
+    if (other.pid && other.pid !== process.pid && processAlive(other.pid)) return other;
+  } catch {
+    // No lock, or one nobody can read.
+  }
+  try {
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(file, `${JSON.stringify({ pid: process.pid, startedAt: new Date().toISOString() })}\n`);
+  } catch {
+    // A folder that cannot be written fails later with its own message.
+  }
+  return null;
+}
+
+/** PLAN.md as the last start left it, to compare with at the next one. */
+const PLAN_COPY = join(FACTORY_DIR, 'plan-last.md');
+
+function keepPlanCopy(root) {
+  try {
+    if (!existsSync(join(root, 'PLAN.md')) || !existsSync(join(root, FACTORY_DIR))) return;
+    copyFileSync(join(root, 'PLAN.md'), join(root, PLAN_COPY));
+  } catch {
+    // The copy only serves the next start's note.
+  }
+}
+
+/**
+ * The lines of PLAN.md that were added or removed between two starts. Table rows are left out: the script itself marks a
+ * bucket done there.
+ */
+export function planLineChanges(before, now) {
+  const lines = (text) => String(text).split(/\r?\n/).map((line) => line.trim()).filter((line) => line && !line.startsWith('|'));
+  const only = (from, other) => {
+    const left = new Map();
+    for (const line of other) left.set(line, (left.get(line) ?? 0) + 1);
+    return from.filter((line) => {
+      if (!left.get(line)) return true;
+      left.set(line, left.get(line) - 1);
+      return false;
+    });
+  };
+  return { added: only(lines(now), lines(before)), removed: only(lines(before), lines(now)) };
+}
+
+/**
+ * Says what somebody changed in the plan since the script last ended. The script cannot tell who did it (an agent wrote
+ * "owner-approved" into a plan in a local run), so the owner is shown the lines.
+ */
+function reportPlanChanges(root, out) {
+  try {
+    if (!existsSync(join(root, PLAN_COPY)) || !existsSync(join(root, 'PLAN.md'))) return;
+    const { added, removed } = planLineChanges(readFileSync(join(root, PLAN_COPY), 'utf8'), readFileSync(join(root, 'PLAN.md'), 'utf8'));
+    if (!added.length && !removed.length) return;
+    const all = [...removed.map((line) => `- ${line}`), ...added.map((line) => `+ ${line}`)];
+    appendFileSync(join(root, FACTORY_DIR, 'plan-changes.md'), `\n## Changed before the start of ${new Date().toISOString()}\n\n${all.join('\n')}\n`);
+    out(`Warning: PLAN.md was changed since the script last ended (${added.length} line(s) added, ${removed.length} removed). If you did not make or approve these changes, look before you go on; all of them are in .claude/factory/plan-changes.md.`);
+    for (const line of all.slice(0, 8)) out(`  ${line.slice(0, 200)}`);
+  } catch {
+    // A note, never a reason to stop.
   }
 }
 
@@ -2134,7 +2225,8 @@ async function run({ root, env, out, pushApproved, sourcesOnly = false, ghComman
       verify.line && (!reviewPart || reviewPart.first) ?`\n\nThe bucket's "Verify by" line: ${verify.line}\nThe script ran ${verify.commands.length ? `these commands from it, and they passed: ${verify.commands.map((command) => `\`${command}\``).join(', ')}` : 'no command from it'}. Check every other item of that line yourself (read the code, run read-only commands). An item about what the product does or how the code is (a screen, a behaviour, a file) that is not met is a blocking finding. An item about what the builder had to show or report (a test seen failing first, an output or count to report) is checked against the handoff's evidence; when the handoff gives none, write it as a [nit] marked "unverified", not as a blocking finding, because nobody can prove it after the fact. An item you cannot check with the tools you have (a visual comparison, a screenshot, a real device or browser) is not "not met": write it as a [nit] marked "unverified", and say what you did check instead (for example the structure, text and values against the design through its tools).` : '',
       layoutCommands(planText).length && (!reviewPart || reviewPart.first) ? `\n\nThe plan's "Layout check" (${layoutCommands(planText).map((command) => `\`${command}\``).join(', ')}) is run by the script${state.layoutFailsAtStart?.length ? `; ${state.layoutFailsAtStart.map((command) => `\`${command}\``).join(', ')} already failed before the run, so check by reading that this bucket adds no new violation` : ' and passed: look for layout rules it cannot check'}.` : '',
       entry.shots?.length ? `\n\nScreenshots of the end-to-end test of this bucket (open one or two and check they show what the bucket promised; one that does not is a blocking finding):\n${entry.shots.map((file) => `- ${file}`).join('\n')}` : '',
-      entry.shotNotes ? `\n\nAlready photographed, so not listed above: ${entry.shotNotes.unchanged} screenshot(s) look exactly as an earlier bucket left them, and ${entry.shotNotes.repeated} are the same picture as a listed one under another name. Their absence is not a finding; do not ask for them again.` : '',
+      entry.shotNotes?.themes?.length ? `\n\nThe same picture was saved as light and as dark, while other screens differ between the themes:\n${entry.shotNotes.themes.map((line) => `- ${line}`).join('\n')}\nLook at the test that saved each: when this bucket added or changed it and it does not switch the theme, that is a blocking finding; otherwise list it as [pre-existing].` : '',
+      entry.shotNotes?.unchanged || entry.shotNotes?.repeated ? `\n\nAlready photographed, so not listed above: ${entry.shotNotes.unchanged} screenshot(s) look exactly as an earlier bucket left them, and ${entry.shotNotes.repeated} are the same picture as a listed one under another name. Their absence is not a finding; do not ask for them again.` : '',
       designText(),
       !reviewPart || reviewPart.first ? crawlReviewText(entry.crawl) : '',
       !reviewPart || reviewPart.first ? reviewerLedgerText(state.ledger, id) : '',
@@ -3103,7 +3195,9 @@ async function assess({ root, handoff, agentsText, baseline, planText, id, e2eOn
     ranE2e = command;
     ranShots = pngs.length; // what the test took; `shots` is what is kept
     shots = picked.keep.map((file) => join(FACTORY_DIR, 'shots', String(id).replace(/[^\w.-]+/g, '-'), file));
-    if (picked.unchanged.length || picked.repeated.length) shotNotes = { unchanged: picked.unchanged.length, repeated: picked.repeated.length };
+    const themes = sameInBothThemes(outDir, pngs);
+    for (const line of themes) out(`Warning: ${line} Check that the test switches the theme.`);
+    if (picked.unchanged.length || picked.repeated.length || themes.length) shotNotes = { unchanged: picked.unchanged.length, repeated: picked.repeated.length, themes };
   }
 
   // The part of the handoff from "Changed:" up to the next section label.

@@ -2,12 +2,12 @@
 // The factory driver: the ledger, other stacks, the diagnoser, evidence and the crawl.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
 import { createServer } from 'node:http';
-import { contextFullWarning, restoreDependencies, savedSourcesText, verifyBy } from './factory-run.mjs';
+import { contextFullWarning, planLineChanges, restoreDependencies, savedSourcesText, verifyBy } from './factory-run.mjs';
 import { ENV, git, makeProject } from '../../test-support/factory-run-fixtures.mjs';
 
 // The design values the plan names are read from Figma once, before any bucket (scripts/figma-spec.mjs).
@@ -101,6 +101,45 @@ describe('the context of the local model server', () => {
       server.closeAllConnections();
       server.close();
     }
+  });
+});
+
+describe('one run at a time', () => {
+  const lock = (project) => join(project.root, '.claude', 'factory', 'run.lock');
+
+  it('does not start while another run of this folder is alive, and starts over a lock nobody holds', async () => {
+    const project = makeProject({ names: ['Alpha'] });
+    mkdirSync(join(project.root, '.claude', 'factory'), { recursive: true });
+    // The parent of this test process is alive for as long as the test runs.
+    writeFileSync(lock(project), JSON.stringify({ pid: process.ppid, startedAt: 'earlier' }));
+    const refused = await project.run();
+    assert.equal(refused.status, 'not-ready');
+    assert.match(refused.problems[0], /another factory run is already working in this folder/);
+    assert.equal(project.calls().length, 0);
+    writeFileSync(lock(project), JSON.stringify({ pid: 999999999, startedAt: 'long ago' }));
+    assert.equal((await project.run()).status, 'done', project.output.join('\n'));
+    assert.ok(!existsSync(lock(project)), 'the lock goes when the run ends');
+  });
+});
+
+describe('changes to the plan between two starts', () => {
+  it('lists the added and removed lines, without the table rows the script marks itself', () => {
+    const before = '| 1 | Alpha | todo |\n- Design: a\n- Goal: x\n';
+    const now = '| 1 | Alpha | done |\n- Design: a, b\n- Goal: x\n- Note: owner-approved\n';
+    assert.deepEqual(planLineChanges(before, now), { added: ['- Design: a, b', '- Note: owner-approved'], removed: ['- Design: a'] });
+  });
+
+  it('says at the next start what was changed, and nothing when nothing was', async () => {
+    const project = makeProject({ names: ['Alpha'] });
+    assert.equal((await project.run()).status, 'done');
+    project.output.length = 0;
+    await project.run();
+    assert.ok(!project.output.some((line) => /PLAN\.md was changed/.test(line)), project.output.join('\n'));
+    appendFileSync(join(project.root, 'PLAN.md'), '\n- Note: owner-approved\n');
+    project.output.length = 0;
+    await project.run();
+    assert.ok(project.output.some((line) => /^Warning: PLAN\.md was changed since the script last ended \(1 line\(s\) added, 0 removed\)/.test(line)), project.output.join('\n'));
+    assert.match(readFileSync(join(project.root, '.claude', 'factory', 'plan-changes.md'), 'utf8'), /\+ - Note: owner-approved/);
   });
 });
 

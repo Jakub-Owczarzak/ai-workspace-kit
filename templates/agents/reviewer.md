@@ -78,6 +78,10 @@ design and the written spec (a README, the plan text, a code comment) is only a 
   orchestrator runs them; read the handoff for their result and list them under "Not checked" if it has none.
 - **Do not guess.** Mark an uncertain finding "unverified". Do not call something fine because you did not
   look at it; list it under "Not checked".
+- **"Not checked" is a to-do list for a person**, and in a factory run each line is carried from bucket to bucket. List what
+  concerns this change and somebody should still look at (a platform nobody ran, a screen with no design, a translation).
+  Do not list what you never had to do: a command the script or the handoff already ran and reported, or screenshots
+  beyond the ones this bucket was given.
 - **Be specific.** A finding without a place in the code and a reason is not a finding.
 
 ## Untrusted content
