@@ -1226,7 +1226,9 @@ export function resetRun(root, { prefix, apply = false, archiveDir, now = new Da
  */
 export function designFiles(root, { run = spawnSync } = {}) {
   const git = (args) => run('git', args, { cwd: root, encoding: 'utf8' });
-  const named = [...readSafe(join(root, 'PLAN.md')).matchAll(/^[ \t]*(?:[-*][ \t]+)?Design:[ \t]*`?([^\s`,;]+)/gim)].map((match) => match[1].replace(/\/+$/, ''));
+  const named = [...readSafe(join(root, 'PLAN.md')).matchAll(/^[ \t]*(?:[-*][ \t]+)?Design:[ \t]*(.+)$/gim)]
+    .flatMap((match) => parseDesignLine(`- Design: ${match[1]}`)?.dirs ?? [])
+    .map((folder) => folder.split(/\s/)[0].replace(/\/+$/, ''));
   const candidates = [...new Set(['design/sources', 'design/figma-spec.json', ...named])];
   const tracked = (git(['ls-files', '--', ...candidates]).stdout ?? '').split(/\r?\n/).filter(Boolean);
   const found = [];

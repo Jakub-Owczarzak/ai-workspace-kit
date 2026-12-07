@@ -336,7 +336,7 @@ export async function fetchReferenceImages({ fileKey, images, token, fetchImpl =
  * line is untouched. Returns { ok: true, created: [names] } or { ok: false, reason, next }; when some nodes fail, the ones that
  * worked are still saved (the next start asks only for the missing ones).
  */
-export async function exportDesignReferences({ root, dir, blockText, fileKey, env = process.env, fetchImpl, apiBase }) {
+export async function exportDesignReferences({ root, dir, dirs = [], blockText, fileKey, env = process.env, fetchImpl, apiBase }) {
   const parsed = parseImagesLine(blockText);
   if (!parsed || parsed.none) return { ok: true, created: [] };
   if (parsed.problems.length) return { ok: false, reason: `Design images: ${parsed.problems[0]}.`, next: 'Fix the "Design images:" line of the bucket (<node id> = <device>-<width>-<theme>, for example 28:11 = mobile-360-dark), then start the script again.' };
@@ -344,7 +344,9 @@ export async function exportDesignReferences({ root, dir, blockText, fileKey, en
   const base = resolve(root);
   const folder = resolve(base, dir);
   if (folder !== base && !folder.startsWith(base + sep)) return { ok: false, reason: `Design images: the folder ${dir} is outside the project.`, next: 'Use a folder inside the project, then start the script again.' };
-  const missing = parsed.images.filter((item) => !existsSync(join(folder, `${item.name}.png`)));
+  // With several folders on the Design line, an image any of them holds is there; a missing one goes into the first.
+  const others = dirs.map((item) => resolve(base, item)).filter((item) => item === base || item.startsWith(base + sep));
+  const missing = parsed.images.filter((item) => ![folder, ...others].some((place) => existsSync(join(place, `${item.name}.png`))));
   if (!missing.length) return { ok: true, created: [] };
   if (!fileKey) return { ok: false, reason: 'Design images: no Figma file is named.', next: 'Add a "- Sources: figma <fileKey> nodes <id>, <id>" line to the plan, or put the images in the folder yourself, then start the script again.' };
   const token = env[TOKEN_ENV];
@@ -509,8 +511,9 @@ export async function designImagesCommand(argv, env = process.env) {
   } catch {
     // No run state yet: the plan's Sources line names the file.
   }
-  const dir = parseDesignLine(block)?.dir;
-  const result = await exportDesignReferences({ root, dir, blockText: block, fileKey, env, apiBase: env.FIGMA_API_BASE });
+  const design = parseDesignLine(block);
+  const dir = design?.dir;
+  const result = await exportDesignReferences({ root, dir, dirs: design?.dirs, blockText: block, fileKey, env, apiBase: env.FIGMA_API_BASE });
   if (!result.ok) {
     console.error(`${result.reason}\nWhat to do next: ${result.next}`);
     return 1;

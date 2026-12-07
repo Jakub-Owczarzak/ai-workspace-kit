@@ -113,14 +113,18 @@ export function onlyFilter(patterns) {
   return (file) => tests.some((test) => test.test(base(file)));
 }
 
-/** The `Design:` line of a bucket block: `- Design: design/home (screenshots: home-*, hero-*)` gives { dir, only }. */
+/**
+ * The `Design:` line of a bucket block: `- Design: design/home (screenshots: home-*, hero-*)` gives { dir, dirs, only }.
+ * Several folders are separated by commas (a bucket that checks the screens of earlier ones); `dir` is the first, the one
+ * exported images go into.
+ */
 export function parseDesignLine(blockText) {
   const line = String(blockText ?? '').split(/\r?\n/).find((item) => /^\s*-\s*Design:/i.test(item));
   if (!line) return null;
   const body = line.replace(/^\s*-\s*Design:\s*/i, '').trim();
   const only = body.match(/\(\s*screenshots?:\s*([^)]*)\)/i);
-  const dir = body.replace(/\(.*$/, '').replace(/[`*]/g, '').trim().replace(/[.;,]+$/, '');
-  return dir ? { dir, only: only ? only[1].split(',').map((item) => item.trim()).filter(Boolean) : [] } : null;
+  const dirs = body.replace(/\(.*$/, '').split(/[,;]/).map((item) => item.replace(/[`*]/g, '').trim().replace(/[.]+$/, '')).filter(Boolean);
+  return dirs.length ? { dir: dirs[0], dirs, only: only ? only[1].split(',').map((item) => item.trim()).filter(Boolean) : [] } : null;
 }
 
 /** The `- Screenshots: a-*, b-*` line of a bucket block: the screenshot name prefixes the bucket owns; `[]` when the line is absent. */
@@ -292,7 +296,7 @@ function parseArgs(argv) {
   for (let index = 1; index < argv.length; index += 1) {
     const flag = argv[index];
     if (flag === '--shots') args.shots = resolve(argv[(index += 1)]);
-    else if (flag === '--refs') args.refs = resolve(argv[(index += 1)]);
+    else if (flag === '--refs') args.refs = argv[(index += 1)].split(',').map((item) => item.trim()).filter(Boolean).map((item) => resolve(item));
     else if (flag === '--review') args.review = argv[(index += 1)] === '-' ? '-' : resolve(argv[index]);
     else if (flag === '--docs') args.docs = argv[(index += 1)].split(',').map((item) => resolve(item.trim())).filter(Boolean);
     else if (flag === '--only') args.only = argv[(index += 1)].split(',').map((item) => item.trim()).filter(Boolean);
@@ -303,13 +307,13 @@ function parseArgs(argv) {
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const args = parseArgs(process.argv.slice(2));
-  if (!['pairs', 'verify'].includes(args.command) || !args.shots || !args.refs || (args.command === 'verify' && !args.review)) {
+  if (!['pairs', 'verify'].includes(args.command) || !args.shots || !args.refs?.length || (args.command === 'verify' && !args.review)) {
     console.error('usage: design-guard.mjs pairs --shots <dir> --refs <dir> [--docs <files>] [--only <prefixes>] [--json] | verify --review <file> --shots <dir> --refs <dir> ...');
     process.exit(2);
   }
   const keep = onlyFilter(args.only);
   const shots = listImages(args.shots).filter(keep);
-  const refs = listImages(args.refs);
+  const refs = args.refs.flatMap((dir) => listImages(dir));
   const docs = args.docs.filter((file) => existsSync(file)).map((file) => ({ file: basename(file), text: readFileSync(file, 'utf8') }));
   const reviewText = args.command === 'verify' ? readFileSync(args.review === '-' ? 0 : args.review, 'utf8') : '';
   const result = args.command === 'verify' ? verifyReview({ reviewText, shots, refs, docs }) : { pairs: designPairs({ shots, refs }), warnings: designWarnings({ docs, refs }), problems: [] };
