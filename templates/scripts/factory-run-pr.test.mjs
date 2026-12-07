@@ -6,8 +6,39 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { dirname, join } from 'node:path';
 import { describe, it } from 'node:test';
-import { contextStats, renderContext, parseArgs, stackSection, withStackSection } from './factory-run.mjs';
+import { capPrBody, contextStats, PR_BODY_LIMIT, pushedSentence, renderContext, parseArgs, stackSection, withStackSection } from './factory-run.mjs';
 import { ENV, git, makeProject } from '../../test-support/factory-run-fixtures.mjs';
+
+describe('the size of a pull request description and the last line of a run', () => {
+  const image = (n) => `![shot ${n}](https://github.com/o/r/blob/abc/shots/bucket-2/home-web-1440-light-${n}.png?raw=true)`;
+
+  it('leaves a short body alone', () => {
+    assert.equal(capPrBody('## Title\n\ntext'), '## Title\n\ntext');
+  });
+
+  it('drops screenshot links from the end until the body fits, says how many, and keeps the text around them', () => {
+    const body = ['## Title', '### Screenshots', '', ...Array.from({ length: 900 }, (_, n) => image(n)), '', '## Known gaps', '- one'].join('\n');
+    assert.ok(body.length > 65536);
+    const cut = capPrBody(body);
+    assert.ok(cut.length <= PR_BODY_LIMIT, String(cut.length));
+    const left = 900 - (cut.match(/^!\[/gm) ?? []).length;
+    assert.match(cut, new RegExp(`_${left} more screenshot\\(s\\) are not listed here`));
+    assert.ok(cut.includes(image(0)), 'the first screenshots stay');
+    assert.match(cut, /## Known gaps\n- one$/, 'the text after the screenshots stays');
+  });
+
+  it('cuts a body that is too long without any screenshot', () => {
+    const cut = capPrBody('x'.repeat(70000));
+    assert.ok(cut.length <= PR_BODY_LIMIT);
+    assert.match(cut, /The description was cut here/);
+  });
+
+  it('does not claim nothing was pushed when the pull requests of the run are on the remote', () => {
+    assert.equal(pushedSentence([], {}), 'Nothing was pushed.');
+    assert.match(pushedSentence([], { prs: { a: {}, b: {} } }), /^Nothing new to push; 2 pull requests of this run are on the remote/);
+    assert.match(pushedSentence(['a'], { prs: { a: {} } }), /^Pushed 1 branch and opened/);
+  });
+});
 
 describe('pr mode: push and pull requests (a stand-in gh, a local bare remote)', () => {
   // The stand-in gh keeps its pull requests in a JSON file outside the project and logs every call.
@@ -83,14 +114,22 @@ process.exit(code);
     assert.equal(project.gh().prs.length, 2, 'no new pull request for a fix');
   });
 
-  it('no checks reported: looks once more, then says there is no CI to watch and finishes', async () => {
-    const project = prProject({ ci: { checks: { 1: ['none', 'none'], 2: ['none', 'none'] } } });
+  it('waits for checks that appear late instead of calling the repository one without CI', async () => {
+    const project = prProject({ ci: { checks: { 1: ['none', 'none', 'pass'] } } });
+    const result = await project.runPr();
+    assert.equal(result.status, 'done', JSON.stringify(result));
+    assert.ok(project.output.some((line) => /factory\/1-alpha: CI is green/.test(line)), project.output.join('\n'));
+    assert.ok(!project.output.some((line) => /no CI checks reported/.test(line)));
+  });
+
+  it('no checks reported: looks a few more times, then says there is no CI to watch and finishes', async () => {
+    const project = prProject({ ci: { checks: { 1: ['none', 'none', 'none', 'none'], 2: ['none', 'none'] } } });
     const result = await project.runPr();
     assert.equal(result.status, 'done', JSON.stringify(result));
     assert.ok(project.output.some((line) => /no CI checks reported/.test(line)));
-    // The wait for checks that have not started is paid once: the first pull request is looked at twice, the next once (the
-    // repository has no CI, so waiting again for each of 12 pull requests would be 12 minutes of nothing).
-    assert.equal(project.gh().calls.filter((call) => call[1] === 'checks').length, 3, 'two looks for the first pull request, one for the next');
+    // The wait for checks that have not started is paid once: the first pull request is looked at four times, the next once (the
+    // repository has no CI, so waiting again for each of 12 pull requests would be 36 minutes of nothing).
+    assert.equal(project.gh().calls.filter((call) => call[1] === 'checks').length, 5, 'four looks for the first pull request, one for the next');
     assert.equal(project.output.filter((line) => /no CI checks reported/.test(line)).length, 2, 'both pull requests are reported as having no CI');
   });
 
