@@ -353,6 +353,26 @@ describe('Verify by and the end-to-end test', () => {
     assert.match(readFileSync(join(project.root, '.claude', 'factory', 'pr-1.md'), 'utf8'), /End-to-end: `node e2e\.mjs` passed; 1 screenshot/, 'the PR text names the command that really ran');
   });
 
+  it('keeps each picture once across buckets, replaces the older one of a screen that changed, and tells the reviewer', async () => {
+    const e2e = "import { existsSync, mkdirSync, writeFileSync } from 'node:fs';\nmkdirSync('e2e-out', { recursive: true });\nwriteFileSync('e2e-out/same.png', 'never changes');\nwriteFileSync('e2e-out/same-again.png', 'never changes');\nwriteFileSync('e2e-out/screen.png', existsSync('2.txt') ? 'after bucket 2' : 'after bucket 1');\n";
+    const project = extend(makeProject({ names: ['Alpha', 'Beta'], review: {} }), { e2e: true });
+    writeFileSync(join(project.root, 'e2e.mjs'), e2e);
+    // `extend` marks only the first bucket for the end-to-end test.
+    writeFileSync(join(project.root, 'PLAN.md'), readFileSync(join(project.root, 'PLAN.md'), 'utf8').replace('- Done when: file 2.txt exists (Beta).', '- Done when: file 2.txt exists (Beta).\n- E2E: yes'));
+    git(project.root, 'add', '-A');
+    git(project.root, 'commit', '-q', '--amend', '--no-edit');
+    const result = await project.run({ env: { ...E2E_ENV, REVIEW_MODE: 'advisory' } });
+    assert.equal(result.status, 'done', project.output.join('\n'));
+    const shots = (id, name) => existsSync(join(project.root, '.claude', 'factory', 'shots', id, name));
+    assert.ok(shots('1', 'same-again.png') && !shots('1', 'same.png'), 'one picture under two names is kept once');
+    assert.ok(shots('2', 'screen.png'), 'the screen bucket 2 changed is kept');
+    assert.ok(!shots('2', 'same-again.png') && !shots('2', 'same.png'), 'an unchanged picture is not taken again');
+    assert.ok(!shots('1', 'screen.png'), 'the older picture of the changed screen is deleted');
+    const reviewer = project.calls().filter((call) => call.role === 'reviewer').at(-1);
+    assert.match(reviewer.prompt, /Already photographed, so not listed above: 2 screenshot\(s\) look exactly as an earlier bucket left them/);
+    assert.match(readFileSync(join(project.root, '.claude', 'factory', 'pr-2.md'), 'utf8'), /1 screenshot\(s\) \(2 unchanged since earlier buckets are not repeated\)/);
+  });
+
   it('sends a failing e2e test to a fixer with its output', async () => {
     const project = extend(makeProject({ names: ['Alpha'], scenario: { '1:builder:1': { writes: { E2E_FAIL: 'x', '1.txt': 'built 1' } }, '1:fixer:1': { removes: ['E2E_FAIL'] } } }), { e2e: true });
     const result = await project.run({ env: E2E_ENV });

@@ -46,6 +46,59 @@ export function copiedScreenshots(dir, files) {
     .map((group) => `${group.join(', ')} are the same picture under different viewport names. Set each viewport in the e2e test and take its own screenshot; do not copy a file.`);
 }
 
+/** The content of one screenshot as a hash: two files with the same one show the same picture. */
+export const shotHash = (file) => createHash('sha256').update(readFileSync(file)).digest('hex');
+
+/**
+ * Which of a bucket's screenshots are worth keeping. The whole end-to-end suite runs for every bucket, so most pictures were
+ * already taken (a local run kept 294 for a bucket that changed 6). Each picture is kept once:
+ *  - `unchanged`: the same picture was already taken by an earlier bucket (`taken` maps a file name to { hash, where });
+ *  - `repeated`: the same picture is in this bucket under another name;
+ *  - a file named like a design reference (`references`) is always kept, and every reference variant keeps a screenshot even
+ *    when it did not change, so the design can still be compared.
+ * Returns { keep: [file], unchanged: [{ file, where }], repeated: [{ file, as }] }, file names sorted.
+ */
+export function dedupeShots({ dir, files, taken = {}, references = [] }) {
+  const named = new Set(references.map((file) => base(file).toLowerCase().replace(IMAGE, '')));
+  const isReference = (file) => named.has(file.toLowerCase().replace(IMAGE, ''));
+  const before = new Map(Object.values(taken).map((item) => [item.hash, item.where]));
+  const hashes = new Map(files.map((file) => [file, shotHash(join(dir, file))]));
+  const kept = new Map(); // hash -> the first file kept with that picture
+  const keep = [];
+  const unchanged = [];
+  const repeated = [];
+  const sorted = [...files].sort((a, b) => Number(isReference(b)) - Number(isReference(a)) || a.localeCompare(b));
+  for (const file of sorted) {
+    const hash = hashes.get(file);
+    if (isReference(file)) {
+      keep.push(file);
+      if (!kept.has(hash)) kept.set(hash, file);
+    } else if (before.has(hash)) unchanged.push({ file, where: before.get(hash) });
+    else if (kept.has(hash)) repeated.push({ file, as: kept.get(hash) });
+    else {
+      keep.push(file);
+      kept.set(hash, file);
+    }
+  }
+  const variantOf = (file) => {
+    const variant = parseVariant(file);
+    return variant && `${pairingViewport(variant.viewport)}|${variant.theme}`;
+  };
+  const wanted = new Set(references.map(variantOf).filter(Boolean));
+  const covered = new Set(keep.map(variantOf).filter(Boolean));
+  const restored = unchanged.filter((item) => wanted.has(variantOf(item.file)) && !covered.has(variantOf(item.file)));
+  for (const item of restored) {
+    if (kept.has(hashes.get(item.file))) continue;
+    keep.push(item.file);
+    kept.set(hashes.get(item.file), item.file);
+  }
+  return {
+    keep: keep.sort(),
+    unchanged: unchanged.filter((item) => !keep.includes(item.file)).sort((a, b) => a.file.localeCompare(b.file)),
+    repeated: repeated.sort((a, b) => a.file.localeCompare(b.file)),
+  };
+}
+
 /** The image files directly inside a folder (sorted full paths); a missing folder has none. */
 export function listImages(dir) {
   if (!dir || !existsSync(dir)) return [];
