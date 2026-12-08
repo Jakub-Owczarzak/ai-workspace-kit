@@ -52,6 +52,10 @@ Keep generated files out of git: add `e2e-out/` to `.gitignore`.
   cannot be done because nothing links to the screen, that is a failing bug, not a reason to use the URL.
 - Each test that shows something new saves a screenshot to `e2e-out/<feature>-<state>.png` (for example
   `login-error.png`). Descriptive names become the alt text in the pull request.
+- **One screenshot per screen state.** A screen is photographed by one test only. Before you add a screenshot, look for
+  one that already shows that state (the same screen, viewport and theme) and rely on it; a second test that passes
+  through the screen asserts and saves nothing. When the screen itself changed, keep its old name, so the new picture
+  replaces the old one instead of sitting beside it.
 - The test-discipline rule applies: never weaken, skip or delete an e2e test to get to green. If a test looks wrong,
   stop and say why.
 
@@ -81,6 +85,11 @@ tell the user where they are. Do not commit screenshots to the feature branch.
 The `run-factory` skill calls this one for buckets marked `E2E: yes` when `tests.e2e` is not `off`. It runs the
 project's e2e command after the unit tests pass, publishes the screenshots, and writes the result into the PR body.
 A red e2e run is handled like any failing check: fix, verify, review, and count an attempt.
+
+The script-driven factory runs the whole suite for every bucket and keeps each picture once: one that looks exactly as an
+earlier bucket left it, or the same under another name, is not kept or published again, and a changed screen replaces the
+older file of that name. It records them in `.claude/factory/shots-seen.json`; delete that file to photograph everything
+anew.
 
 ## Never
 

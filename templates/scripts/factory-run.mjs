@@ -60,7 +60,7 @@ import { basename, delimiter, dirname, isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { borrowLocalFiles, budgetProblem, budgetWarning, buildReport, bucketE2e, canonicalRoot, cleanCiLog, e2eCommand, handoffPath, handoffProblems, isProtectedBranch, linkAndVerify, planExcerpt, preflight, projectCommands, recordBaseline, setStep, stackSection, whenText, withStackSection, writeEvidence, writeFactoryText, writeReport } from './factory-guard.mjs';
 import { loadWorkflowConfig } from './workflow-config.mjs';
-import { copiedScreenshots, designPairs, designWarnings, filesRead, listImages, onlyFilter, parseDesignLine, parseScreenshotsLine, verifyReview } from './design-guard.mjs';
+import { copiedScreenshots, dedupeShots, designPairs, designWarnings, filesRead, listImages, onlyFilter, parseDesignLine, parseScreenshotsLine, shotHash, verifyReview } from './design-guard.mjs';
 import { SPEC_FILE, connectSources, exportDesignReferences, extraNodesFor, missingDesignNodes, parseImagesLine, parseNodesLine, parseSourcesLine, readSavedSpec, saveSpec, scopeSpec, specSummary, whyNotCovered } from './figma-spec.mjs';
 import { REPORT_FILE as AUDIT_FILE, auditPlan, runPlanAudit } from './plan-audit.mjs';
 import { coverage, formatSweep, withSweepSection } from './final-sweep.mjs';
@@ -728,7 +728,7 @@ export function prFacts({ root, state, ids, baseline = {}, agentsText = '', e2eO
     if (ran.length) verification.push(`${label}The script ran ${ran.map((command) => `\`${command}\``).join(', ')} itself after the last change: all passed.`);
     if (bucket.review) verification.push(`${label}${bucket.review.self ? 'Reviewed by the same model command that built it (a self-review).' : `Reviewed by a separate ${bucket.review.tool} worker; no blocking or [bug] finding was left.`}`);
     // The command that really ran (recorded at the time); AGENTS.md may have changed since.
-    if (bucket.shots?.length) verification.push(`${label}End-to-end: \`${bucket.e2eCommand ?? e2eCommand(agentsText) ?? 'the e2e command'}\` passed; ${bucket.shots.length} screenshot(s) in .claude/factory/shots/${id}/ (local, not published).`);
+    if (bucket.shots?.length) verification.push(`${label}End-to-end: \`${bucket.e2eCommand ?? e2eCommand(agentsText) ?? 'the e2e command'}\` passed; ${bucket.shots.length} screenshot(s)${bucket.shotNotes?.unchanged ? ` (${bucket.shotNotes.unchanged} unchanged since earlier buckets are not repeated)` : ''} in .claude/factory/shots/${id}/ (local, not published).`);
     else verification.push(`${label}e2e not run: ${!e2eOn ? 'tests.e2e is off' : bucketE2e(planText, id) ? 'no e2e command was found' : 'the bucket is not marked E2E: yes'}.`);
     const review = bucket.review?.findings && existsSync(bucket.review.findings) ? readFileSync(bucket.review.findings, 'utf8') : '';
     gaps.push(...review.split(/\r?\n/).filter((line) => /^\s*(?:\d+\.|[-*])\s*\[nit\]/i.test(line)).map((line) => `${label}${line.trim().replace(/^(?:\d+\.|[-*])\s*/, '')}`));
@@ -2131,6 +2131,7 @@ async function run({ root, env, out, pushApproved, sourcesOnly = false, ghComman
       verify.line && (!reviewPart || reviewPart.first) ?`\n\nThe bucket's "Verify by" line: ${verify.line}\nThe script ran ${verify.commands.length ? `these commands from it, and they passed: ${verify.commands.map((command) => `\`${command}\``).join(', ')}` : 'no command from it'}. Check every other item of that line yourself (read the code, run read-only commands). An item about what the product does or how the code is (a screen, a behaviour, a file) that is not met is a blocking finding. An item about what the builder had to show or report (a test seen failing first, an output or count to report) is checked against the handoff's evidence; when the handoff gives none, write it as a [nit] marked "unverified", not as a blocking finding, because nobody can prove it after the fact. An item you cannot check with the tools you have (a visual comparison, a screenshot, a real device or browser) is not "not met": write it as a [nit] marked "unverified", and say what you did check instead (for example the structure, text and values against the design through its tools).` : '',
       layoutCommands(planText).length && (!reviewPart || reviewPart.first) ? `\n\nThe plan's "Layout check" (${layoutCommands(planText).map((command) => `\`${command}\``).join(', ')}) is run by the script${state.layoutFailsAtStart?.length ? `; ${state.layoutFailsAtStart.map((command) => `\`${command}\``).join(', ')} already failed before the run, so check by reading that this bucket adds no new violation` : ' and passed: look for layout rules it cannot check'}.` : '',
       entry.shots?.length ? `\n\nScreenshots of the end-to-end test of this bucket (open one or two and check they show what the bucket promised; one that does not is a blocking finding):\n${entry.shots.map((file) => `- ${file}`).join('\n')}` : '',
+      entry.shotNotes ? `\n\nAlready photographed, so not listed above: ${entry.shotNotes.unchanged} screenshot(s) look exactly as an earlier bucket left them, and ${entry.shotNotes.repeated} are the same picture as a listed one under another name. Their absence is not a finding; do not ask for them again.` : '',
       designText(),
       !reviewPart || reviewPart.first ? crawlReviewText(entry.crawl) : '',
       !reviewPart || reviewPart.first ? reviewerLedgerText(state.ledger, id) : '',
@@ -2414,12 +2415,13 @@ async function run({ root, env, out, pushApproved, sourcesOnly = false, ghComman
           git(root, ['checkout', 'HEAD', '--', 'CHANGELOG.md']);
           out(`Bucket ${id}: CHANGELOG.md was changed by a worker; put back to its committed text, because the commit hook writes the entry.`);
         }
-        const verdict = await assess({ limits: orchestrator.limits, ports: orchestrator.ports ?? [], out, root, handoff, agentsText, baseline, planText, id, e2eOn, skip: [...(state.untrackedAtStart ?? []), ...(entry.exportedRefs ?? [])], layoutFailsAtStart: state.layoutFailsAtStart ?? [], only:[...(designLine?.only ?? []), ...parseScreenshotsLine(planExcerpt(planText, id))] });
+        const verdict = await assess({ limits: orchestrator.limits, ports: orchestrator.ports ?? [], out, root, handoff, agentsText, baseline, planText, id, e2eOn, skip: [...(state.untrackedAtStart ?? []), ...(entry.exportedRefs ?? [])], layoutFailsAtStart: state.layoutFailsAtStart ?? [], only:[...(designLine?.only ?? []), ...parseScreenshotsLine(planExcerpt(planText, id))], taken: takenShots(root, entry.branch), references: designRefs, design: Boolean(designLine) });
         // The platform is missing (or the e2e command is): nothing a worker can fix, and the build is fine, so the next run
         // checks again from here instead of building the bucket afresh.
         if (verdict.kind === 'halt') return stop(`Bucket ${id}: ${verdict.reason}`, verdict.details, 'What to do next: provide what is named above, then start `node scripts/factory-run.mjs` again. It runs the checks and the end-to-end test of this bucket again; the build is kept.');
         if (verdict.kind === 'ok') {
           entry.shots = verdict.shots;
+          entry.shotNotes = verdict.shotNotes ?? null;
           entry.e2eCommand = verdict.e2eCommand;
           entry.lastFailure = null;
           // The checks passed: click through the app. What this bucket brought goes to one fixer round; the rest is
@@ -2649,6 +2651,7 @@ async function run({ root, env, out, pushApproved, sourcesOnly = false, ghComman
       if (state.recoveries) state.recoveries = Object.fromEntries(Object.entries(state.recoveries).filter(([key]) => key.startsWith('supervisor')));
       if (entry.ciFix) entry.ciFix = false;
       else entry.commit = git(root, ['rev-parse', '--short', 'HEAD']).stdout.trim();
+      recordShots(root, state, entry);
       writeState(root, state);
       built.push({ id, name, branch: entry.branch });
       out(`Bucket ${id} ${name}: built and committed on ${entry.branch}`);
@@ -2809,6 +2812,7 @@ export function pushAndOpen({ root, state, pre, control, pushApproved, host, out
     }
     let body = item.text;
     // The description is capped once the screenshots are in: GitHub refuses a body over 65,536 characters.
+    const replaced = Object.values(state.buckets).filter((bucket) => bucket.branch === item.branch).reduce((sum, bucket) => sum + (bucket.superseded ?? 0), 0);
     // Screenshots: published to their own branch, linked in the text; without the script they stay local and the text says so.
     for (const shot of item.shots) {
       const dir = join(FACTORY_DIR, 'shots', String(shot.id).replace(/[^\w.-]+/g, '-'));
@@ -2820,6 +2824,7 @@ export function pushAndOpen({ root, state, pre, control, pushApproved, host, out
       if (published.status !== 0) return { stop: { reason: `Publishing the screenshots of ${item.branch} failed.`, details: `${published.stdout ?? ''}${published.stderr ?? ''}` } };
       body = body.replace('(local, not published).', `(published to the screenshots branch; not seen in a browser):\n\n${String(published.stdout).trim()}\n`);
     }
+    if (replaced) body = `${body.replace('(local, not published).', '(none left here).').trimEnd()}\n\n_${replaced} screenshot(s) of this layer were replaced by newer ones in a later layer of the stack._\n`;
     const bodyFile = writeFactoryText(join(root, FACTORY_DIR, `pr-body-${slug(item.branch)}.md`), capPrBody(body));
     const listed = host(['pr', 'list', '--head', item.branch, '--state', 'open', '--json', 'number,url']);
     let existing = null;
@@ -2996,7 +3001,7 @@ export async function watchCi({ root, state, control, host, out, ciWaitMs = 6000
  * The script's own verdict on a bucket after a worker call: `ok`, `blocked` (the worker asked a question), `fix` (send a
  * fixer the text) or `stop` (nothing a worker can fix).
  */
-async function assess({ root, handoff, agentsText, baseline, planText, id, e2eOn, skip = [], only = [], layoutFailsAtStart = [], limits = DEFAULT_LIMITS, ports = [], out = () => {} }) {
+async function assess({ root, handoff, agentsText, baseline, planText, id, e2eOn, skip = [], only = [], taken = {}, references = [], design = false, layoutFailsAtStart = [], limits = DEFAULT_LIMITS, ports = [], out = () => {} }) {
   if (!existsSync(handoff)) return { kind: 'stop', reason: `the worker finished without writing its handoff file (${handoff}).`, details: '' };
   const text = readFileSync(handoff, 'utf8');
   const blocked = text.match(/^Status:\s*blocked:?\s*(.*)$/im);
@@ -3063,6 +3068,7 @@ async function assess({ root, handoff, agentsText, baseline, planText, id, e2eOn
 
   // The end-to-end test, after the unit checks pass, with fresh screenshots kept per bucket.
   let shots = [];
+  let shotNotes = null;
   let ranE2e = null;
   if (e2eRuns) {
     const command = e2eCommand(agentsText);
@@ -3085,11 +3091,16 @@ async function assess({ root, handoff, agentsText, baseline, planText, id, e2eOn
     const pngs = only.length ? everyPng.filter(onlyFilter(only)) : everyPng;
     const copied = copiedScreenshots(outDir, pngs);
     if (copied.length) return finish({ kind: 'fix', summary: 'a screenshot was copied under the name of another viewport', text: copied.join('\n') });
-    if (pngs.length) mkdirSync(shotsDir, { recursive: true });
-    for (const file of pngs) copyFileSync(join(outDir, file), join(shotsDir, file));
+    // Each picture once: not again when an earlier bucket already took it, not twice under two names (see dedupeShots).
+    let picked = dedupeShots({ dir: outDir, files: pngs, taken, references });
+    // A design bucket is compared with something even when none of its screens changed.
+    if (design && !picked.keep.length && pngs.length) picked = dedupeShots({ dir: outDir, files: pngs, references });
+    if (picked.keep.length) mkdirSync(shotsDir, { recursive: true });
+    for (const file of picked.keep) copyFileSync(join(outDir, file), join(shotsDir, file));
     ranE2e = command;
-    ranShots = pngs.length;
-    shots = pngs.map((file) => join(FACTORY_DIR, 'shots', String(id).replace(/[^\w.-]+/g, '-'), file));
+    ranShots = pngs.length; // what the test took; `shots` is what is kept
+    shots = picked.keep.map((file) => join(FACTORY_DIR, 'shots', String(id).replace(/[^\w.-]+/g, '-'), file));
+    if (picked.unchanged.length || picked.repeated.length) shotNotes = { unchanged: picked.unchanged.length, repeated: picked.repeated.length };
   }
 
   // The part of the handoff from "Changed:" up to the next section label.
@@ -3107,7 +3118,53 @@ async function assess({ root, handoff, agentsText, baseline, planText, id, e2eOn
       text: `The handoff file does not list these changed files:\n${unlisted.map((file) => `- ${file}`).join('\n')}\n\nList each one in a Changed line by its full path from the project folder; a short form such as "en.json, pl.json" does not count. If one of them is a change that should not be there, undo it instead. Then write the handoff file again (the whole report).`,
     });
   }
-  return finish({ kind: 'ok', shots, e2eCommand: ranE2e });
+  return finish({ kind: 'ok', shots, shotNotes, e2eCommand: ranE2e });
+}
+
+// ---- Screenshots already taken ---------------------------------------------------------------------------------
+
+/** What was photographed before: file name -> { hash, where: the branch that took it }. Kept between runs. */
+const SHOTS_SEEN = join(FACTORY_DIR, 'shots-seen.json');
+
+function readSeen(root) {
+  try {
+    return JSON.parse(readFileSync(join(root, SHOTS_SEEN), 'utf8')) ?? {};
+  } catch {
+    return {};
+  }
+}
+
+/** The pictures other branches took: a bucket built again (a CI fix) does not count its own. */
+const takenShots = (root, branch) => Object.fromEntries(Object.entries(readSeen(root)).filter(([, item]) => item.where !== branch));
+
+/**
+ * Records the screenshots of a committed bucket. A screen that now looks different replaces the older picture of the same
+ * name: the older file of this run is deleted, and its bucket remembers how many it lost for its pull request text.
+ */
+export function recordShots(root, state, entry) {
+  const seen = readSeen(root);
+  const nameOf = (file) => String(file).split(/[\\/]/).pop();
+  for (const file of entry.shots ?? []) {
+    if (!existsSync(join(root, file))) continue;
+    const name = nameOf(file);
+    const hash = shotHash(join(root, file));
+    const before = seen[name];
+    if (before && before.where !== entry.branch && before.hash !== hash) {
+      for (const bucket of Object.values(state.buckets ?? {})) {
+        if (bucket.branch !== before.where) continue;
+        const old = (bucket.shots ?? []).find((item) => nameOf(item) === name);
+        if (!old) continue;
+        rmSync(join(root, old), { force: true });
+        bucket.shots = bucket.shots.filter((item) => item !== old);
+        bucket.superseded = (bucket.superseded ?? 0) + 1;
+      }
+    }
+    seen[name] = { hash, where: entry.branch };
+  }
+  if (Object.keys(seen).length) {
+    mkdirSync(join(root, FACTORY_DIR), { recursive: true });
+    writeFileSync(join(root, SHOTS_SEEN), `${JSON.stringify(seen, null, 1)}\n`);
+  }
 }
 
 // ---- Command line ----------------------------------------------------------------------------------------------

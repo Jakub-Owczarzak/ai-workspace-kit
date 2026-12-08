@@ -5,7 +5,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { designPairs, designWarnings, falseReferenceClaims, filesRead, listImages, missingComparisons, onlyFilter, parseDesignLine, parseVariant, unreadVariants, verifyReview } from './design-guard.mjs';
+import { dedupeShots, designPairs, designWarnings, falseReferenceClaims, filesRead, listImages, missingComparisons, onlyFilter, parseDesignLine, parseVariant, shotHash, unreadVariants, verifyReview } from './design-guard.mjs';
 
 const SCRIPT = join(dirname(fileURLToPath(import.meta.url)), 'design-guard.mjs');
 const roots = [];
@@ -42,6 +42,30 @@ describe('parseVariant', () => {
     assert.equal(parseVariant('web-dark.png'), null);
     assert.equal(parseVariant('web-1440.png'), null);
     assert.equal(parseVariant('notes.txt'), null);
+  });
+});
+
+describe('dedupeShots', () => {
+  const files = { 'a-web-1440-light.png': 'home', 'b-web-1440-light.png': 'home', 'c-web-1440-light.png': 'dialog', 'old-web-1440-dark.png': 'table' };
+  const names = Object.keys(files);
+
+  it('keeps each picture once and leaves out the ones an earlier bucket already took', () => {
+    const dir = folder(files);
+    const taken = { 'table-web-1440-dark.png': { hash: shotHash(join(dir, 'old-web-1440-dark.png')), where: 'factory/1-alpha' } };
+    const result = dedupeShots({ dir, files: names, taken });
+    assert.deepEqual(result.keep, ['a-web-1440-light.png', 'c-web-1440-light.png']);
+    assert.deepEqual(result.repeated, [{ file: 'b-web-1440-light.png', as: 'a-web-1440-light.png' }]);
+    assert.deepEqual(result.unchanged, [{ file: 'old-web-1440-dark.png', where: 'factory/1-alpha' }]);
+  });
+
+  it('always keeps a screenshot named like a design reference, and one for every reference variant', () => {
+    const dir = folder(files);
+    const taken = Object.fromEntries(names.map((name) => [name, { hash: shotHash(join(dir, name)), where: 'factory/1-alpha' }]));
+    const named = dedupeShots({ dir, files: names, taken, references: ['design/x/c-web-1440-light.png'] });
+    assert.deepEqual(named.keep, ['c-web-1440-light.png']);
+    const variant = dedupeShots({ dir, files: names, taken, references: ['design/x/web-1440-dark.png'] });
+    assert.deepEqual(variant.keep, ['old-web-1440-dark.png'], 'the unchanged screen is the only one of the reference variant');
+    assert.ok(!variant.unchanged.some((item) => item.file === 'old-web-1440-dark.png'));
   });
 });
 
