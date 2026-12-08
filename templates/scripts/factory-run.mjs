@@ -2732,7 +2732,7 @@ async function run({ root, env, out, pushApproved, sourcesOnly = false, ghComman
   const summary = finishSummary({ root, state });
   writeFactoryText(join(root, FACTORY_DIR, 'summary.md'), `${summary}\n`);
   out(`\n${summary}\n`);
-  out(`Done: ${built.map((item) => `${item.id} ${item.name}`).join(', ') || 'nothing new'}. ${pushed.length ? `Pushed ${pushed.length} branch${pushed.length === 1 ? '' : 'es'} and opened or updated their pull requests; nothing was merged.` : 'Nothing was pushed.'}`);
+  out(`Done: ${built.map((item) => `${item.id} ${item.name}`).join(', ') || 'nothing new'}. ${pushedSentence(pushed, state)}`);
   return { status: 'done', built, pushed };
 }
 
@@ -2808,6 +2808,7 @@ export function pushAndOpen({ root, state, pre, control, pushApproved, host, out
       continue;
     }
     let body = item.text;
+    // The description is capped once the screenshots are in: GitHub refuses a body over 65,536 characters.
     // Screenshots: published to their own branch, linked in the text; without the script they stay local and the text says so.
     for (const shot of item.shots) {
       const dir = join(FACTORY_DIR, 'shots', String(shot.id).replace(/[^\w.-]+/g, '-'));
@@ -2819,7 +2820,7 @@ export function pushAndOpen({ root, state, pre, control, pushApproved, host, out
       if (published.status !== 0) return { stop: { reason: `Publishing the screenshots of ${item.branch} failed.`, details: `${published.stdout ?? ''}${published.stderr ?? ''}` } };
       body = body.replace('(local, not published).', `(published to the screenshots branch; not seen in a browser):\n\n${String(published.stdout).trim()}\n`);
     }
-    const bodyFile = writeFactoryText(join(root, FACTORY_DIR, `pr-body-${slug(item.branch)}.md`), body);
+    const bodyFile = writeFactoryText(join(root, FACTORY_DIR, `pr-body-${slug(item.branch)}.md`), capPrBody(body));
     const listed = host(['pr', 'list', '--head', item.branch, '--state', 'open', '--json', 'number,url']);
     let existing = null;
     try {
@@ -2842,6 +2843,41 @@ export function pushAndOpen({ root, state, pre, control, pushApproved, host, out
   }
   const stacked = stackPass({ root, state, plan, host, out, start: target });
   return { pushed, unstacked: unstackedOf(control, stacked) };
+}
+
+/**
+ * The longest description a pull request is opened with. GitHub refuses one over 65,536 characters (294 screenshot links did
+ * that in a local run); the rest of the room is for the Stack section added afterwards.
+ */
+export const PR_BODY_LIMIT = 60000;
+
+/** The body cut to the limit: screenshot links go first, from the last one, and the body says how many were left out. */
+export function capPrBody(body, limit = PR_BODY_LIMIT) {
+  const text = String(body);
+  if (text.length <= limit) return text;
+  const lines = text.split('\n');
+  const note = (count) => `_${count} more screenshot(s) are not listed here (a pull request description has a size limit); they are on the screenshots branch._`;
+  let length = text.length + note(99999).length + 2;
+  let removed = 0;
+  let last = -1;
+  for (let index = lines.length - 1; index >= 0 && length > limit; index -= 1) {
+    if (!/^!\[[^\]]*\]\([^)]*\)\s*$/.test(lines[index])) continue;
+    length -= lines[index].length + 1;
+    lines.splice(index, 1);
+    removed += 1;
+    last = index;
+  }
+  if (removed) lines.splice(last, 0, note(removed));
+  const cut = lines.join('\n');
+  const tail = '\n\n_The description was cut here: it is longer than a pull request allows._\n';
+  return cut.length <= limit ? cut : `${cut.slice(0, limit - tail.length)}${tail}`;
+}
+
+/** What the last line of a run says about the remote: a run that pushed nothing new may still have open pull requests. */
+export function pushedSentence(pushed, state) {
+  if (pushed.length) return `Pushed ${pushed.length} branch${pushed.length === 1 ? '' : 'es'} and opened or updated their pull requests; nothing was merged.`;
+  const open = Object.keys(state.prs ?? {}).length;
+  return open ? `Nothing new to push; ${open} pull request${open === 1 ? ' of this run is' : 's of this run are'} on the remote, and nothing was merged.` : 'Nothing was pushed.';
 }
 
 /** The failed stack of a run whose layout asks for one, or null. */
@@ -2894,9 +2930,12 @@ function stackPass({ root, state, plan, host, out, start }) {
 // contributor's workflow): no fixer can do that.
 const OUTSIDE_APPROVAL = /waiting for (?:an? )?approval|requires? approval|approval (?:is )?required|awaiting approval|review deployments/i;
 
+/** How many times, `ciWaitMs` apart, the first pull request without checks is looked at again before the repository has none. */
+export const CI_APPEAR_LOOKS = 3;
+
 /**
  * Watches the CI of every pull request, bottom up, with `gh pr checks --watch`, judged by the exit code. No checks: wait
- * once (`ciWaitMs`) and look again; still none means there is no CI to watch. Red: count one attempt for that branch
+ * `ciWaitMs` and look again, CI_APPEAR_LOOKS times; still none means there is no CI to watch. Red: count one attempt for that branch
  * (cap: factory.ciFixAttempts; 0 = report only), read the failed log (`gh run view <id> --log-failed`, cleaned) and return
  * `{ fix: { branch, text } }` for the lowest red layer. Returns `{}` when everything is green or has no CI, or `{ stop }`.
  */
@@ -2912,7 +2951,8 @@ export async function watchCi({ root, state, control, host, out, ciWaitMs = 6000
   for (const branch of order) {
     const { number, url } = state.prs[branch];
     let result = host(['pr', 'checks', String(number), '--watch', '--interval', '10'], ciTimeoutMs);
-    if (noChecks(result) && !noCiSeen) {
+    // Checks can take minutes to appear after the first push (a new pull request into the default branch did in a local run).
+    for (let look = 0; look < CI_APPEAR_LOOKS && noChecks(result) && !noCiSeen; look += 1) {
       await new Promise((resolve) => { setTimeout(resolve, ciWaitMs); });
       result = host(['pr', 'checks', String(number), '--watch', '--interval', '10'], ciTimeoutMs);
     }
