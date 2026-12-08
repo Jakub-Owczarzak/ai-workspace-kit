@@ -83,6 +83,14 @@ for the chosen profile.
    on the deny list, so it belongs in a project and a folder the user is willing to let a run change. On a yes, set the
    top-level key `"autonomy": "full"` in `.claude/orchestrator.json` (add the key to the file when it exists; when it does
    not exist yet, tell the user to add the key when the file is created); on a no leave it out (the same as `"off"`).
+   **If the script-driven factory is wanted** (`factory-driver`, `skill.run-factory-driver` or
+   `skill.run-factory-driver-local`), ask **who does each job**, because chatting with a tool does not make the factory
+   use it: "Which tool and model build, which review, and which supervise?" Offer the chosen tools; recommend a
+   reviewer that differs from the builder where there is one, and say when it is the same (a self-review). Say which
+   answers cost money (Claude Code is paid; a local model through OpenCode is not) and, for OpenCode, ask for the model
+   as `<provider>/<model>` (`opencode models` lists them). For local workers enable `skill.run-factory-driver-local`,
+   not `factory-driver-claude-config`. Keep the answers for Step 4, which writes them. Codex, Cursor and Cline cannot
+   be set up by the script yet: say so, and that their worker entry is written by hand and is untested.
    On a no to the factory question, install no factory piece; running
    this setup again adds it later.
 2. **Round 2: strictness.** List the controls (the catalog entries of kind `control`) with the profile's defaults
@@ -117,6 +125,14 @@ If the user says "you decide", use the defaults and list them as assumptions in 
    that the report listed as skipped, after you showed the difference.
 
 ## Step 4: finish what the program reports as MANUAL
+
+**Workers of the script-driven factory**, when it was installed: write the answers of Round 1b with
+`node scripts/factory-workers.mjs --builder <worker> --reviewer <worker> --supervisor <worker>` (add
+`--autonomy full` on a yes to autonomous mode). A `<worker>` is `claude`, `claude:<model>` or
+`opencode:<provider>/<model>`; the script's header lists the other options, such as `--opencode-config <path>`. Run it
+with `--dry-run` first and show the result. An existing `.claude/orchestrator.json` is changed only with `--replace`,
+and only after the user said yes to replacing their workers. For a local setup then run
+`node scripts/local-llm-check.mjs` and show its lines.
 
 Read the `WARNING` lines first. A warning about older kit scripts means newer scripts may silently do nothing:
 show the user the difference (`diff` each listed script against `<KIT>/templates/scripts/`), and only after they

@@ -59,7 +59,8 @@ outside approval, or a restack merge conflicts.
 The exit code is 0 when every bucket is done and 1 when the run stopped or could not start, but a finished command
 proves nothing by itself. Check:
 
-- the last 30 lines of `.claude/factory/driver-output.txt`: a line `Done: ...` means every bucket is done; a line
+- the last 30 lines of `.claude/factory/run-log.txt` (the script's own copy of its output, always UTF-8; the redirected
+  `driver-output.txt` can come out in another encoding on Windows): a line `Done: ...` means every bucket is done; a line
   starting with `problem:` means it did not start and changed nothing; `Report: ...` means it stopped;
 - `git log --oneline -5` and `git status --short`: one commit per finished bucket, and a clean tree;
 - on a stop, `.claude/factory/report.md`: why it stopped and what the user can do.
@@ -100,4 +101,8 @@ After a finished run, `.claude/factory/summary.md` holds the script's own summar
 - Never push, open a pull request, merge, deploy, switch branches or reset anything yourself. Never add
   `--push-approved` without the user's clear yes in this conversation.
 - Never change `.claude/orchestrator.json`, `.claude/workflow.json` or a worker's budget to make a run go through.
+- Never write a file in `.claude/factory/answers/`, and never answer a ledger item, a design question or any other stop
+  that says only the owner can go on. The script cannot tell who wrote the file, so an answer written by an agent
+  looks like the owner's. On such a stop show the user its lines word for word and wait for their reply in this
+  conversation; do not start the script again before it, not even in a scheduled check.
 - Never start `/wk-run-factory` on your own after this run.

@@ -81,6 +81,9 @@ in the order they build on each other, and keep work that does not build on the 
 plan gets its own stack. GitHub's documentation on stacked pull requests:
 https://docs.github.com/en/pull-requests/reference/stacked-pull-requests
 
+**Planning ends with the plan.** Never start the factory yourself, not even when the plan was written for it: tell the
+user which command starts it and stop. Starting it spends money or machine time and may push branches, so it is theirs.
+
 ## Phase 4 — Per-bucket loop
 
 For the current bucket, present a plan **before doing it**:
@@ -122,6 +125,19 @@ number from those files; the order is saved values, then the reference images, t
 or a spacing from memory or from a README into the plan. While you plan, check that the connection is possible (the token is
 set, or the server is logged in for the worker tool) and say in the plan if it is not: a missing login is the one thing that
 stops a run before it starts.
+
+**When the workers run on a local model** (`node scripts/factory-workers.mjs` set local workers, or `.claude/orchestrator.json`
+has `"side": "local"` ones), the context window is the scarce thing, and the plan has to fit it:
+- Read the design one node at a time (the page's `get_metadata` first, then `get_design_context` for the frame you are
+  planning), never a whole page in one call: in a measured run one whole-page read filled a 131K window and the planner had to
+  start over.
+- Size each bucket to what one builder can hold, about 100K tokens of reading and writing. A bucket with many numbered
+  steps and many design nodes is split before the run, because a builder that runs out of time or room costs more than two
+  small buckets.
+- Write every technical line in its exact form. `Design images:` holds `<node id> = <name>` pairs and nothing else, never a
+  sentence; the factory checks the line of every bucket when it starts, and a sentence there stops the run. A bucket that
+  exports nothing of its own (a sweep that pairs the images other buckets exported) leaves the line out, or writes
+  `Design images: none`; put the explanation in another line, such as `Goal:`.
 
 Check the plan twice before presenting it: could an engineer who has never seen this conversation implement the change from the plan alone? And, for a plan of code work, is it shorter than the code it describes? (A plan longer than the code has written the code.)
 

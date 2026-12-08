@@ -58,13 +58,14 @@ import { spawn, spawnSync } from 'node:child_process';
 import { appendFileSync, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { basename, delimiter, dirname, isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { borrowLocalFiles, budgetProblem, budgetWarning, buildReport, bucketE2e, canonicalRoot, cleanCiLog, e2eCommand, handoffPath, handoffProblems, isProtectedBranch, planExcerpt, preflight, projectCommands, recordBaseline, setStep, stackSection, whenText, withStackSection, writeEvidence, writeFactoryText, writeReport } from './factory-guard.mjs';
+import { borrowLocalFiles, budgetProblem, budgetWarning, buildReport, bucketE2e, canonicalRoot, cleanCiLog, e2eCommand, handoffPath, handoffProblems, isProtectedBranch, linkAndVerify, planExcerpt, preflight, projectCommands, recordBaseline, setStep, stackSection, whenText, withStackSection, writeEvidence, writeFactoryText, writeReport } from './factory-guard.mjs';
 import { loadWorkflowConfig } from './workflow-config.mjs';
 import { copiedScreenshots, designPairs, designWarnings, filesRead, listImages, onlyFilter, parseDesignLine, parseScreenshotsLine, verifyReview } from './design-guard.mjs';
-import { SPEC_FILE, connectSources, exportDesignReferences, extraNodesFor, missingDesignNodes, parseNodesLine, parseSourcesLine, readSavedSpec, saveSpec, scopeSpec, specSummary, whyNotCovered } from './figma-spec.mjs';
+import { SPEC_FILE, connectSources, exportDesignReferences, extraNodesFor, missingDesignNodes, parseImagesLine, parseNodesLine, parseSourcesLine, readSavedSpec, saveSpec, scopeSpec, specSummary, whyNotCovered } from './figma-spec.mjs';
 import { REPORT_FILE as AUDIT_FILE, auditPlan, runPlanAudit } from './plan-audit.mjs';
 import { coverage, formatSweep, withSweepSection } from './final-sweep.mjs';
 import { planPatch, restoreOutside, snapshotTree } from './supervisor-guard.mjs';
+import { adapterFor, featureNotices, localRunProblems, openCodeStart, parseOpenCodeEvents, toolKind } from './tool-adapters.mjs';
 import { carriedLines,describeItem, openLines, renderLedger, reviewerLedgerText, updateLedger } from './factory-ledger.mjs';
 import { WORKER_DENY, deniedBy, makeAutonomous, usageLimitIn, usageLimitStop } from './autonomy.mjs';
 import { DIAGNOSER_RULES, diagnoserTask, diagnoserWorker, withDiagnosis } from './diagnoser.mjs';
@@ -295,7 +296,7 @@ export function supervisorPrompt({ reason, report, root }) {
     '',
     '## A technical line of the plan',
     '',
-    'When the stop comes from a wrong technical line of PLAN.md and a sentence of the plan itself (a bucket\'s "Done when", the Decision policy) already settles the right value, you may correct it. Only these lines: `Screenshots:`, `Design:`, `Design images:`, `Design nodes:`, `Sources:` and `E2E:`. Never remove one, never switch end-to-end tests off, and never touch a goal, a step, "Done when" or anything settled by the owner. Quote the sentence word for word on its own line, `Plan rule: "<the sentence>"`, and end with `Status: patched the plan: <what you changed and why>`. Anything else in PLAN.md is put back.',
+    'When the stop comes from a wrong technical line of PLAN.md and a sentence of the plan itself (a bucket\'s "Done when", the Decision policy) already settles the right value, you may correct it. Only these lines: `Screenshots:`, `Design:`, `Design images:`, `Design nodes:`, `Sources:` and `E2E:`. Never remove one, never switch end-to-end tests off, and never touch a goal, a step, "Done when" or anything settled by the owner. When the same fault is in the same kind of line of another bucket (the stop names one bucket; the plan may hold the same mistake in others), correct every one of them in this call and name each in your status. Quote the sentence word for word on its own line, `Plan rule: "<the sentence>"`, and end with `Status: patched the plan: <what you changed and why>`. Anything else in PLAN.md is put back.',
     '',
     '## How to finish',
     '',
@@ -354,11 +355,13 @@ export async function superviseStop({ root, env = process.env, out, result, use,
   } catch {
     // The stop may have left no report.
   }
-  out(`Supervisor ${times + 1} of ${limit > 0 ? limit : 'any number'}: looking into "${String(result.reason).slice(0, 160)}" (${cap > 0 ? `at most ${cap} dollars` : 'no cap of its own'}).`);
+  // A local worker costs no money: the dollar cap is only named for a paid one (and only holds when its command has the flag).
+  const capText = worker.side === 'local' ? 'a local worker, no dollars' : cap > 0 ? `at most ${cap} dollars` : 'no cap of its own';
+  out(`Supervisor ${times + 1} of ${limit > 0 ? limit : 'any number'}: looking into "${String(result.reason).slice(0, 160)}" (${capText}).`);
   const promptFile = writeFactoryText(join(dir, `prompt-${number}.md`), supervisorPrompt({ reason: result.reason, report, root }));
   const given = { ...worker, command: cap > 0 ? withBudgetCap(worker.command, cap) : worker.command };
   const cleanPaths = { mcp: join(root, FACTORY_DIR, 'clean', 'mcp-supervisor.json'), settings: join(root, FACTORY_DIR, 'clean', 'settings-supervisor.json') };
-  const clean = cleanStartFor(given, 'fixer', cleanPaths);
+  const clean = cleanStartFor(given, 'fixer', cleanPaths, { root });
   for (const [key, text] of Object.entries(clean.files)) writeFactoryText(cleanPaths[key], key === 'settings' ? supervisorSettings(text) : text);
   // What it may not change is also checked afterwards: not every tool honours permission rules, and a shell command can get round them.
   const planFile = join(root, 'PLAN.md');
@@ -367,7 +370,7 @@ export async function superviseStop({ root, env = process.env, out, result, use,
   const before = snapshotTree(root);
   const values = { '{prompt_file}': promptFile, '{handoff}': '', '{bucket}': 'supervisor', '{role}': 'supervisor', '{cwd}': root };
   const args = clean.command.map((part) => Object.entries(values).reduce((text, [key, value]) => text.replaceAll(key, value), part));
-  const outcome = await runWorker({ root, args, timeoutSeconds: given.timeoutSeconds, env: { ...clean.env, ...given.env }, maxOutputChars: orchestrator.limits.maxOutputChars });
+  const outcome = await runWorker({ root, args, timeoutSeconds: given.timeoutSeconds, env: { ...clean.env, ...given.env, ...clean.override }, maxOutputChars: orchestrator.limits.maxOutputChars });
   writeFactoryText(join(dir, `log-${number}.log`), outcome.output);
   const parsed = parseWorkerOutput(outcome.output);
   appendFileSync(join(root, FACTORY_DIR, 'usage.jsonl'), `${JSON.stringify({ at: new Date().toISOString(), bucket: 'supervisor', role: 'supervisor', round: number, tool: given.tool, side: given.side, exit: outcome.exit, timedOut: outcome.timedOut, seconds: outcome.seconds, cleanStart: clean.applied, usage: parsed.usage })}\n`);
@@ -837,7 +840,7 @@ export function loadOrchestratorConfig(root) {
   // and started after the worker is stopped.
   const ports = data?.ports ?? [];
   if (!Array.isArray(ports) || !ports.every((port) => Number.isInteger(port) && port > 0 && port < 65536)) problems.push('.claude/orchestrator.json, "ports" must be a list of port numbers, like [4173].');
-  return { workers, limits, ports: Array.isArray(ports) ? ports.filter(Number.isInteger) : [], autonomy: autonomy === 'full' ? 'full' : 'off',carryLocalFiles: data?.carryLocalFiles === true, commitDesignSources: data?.commitDesignSources === true, sourcesVia: sourcesVia === 'rest' ? 'rest' : 'mcp', reuseSources: data?.reuseSources !== false, supervisor: data?.supervisor !== false, crawl: data?.crawl,budgetUsd: Number(budgetUsd) > 0 ? Number(budgetUsd) : null, problems };
+  return { workers, limits, ports: Array.isArray(ports) ? ports.filter(Number.isInteger) : [], autonomy: autonomy === 'full' ? 'full' : 'off',carryLocalFiles: data?.carryLocalFiles === true, commitDesignSources: data?.commitDesignSources === true, sourcesVia: sourcesVia === 'rest' ? 'rest' : 'mcp', reuseSources: data?.reuseSources !== false, supervisor: data?.supervisor !== false, allowPaidWorkers: Array.isArray(data?.allowPaidWorkers) ? data.allowPaidWorkers : [], crawl: data?.crawl,budgetUsd: Number(budgetUsd) > 0 ? Number(budgetUsd) : null, problems };
 }
 
 // ---- Clean start -----------------------------------------------------------------------------------------------
@@ -853,7 +856,7 @@ const CLEAN_FILES = { mcp: '{"mcpServers":{}}\n', settings: '{"disableClaudeAiCo
 const CLEAN_TOOLS = { reviewer: 'Bash,Read,Glob,Grep', other: 'Bash,Read,Write,Edit,MultiEdit,Glob,Grep' };
 
 const hasFlag = (command, flag) => command.some((part) => part === flag || part.startsWith(`${flag}=`));
-const isClaudeWorker = (worker) => worker.tool === 'claude' || /^claude(\.exe|\.cmd)?$/i.test(String(worker.command[0]).split(/[\\/]/).pop());
+const isClaudeWorker = (worker) => toolKind(worker) === 'claude';
 const isPlainObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
 // `cleanStart` is true, false, or `{ model?, mcp? }`; `mcp` names the MCP servers this worker may use, in the usual
 // `mcpServers` shape ({ "figma": { "type": "http", "url": "..." } }).
@@ -867,8 +870,10 @@ const isCleanStartSetting = (value) => value === undefined || typeof value === '
  * `paths` says where the two small config files go (`mcp`, `settings`); `files` holds their text, only for the ones the
  * command now refers to. `notes` says in words what was changed (nothing for what the user already set).
  */
-export function cleanStartFor(worker, role, paths) {
+export function cleanStartFor(worker, role, paths, context = {}) {
   const unchanged = { command: worker.command, env: {}, files: {}, notes: [], applied: false };
+  // OpenCode has its own settings, and its restrictions hold with or without a clean start (scripts/tool-adapters.mjs).
+  if (toolKind(worker) === 'opencode') return openCodeStart(worker, READ_ONLY_ROLES.has(role), context);
   if (worker.cleanStart === false) return unchanged;
   if (!isClaudeWorker(worker)) {
     return worker.cleanStart === undefined ? unchanged : { ...unchanged, notes: [`no clean start adapter for "${worker.tool}", the command is unchanged`] };
@@ -927,6 +932,8 @@ export function cleanStartFor(worker, role, paths) {
 // A worker that already holds this many tokens before it has read the task is carrying a lot of baggage: the model re-reads it
 // on every turn. For comparison, a clean start measured 7,359 tokens and a normal start 56,256 (docs/clean-start.md).
 const START_TOKENS_WARNING = 30000;
+/** The context a call must reach, of what the server gives, to be named: 95 percent of it (a call that is cut at the ceiling shows 99). */
+export const contextFullWarning = (available) => Math.floor(available * 0.95);
 
 /** The tokens in the context of the first turn of a Claude stream-json line (the main session only), or null. */
 export function firstTurnTokens(line) {
@@ -1167,35 +1174,6 @@ export function parseWorkerOutput(output) {
     return { text: result.result, usage };
   }
   return parseOpenCodeEvents(text) ?? { text, usage: null };
-}
-
-/** OpenCode's `--format json`: one event per line; each model turn ends with a `step_finish` that carries its tokens. */
-function parseOpenCodeEvents(output) {
-  const events = [];
-  for (const line of output.split(/\r?\n/)) {
-    if (!line.startsWith('{')) continue;
-    try {
-      events.push(JSON.parse(line));
-    } catch {
-      // A line that is not an event (a warning, a broken line) is skipped.
-    }
-  }
-  const finishes = events.filter((event) => event?.type === 'step_finish' && event.part?.tokens);
-  if (!finishes.length) return null;
-  const number = (value) => (Number.isFinite(Number(value)) ? Number(value) : 0);
-  const usage = { turns: finishes.length, input: 0, cacheWrite: 0, cacheRead: 0, output: 0, cost: 0 };
-  for (const { part } of finishes) {
-    usage.input += number(part.tokens.input);
-    usage.output += number(part.tokens.output) + number(part.tokens.reasoning);
-    usage.cacheRead += number(part.tokens.cache?.read);
-    usage.cacheWrite += number(part.tokens.cache?.write);
-    usage.cost += number(part.cost);
-  }
-  // The reply is what the last message said: its text parts in order.
-  const texts = events.filter((event) => event?.type === 'text' && typeof event.part?.text === 'string');
-  const lastMessage = texts.at(-1)?.part.messageID;
-  const reply = texts.filter((event) => event.part.messageID === lastMessage).map((event) => event.part.text).join('');
-  return { text: reply, usage };
 }
 
 /**
@@ -1517,8 +1495,9 @@ export function timeLimitFor({ planText = '', configured, records = [], bucket }
   }
   const times = records.filter((record) => record.role === 'builder' && record.exit === 0 && !record.timedOut && record.bucket !== String(bucket) && record.seconds > 0)
     .map((record) => record.seconds).sort((a, b) => a - b);
-  if (times.length < 2) return { seconds: configured, from: 'setting' };
-  const wanted = Math.round(Math.max(3 * times[Math.floor((times.length - 1) / 2)], 1.5 * times.at(-1)));
+  if (!times.length) return { seconds: configured, from: 'setting' };
+  // One finished build is enough to go on: 1.5 times its time (bucket 2 of the Qwen4 run waited for two).
+  const wanted = Math.round(times.length < 2 ? 1.5 * times[0] : Math.max(3 * times[Math.floor((times.length - 1) / 2)], 1.5 * times.at(-1)));
   const seconds = Math.min(2 * configured, Math.max(configured, wanted));
   return { seconds, from: seconds > configured ? 'history' : 'setting' };
 }
@@ -1624,7 +1603,19 @@ function runWorker({ root, args, timeoutSeconds, env = {}, maxOutputChars = DEFA
  * Builds every pending bucket of PLAN.md in local mode. Returns `{ status, problems?, reason?, built? }` where status is
  * `done`, `stopped` (a report was written) or `not-ready` (nothing was changed). `out(line)` prints progress.
  */
-export async function runFactory({ root, env = process.env, out = console.log, pushApproved = false, sourcesOnly = false, ghCommand = ['gh'], ciWaitMs = 60000, ciTimeoutMs = 3600000, recoveryRun = spawnSync, budgetUsd }) {
+export async function runFactory({ root, env = process.env, out: print = console.log, pushApproved = false, sourcesOnly = false, ghCommand = ['gh'], ciWaitMs = 60000, ciTimeoutMs = 3600000, recoveryRun = spawnSync, budgetUsd, requireLocalWorkers = false }) {
+  // Everything the run prints is also kept in .claude/factory/run-log.txt as UTF-8. A shell redirect of the output (PowerShell's
+  // `>`) re-encodes it: the file comes out in UTF-16 or with broken dashes, and other tools cannot read it (the Qwen4 run).
+  const logFile = join(root, FACTORY_DIR, 'run-log.txt');
+  const out = (line) => {
+    print(line);
+    try {
+      mkdirSync(dirname(logFile), { recursive: true });
+      appendFileSync(logFile, `${String(line)}\n`, 'utf8');
+    } catch {
+      // The log is a convenience; a run never stops for it.
+    }
+  };
   try {
     // A red CI run sends the bucket back through fix, checks, review and commit (status `ci-fix`), then the run goes on.
     // The user's yes to push covers one push: a fix needs its own when factory.pushConfirm is ask.
@@ -1634,7 +1625,7 @@ export async function runFactory({ root, env = process.env, out = console.log, p
     let newStart = true;
     const warned = new Set();
     for (;;) {
-      const result = await run({ root, env, out, pushApproved: approved, sourcesOnly, ghCommand, ciWaitMs, ciTimeoutMs, newStart, budgetUsd, warned });
+      const result = await run({ root, env, out, pushApproved: approved, sourcesOnly, ghCommand, ciWaitMs, ciTimeoutMs, newStart, budgetUsd, warned, requireLocalWorkers });
       newStart = false;
       if (result.status === 'stopped') {
         const use = loadCounts(root, recoveriesUsed);
@@ -1682,7 +1673,7 @@ function withBudgetFlag(orchestrator, budgetUsd) {
   return { ...orchestrator, budgetUsd: Number(budgetUsd) };
 }
 
-async function run({ root, env, out, pushApproved, sourcesOnly = false, ghCommand, ciWaitMs, ciTimeoutMs, newStart = false, budgetUsd, warned = new Set() }) {
+async function run({ root, env, out, pushApproved, sourcesOnly = false, ghCommand, ciWaitMs, ciTimeoutMs, newStart = false, budgetUsd, warned = new Set(), requireLocalWorkers = false }) {
   const settings = loadWorkflowConfig(root, env);
   const control = (name) => settings.controls[name].value;
   const orchestrator = withBudgetFlag(loadOrchestratorConfig(root), budgetUsd);
@@ -1709,11 +1700,17 @@ async function run({ root, env, out, pushApproved, sourcesOnly = false, ghComman
   const resuming = inProgress.length > 0 || withoutText.length > 0 || unpushed.length > 0 || watching;
 
   const problems = [...orchestrator.problems, ...programProblems(orchestrator.workers, root)];
+  // A run started as local must not pay by accident: the same rule the local model check applies, enforced here too.
+  const localOnly = requireLocalWorkers ? localRunProblems(orchestrator) : { problems: [], notes: [] };
+  problems.push(...localOnly.problems);
   for (const problem of pre.problems) {
     // A run that stopped half way leaves changes on its branch, and a bucket whose plan row is already done but not committed.
     if (resuming && /^There are uncommitted changes/.test(problem) && inProgress.some(([, bucket]) => bucket.branch === pre.branch)) continue;
     if (resuming && /^Every bucket is done/.test(problem)) continue;
     problems.push(problem);
+  }
+  if (pre.mode === 'pr' && pre.host === 'github' && control('factory.prLayout') === 'stack' && pre.buckets.length > 1 && !/stack/.test(String(host(['extension', 'list']).stdout ?? ''))) {
+    problems.push('factory.prLayout is stack, and the gh stack extension is not installed, so the pull requests could not be linked as a stack. Install it (gh extension install github/gh-stack), or set factory.prLayout to single.');
   }
   if (pre.mode === 'pr' && pre.host === 'gitlab') problems.push('The script-driven factory cannot open GitLab merge requests yet. Run it with --local (or factory.mode local), or use the interactive /wk-run-factory.');
   if (control('review.mode') !== 'off' && !orchestrator.workers.reviewer) {
@@ -1740,6 +1737,7 @@ async function run({ root, env, out, pushApproved, sourcesOnly = false, ghComman
   }
   if (newStart) setOldStopReportsAside(root, out);
   out(`Time: ${whenText(new Date())}`);
+  for (const line of [...localOnly.notes, ...featureNotices(orchestrator.workers)]) out(line);
 
   const todo = [...pre.buckets];
   for (const [id, bucket] of inProgress) if (!todo.some((item) => item.id === id)) todo.unshift({ id, name: bucket.name });
@@ -1846,40 +1844,24 @@ async function run({ root, env, out, pushApproved, sourcesOnly = false, ghComman
   }
   if (declared.sources.length && !state.mcpSources) {
     const worker = workerFor(orchestrator.workers, 'sources');
-    const flavor = isClaudeWorker(worker) ? 'claude' : /opencode/i.test(`${worker.tool} ${worker.command[0]}`) ? 'opencode' : 'other';
-    // The server of the call is given to the worker the way its tool takes it: a Claude worker through its clean-start MCP file,
-    // an OpenCode worker through OPENCODE_CONFIG_CONTENT (which Unsloth's own settings leave alone).
-    const withServer = (source) => {
-      if (flavor === 'claude' && worker.cleanStart !== false) {
-        const options = worker.cleanStart && typeof worker.cleanStart === 'object' ? worker.cleanStart : {};
-        return { ...worker, cleanStart: { ...options, mcp: { ...(options.mcp ?? {}), [source.server ?? source.name]: { type: 'http', url: source.url } } } };
-      }
-      if (flavor === 'opencode') {
-        let content = {};
-        try {
-          content = JSON.parse(worker.env.OPENCODE_CONFIG_CONTENT ?? '{}');
-        } catch {
-          // An unreadable setting is replaced: the call needs the server.
-        }
-        content.mcp = { ...(content.mcp ?? {}), servers: { ...(content.mcp?.servers ?? {}), [source.server ?? source.name]: { type: 'remote', url: source.url } } };
-        return { ...worker, env: { ...worker.env, OPENCODE_CONFIG_CONTENT: JSON.stringify(content) } };
-      }
-      return worker;
-    };
+    const adapter = adapterFor(worker);
+    const flavor = adapter.kind;
+    // The server of the call is given to the worker the way its tool takes it (scripts/tool-adapters.mjs).
+    const withServer = (source) => adapter.withMcp(worker, source.server ?? source.name, source.url);
     const retrieve = async (source, call, attempt) => {
       const label = `${source.name}-${call.file.replace(/[^\w.-]+/g, '-')}-${attempt}`;
       const prompt = retrievalPrompt({ source, call, flavor });
       const promptFile = writeFactoryText(join(root, FACTORY_DIR, 'prompts', `sources-${label}.md`), prompt);
       const given = withServer(source);
       const cleanPaths = { mcp: join(root, FACTORY_DIR, 'clean', `mcp-sources.json`), settings: join(root, FACTORY_DIR, 'clean', 'settings.json') };
-      const clean = cleanStartFor(given, 'sources', cleanPaths);
+      const clean = cleanStartFor(given, 'sources', cleanPaths, { root });
       for (const [key, text] of Object.entries(clean.files)) writeFactoryText(cleanPaths[key], text);
       const values = { '{prompt_file}': promptFile, '{handoff}': '', '{bucket}': 'sources', '{role}': 'sources', '{cwd}': root };
       const args = clean.command.map((part) => Object.entries(values).reduce((text, [key, value]) => text.replaceAll(key, value), part));
       // The whole stream is kept (not only its tail): the raw result is in it.
       const overBudget = budgetProblem(root, orchestrator.budgetUsd);
       if (overBudget) return { budget: overBudget, problem: overBudget };
-      const result = await runWorker({ root, args, timeoutSeconds: given.timeoutSeconds, env: { ...clean.env, ...given.env }, maxOutputChars: Math.max(orchestrator.limits.maxOutputChars, 5000000) });
+      const result = await runWorker({ root, args, timeoutSeconds: given.timeoutSeconds, env: { ...clean.env, ...given.env, ...clean.override }, maxOutputChars: Math.max(orchestrator.limits.maxOutputChars, 5000000) });
       const logFile = join(root, FACTORY_DIR, 'logs', `sources-${label}.log`);
       mkdirSync(dirname(logFile), { recursive: true });
       writeFileSync(logFile, result.output);
@@ -1999,9 +1981,35 @@ async function run({ root, env, out, pushApproved, sourcesOnly = false, ghComman
     return { status: 'done', sourcesOnly: true };
   }
 
+  // A run that must stay local asks its own model server once, at the start: a context smaller than the buckets need made a whole
+  // bucket run out of time (the Qwen4 run, restarted at 65536), and nobody reads a check that was not asked for. Notes only; the
+  // skill's own check (local-llm-check.mjs) is the one that stops a run. Skipped when the kit's check is not installed.
+  let serverContext;
+  if (requireLocalWorkers) {
+    try {
+      const { checkLocalLlm } = await import('./local-llm-check.mjs');
+      const check = await checkLocalLlm({ root, env, timeoutSeconds: 15 });
+      for (const note of check.serverNotes ?? []) out(`Warning: ${note}`);
+      const sizes = (check.servers ?? []).map((server) => server.context).filter((value) => typeof value === 'number');
+      if (sizes.length) serverContext = Math.min(...sizes);
+    } catch {
+      // No check, no note.
+    }
+  }
+
+  // The "Design images:" line of every pending bucket is checked now, not when the bucket's turn comes: a sentence in place of
+  // `<node id> = <image name>` stopped bucket 3 hours into a run, and bucket 7 had the same fault (the Qwen4 run).
+  {
+    const faults = todo.flatMap((item) => (parseImagesLine(planExcerpt(planText, item.id))?.problems ?? []).map((problem) => ({ id: item.id, problem })));
+    if (faults.length) {
+      return stop(`Bucket ${faults[0].id}: Design images: ${faults[0].problem}.`, `The "Design images:" line of every pending bucket was checked before the first bucket was built:\n${faults.map((fault) => `- Bucket ${fault.id}: ${fault.problem}`).join('\n')}`, 'What to do next: correct these lines of PLAN.md (<node id> = <device>-<width>-<theme>, for example 28:11 = mobile-360-dark), all of them, then start `node scripts/factory-run.mjs` again.');
+    }
+  }
+
   const built = [];
   const announced = new Set(); // the roles whose clean start has been announced: once per run each
   const warnedStart = new Set(); // the roles already warned about a large starting context
+  const warnedFull = new Set(); // the bucket and role pairs already warned about a call that filled the server's context
   for (const item of todo) {
     const { id, name } = item;
     const entry = (state.buckets[id] ??= { name, step: 'build', calls: {}, fixRounds: 0 });
@@ -2034,7 +2042,12 @@ async function run({ root, env, out, pushApproved, sourcesOnly = false, ghComman
     const referenceEnv = { ...process.env, ...env };
     const exportedRefs = await exportDesignReferences({ root, dir: designLine?.dir, blockText: planExcerpt(planText, id), fileKey: state.sources?.fileKey ?? parseSourcesLine(planText)?.fileKey, env: referenceEnv, apiBase: referenceEnv.FIGMA_API_BASE });
     if (!exportedRefs.ok) return stop(`Bucket ${id}: ${exportedRefs.reason}`, '', `What to do next: ${exportedRefs.next}`);
-    if (exportedRefs.created.length) out(`Bucket ${id}: exported ${exportedRefs.created.length} reference image(s) from Figma into ${designLine.dir}: ${exportedRefs.created.join(', ')}.`);
+    if (exportedRefs.created.length) {
+      out(`Bucket ${id}: exported ${exportedRefs.created.length} reference image(s) from Figma into ${designLine.dir}: ${exportedRefs.created.join(', ')}.`);
+      // The script wrote these, not the builder: the handoff need not list them (the Qwen4 run spent a fix call on it).
+      entry.exportedRefs = [...new Set([...(entry.exportedRefs ?? []), ...exportedRefs.created.map((name) => `${designLine.dir}/${name}`.replaceAll('\\', '/'))])];
+      writeState(root, state);
+    }
     const designRefs = designLine ? listImages(join(root, designLine.dir)) : [];
     const designDocs = designLine
       ? [...['README.md'].map((name) => join(root, designLine.dir, name)).filter((file) => existsSync(file)).map((file) => ({ file: `${designLine.dir}/${basename(file)}`, text: readFileSync(file, 'utf8') })), { file: 'PLAN.md', text: planExcerpt(planText, id) }]
@@ -2213,7 +2226,7 @@ async function run({ root, env, out, pushApproved, sourcesOnly = false, ghComman
       const cleanPaths = { mcp: join(root, FACTORY_DIR, 'clean', `mcp-${role}.json`), settings: join(root, FACTORY_DIR, 'clean', 'settings.json') };
       // Autonomous mode: no permission prompts for a Claude worker that changes files, and the deny list instead of an allowed list.
       const autonomous = orchestrator.autonomy === 'full' && isClaudeWorker(worker) ? makeAutonomous(worker.command, role) : { applied: false };
-      const clean = cleanStartFor(autonomous.applied ? { ...worker, command: autonomous.command } : worker, role, cleanPaths);
+      const clean = cleanStartFor(autonomous.applied ? { ...worker, command: autonomous.command } : worker, role, cleanPaths, { root });
       for (const [key, text] of Object.entries(clean.files)) writeFactoryText(cleanPaths[key], text);
       if (clean.notes.length && !announced.has(role)) {
         announced.add(role);
@@ -2249,7 +2262,7 @@ async function run({ root, env, out, pushApproved, sourcesOnly = false, ghComman
         out(nearBudget);
       }
       const workerStarted = Date.now();
-      const result = await runWorker({ root, args, timeoutSeconds: limit.seconds, env: { ...clean.env, ...worker.env }, maxOutputChars: orchestrator.limits.maxOutputChars });
+      const result = await runWorker({ root, args, timeoutSeconds: limit.seconds, env: { ...clean.env, ...worker.env, ...clean.override }, maxOutputChars: orchestrator.limits.maxOutputChars });
   if (result.timedOut) for (const line of freePorts(orchestrator.ports ?? [], workerStarted)) out(line);
       const logFile = join(root, FACTORY_DIR, 'logs', `${String(id).replace(/[^\w.-]+/g, '-')}-${role}-${number}.log`);
       mkdirSync(dirname(logFile), { recursive: true });
@@ -2259,6 +2272,11 @@ async function run({ root, env, out, pushApproved, sourcesOnly = false, ghComman
       if (result.startTokens !== null && result.startTokens > START_TOKENS_WARNING && !warnedStart.has(role)) {
         warnedStart.add(role);
         out(`Warning: the ${role} worker started with ${result.startTokens.toLocaleString('en-US')} tokens of context before it read the task, and the model re-reads that on every turn. See docs/clean-start.md.`);
+      }
+      const reached = contextStats(result.output).maxContext;
+      if (serverContext && reached >= contextFullWarning(serverContext) && !warnedFull.has(`${id}:${role}`)) {
+        warnedFull.add(`${id}:${role}`);
+        out(`Warning: the ${role} worker of bucket ${id} used ${reached.toLocaleString('en-US')} of the server's ${serverContext.toLocaleString('en-US')} tokens of context. A worker that fills it cuts its own history and re-reads the task, and the call runs out of time; start the server with a larger context (--max-seq-length) if the buckets are large.`);
       }
       appendFileSync(join(root, FACTORY_DIR, 'usage.jsonl'), `${JSON.stringify({ at: new Date().toISOString(), bucket: String(id), role, round: number, tool: worker.tool, side: worker.side, exit: result.exit, timedOut: result.timedOut, seconds: result.seconds, promptChars: prompt.length, promptTokens, cleanStart: clean.applied, mcp: clean.mcpServers ?? [], startTokens: result.startTokens, context: contextStats(result.output), usage: parsed.usage })}\n`);
       writeUsage(); // the summary is current after every call, so a run can be watched while it goes
@@ -2272,7 +2290,9 @@ async function run({ root, env, out, pushApproved, sourcesOnly = false, ghComman
         entry.timeouts = [...(entry.timeouts ?? []), { role, seconds: limit.seconds, log }];
         entry.lastTimeout = { role, seconds: limit.seconds, log, actions: lastActions(result.output) };
         writeState(root, state);
-        return { reason: `the ${role} worker ran past its time limit of ${limit.seconds} s and was stopped.`, details: result.output };
+        // `progressed`: the call changed files or wrote a handoff before it ran out of time, so the next try builds on real work.
+        const progressed = treeBefore !== null && (treeFingerprint(root) !== treeBefore || handoffTime() !== handoffBefore);
+        return { reason: `the ${role} worker ran past its time limit of ${limit.seconds} s and was stopped.`, details: result.output, timedOut: true, progressed };
       }
       if (changesCode && result.exit === 0) delete entry.lastTimeout;
       if (result.exit !== 0) return { reason: `the ${role} worker failed (exit code ${result.exit}).`, details: result.output };
@@ -2313,17 +2333,24 @@ async function run({ root, env, out, pushApproved, sourcesOnly = false, ghComman
       // The builder gets `limits.maxAttempts` tries (a timeout, a crash or a call that changed no files is a failed try; a
       // prompt that is too large is not tried again, and a blocked handoff is the worker's own decision, judged below).
       // After that the `escalation` worker, when one is configured, builds the bucket once; otherwise the run stops.
+      // One call that ran out of time after it had changed files gets one more try on top of the others: it was working, not
+      // stuck (bucket 4 of the Qwen4 run needed 2 more minutes after 80, and the run would have stopped had that failed).
       let failure = null;
       let tries = 0;
-      for (; tries < orchestrator.limits.maxAttempts; tries += 1) {
+      let extra = 0;
+      for (; tries < orchestrator.limits.maxAttempts + extra; tries += 1) {
         failure = await callWorker('builder', null);
         if (!failure) break;
-        out(`Bucket ${id}: builder attempt ${tries + 1} of ${orchestrator.limits.maxAttempts} failed: ${failure.reason}`);
+        out(`Bucket ${id}: builder attempt ${tries + 1} of ${orchestrator.limits.maxAttempts + extra} failed: ${failure.reason}`);
         if (failure.tooLarge) {
           tries += 1;
           break;
         }
         if (failure.hard) return stop(`Bucket ${id}: ${failure.reason}`, failure.details);
+        if (failure.timedOut && failure.progressed && extra < 1) {
+          extra += 1;
+          out(`Bucket ${id}: the builder ran out of time but had changed files, so it gets one more try on top of the ${orchestrator.limits.maxAttempts}; it builds on what is there.`);
+        }
       }
       if (failure && orchestrator.workers.escalation) {
         out(`Bucket ${id}: escalating to the ${orchestrator.workers.escalation.tool} worker.`);
@@ -2387,7 +2414,7 @@ async function run({ root, env, out, pushApproved, sourcesOnly = false, ghComman
           git(root, ['checkout', 'HEAD', '--', 'CHANGELOG.md']);
           out(`Bucket ${id}: CHANGELOG.md was changed by a worker; put back to its committed text, because the commit hook writes the entry.`);
         }
-        const verdict = await assess({ limits: orchestrator.limits, ports: orchestrator.ports ?? [], out, root, handoff, agentsText, baseline, planText, id, e2eOn,skip: state.untrackedAtStart ?? [], layoutFailsAtStart: state.layoutFailsAtStart ?? [], only:[...(designLine?.only ?? []), ...parseScreenshotsLine(planExcerpt(planText, id))] });
+        const verdict = await assess({ limits: orchestrator.limits, ports: orchestrator.ports ?? [], out, root, handoff, agentsText, baseline, planText, id, e2eOn, skip: [...(state.untrackedAtStart ?? []), ...(entry.exportedRefs ?? [])], layoutFailsAtStart: state.layoutFailsAtStart ?? [], only:[...(designLine?.only ?? []), ...parseScreenshotsLine(planExcerpt(planText, id))] });
         // The platform is missing (or the e2e command is): nothing a worker can fix, and the build is fine, so the next run
         // checks again from here instead of building the bucket afresh.
         if (verdict.kind === 'halt') return stop(`Bucket ${id}: ${verdict.reason}`, verdict.details, 'What to do next: provide what is named above, then start `node scripts/factory-run.mjs` again. It runs the checks and the end-to-end test of this bucket again; the build is kept.');
@@ -2579,12 +2606,15 @@ async function run({ root, env, out, pushApproved, sourcesOnly = false, ghComman
         .map((file) => readFileSync(join(answersDir, file), 'utf8').trim())
         .filter((text) => !isAutoAnswer(text));
       const reviewText = entry.review?.findings && existsSync(entry.review.findings) ? readFileSync(entry.review.findings, 'utf8') : '';
-      const { overdue } = updateLedger(state, { bucket: id, reviewText, leftBugs: entry.leftBugs, preExisting: entry.preExisting, ownerText });
+      // With full autonomy only a bug left in the code holds the commit; the other old items stay listed (ledger.md, the pull request's
+      // Known gaps) and are the owner's to decide at the end.
+      const { overdue, autoKept } = updateLedger(state, { bucket: id, reviewText, leftBugs: entry.leftBugs, preExisting: entry.preExisting, ownerText, autonomy: orchestrator.autonomy });
       writeState(root, state);
       if (state.ledger.items.length) writeFactoryText(join(root, FACTORY_DIR, 'ledger.md'), renderLedger(state.ledger));
+      if (autoKept.length) out(`Bucket ${id}: ${autoKept.length} older open item(s) are kept open by the autonomy rule, not answered by anyone, and listed for you: ${autoKept.map((item) => item.id).join(', ')} (.claude/factory/ledger.md).`);
       if (overdue.length) {
         const answerFile = `${FACTORY_DIR.replaceAll('\\', '/')}/answers/${String(id).replace(/[^\w.-]+/g, '-')}.md`;
-        return stop(`Bucket ${id}: ${overdue.length} item(s) left open by earlier buckets are older than one bucket, and only you can let this commit go on.`, `Open ledger items older than one bucket (all items: .claude/factory/ledger.md):\n${overdue.map((item) => `- ${describeItem(item)}`).join('\n')}`, `What to do next: write one line for each item in \`${answerFile}\`: \`${overdue[0].id}: accepted\` (closes it for good) or \`${overdue[0].id}: keep open\` (commits, and keeps listing it). Then start \`node scripts/factory-run.mjs\` again.`);
+        return stop(`Bucket ${id}: ${overdue.length} item(s) left open by earlier buckets are older than one bucket, and only you can let this commit go on.`, `This decision belongs to the owner, a person. If you are an AI agent that started this run: show this stop to the user and wait. Do not write the answers file, do not answer for the user, and do not start the run again.\n\nOpen ledger items older than one bucket (all items: .claude/factory/ledger.md):\n${overdue.map((item) => `- ${describeItem(item)}`).join('\n')}`, `What to do next (the owner, not an AI agent): write one line for each item in \`${answerFile}\`: \`${overdue[0].id}: accepted\` (closes it for good) or \`${overdue[0].id}: keep open\` (commits, and keeps listing it). Then start \`node scripts/factory-run.mjs\` again. The script reads the file and cannot tell who wrote it; the ledger shows the answer as given by an answers file.`);
       }
       // The review gate checks the staged content against its record, as the interactive factory does before a commit.
       if (reviewing) {
@@ -2694,6 +2724,8 @@ async function run({ root, env, out, pushApproved, sourcesOnly = false, ghComman
       out(`Bucket ${id}: CI is red on ${ci.fix.branch}; fix attempt ${state.ciAttempts[ci.fix.branch]} of ${control('factory.ciFixAttempts')}.`);
       return { status: 'ci-fix' };
     }
+    // Said after CI, so the pull requests are watched either way; the run is not complete without its stack.
+    if (outcome.unstacked) return stop(`The pull requests are open and chained by their base branches, but they are not a GitHub stack: ${outcome.unstacked.why}.`, '', `What to do next: run \`${outcome.unstacked.byHand}\` (or fix what it reports), then start the script again: it checks the stack on GitHub.`);
   }
   const table = writeUsage();
   if (table) out(`\n${table}`);
@@ -2755,8 +2787,8 @@ export function pushAndOpen({ root, state, pre, control, pushApproved, host, out
   const remoteSha = (branch) => git(root, ['ls-remote', 'origin', `refs/heads/${branch}`]).stdout.split(/\s/)[0] || null;
   const toPush = plan.filter((item) => remoteSha(item.branch) !== git(root, ['rev-parse', item.branch]).stdout.trim());
   if (!toPush.length && plan.every((item) => state.prs[item.branch])) {
-    stackPass({ root, state, plan, host, out, start: target });
-    return { pushed: [] };
+    const stacked = stackPass({ root, state, plan, host, out, start: target });
+    return { pushed: [], unstacked: unstackedOf(control, stacked) };
   }
   if (toPush.length && control('factory.pushConfirm') === 'ask' && !pushApproved) {
     const list = toPush.map((item) => (state.prs[item.branch]
@@ -2808,9 +2840,12 @@ export function pushAndOpen({ root, state, pre, control, pushApproved, host, out
     writeState(root, state);
     out(`${item.branch}: pushed; pull request ${state.prs[item.branch].url} (base ${item.base})`);
   }
-  stackPass({ root, state, plan, host, out, start: target });
-  return { pushed };
+  const stacked = stackPass({ root, state, plan, host, out, start: target });
+  return { pushed, unstacked: unstackedOf(control, stacked) };
 }
+
+/** The failed stack of a run whose layout asks for one, or null. */
+const unstackedOf = (control, stacked) => (control('factory.prLayout') === 'stack' && !stacked.linked ? stacked : null);
 
 // The stack section of a pull request body lives in factory-guard.mjs (`stackSection`, `withStackSection`, `stackLink`), so that the
 // driver and the manager write the same text. They are re-exported here for the callers and tests that import them from this file.
@@ -2818,11 +2853,12 @@ export { stackSection, withStackSection };
 
 /**
  * After the pull requests exist: puts the stack section into each body and links the branches into a GitHub stack
- * (`gh stack link`, which takes the open pull requests of those branches and corrects their bases). All of it is
- * best effort: the pull requests are already stacked by their base branches, so a failure only says so.
+ * (`gh stack link`, which takes the open pull requests of those branches and corrects their bases), then reads the stack back
+ * from GitHub. The script does this, so it does not depend on what a worker's model knows about stacks. The sections are best
+ * effort; the stack is not: returns `{ linked: false, why, byHand }` when GitHub does not show it.
  */
 function stackPass({ root, state, plan, host, out, start }) {
-  if (plan.length < 2 || !plan.every((item) => state.prs[item.branch])) return;
+  if (plan.length < 2 || !plan.every((item) => state.prs[item.branch])) return { linked: true };
   const layers = plan.map((item) => ({ number: state.prs[item.branch].number, title: item.title }));
   plan.forEach((item, index) => {
     const number = state.prs[item.branch].number;
@@ -2841,16 +2877,17 @@ function stackPass({ root, state, plan, host, out, start }) {
     if (edited.status !== 0) out(`${item.branch}: could not add the stack section to pull request #${number}.`);
   });
   const branches = plan.map((item) => item.branch);
-  if (state.stack?.linked && JSON.stringify(state.stack.branches) === JSON.stringify(branches)) return;
-  const linked = host(['stack', 'link', '--base', start, ...branches]);
-  if (linked.status === 0) {
-    state.stack = { linked: true, branches };
+  if (state.stack?.linked && state.stack.number && JSON.stringify(state.stack.branches) === JSON.stringify(branches)) return { linked: true };
+  const result = linkAndVerify({ host, start, branches, numbers: layers.map((layer) => layer.number) });
+  const byHand = `gh stack link --base ${start} ${branches.join(' ')}`;
+  if (result.linked) {
+    state.stack = { linked: true, branches, number: result.stack };
     writeState(root, state);
-    out(`Linked ${branches.length} pull requests into a GitHub stack (gh stack link).`);
-  } else {
-    const why = `${linked.stderr ?? ''}${linked.stdout ?? ''}`.trim().split(/\r?\n/)[0] || `exit ${linked.status}`;
-    out(`The pull requests are stacked by their base branches but not linked as a GitHub stack: gh stack link failed (${why}). To link them by hand: gh stack link --base ${start} ${branches.join(' ')}`);
+    out(`Linked ${branches.length} pull requests into a GitHub stack (gh stack link). GitHub shows them as stack ${result.stack}.`);
+    return { linked: true };
   }
+  out(`The pull requests are stacked by their base branches but not linked as a GitHub stack: ${result.why}. To link them by hand: ${byHand}`);
+  return { linked: false, why: result.why, byHand };
 }
 
 // Words in a CI log that mean a person outside the run has to approve something (a protected environment, a first-time
@@ -3039,7 +3076,8 @@ async function assess({ root, handoff, agentsText, baseline, planText, id, e2eOn
  * `--root <dir>` (default: the current folder), `--budget <dollars>` (the cap of this start, in place of "budgetUsd") and
  * `--local`: run in local mode this once, whatever factory.mode says
  * (the same as FACTORY_MODE=local, without setting a variable, which some permission setups refuse). `--sources-only` reads and
- * saves the design sources (the Sources line, .claude/sources.json) and builds nothing.
+ * saves the design sources (the Sources line, .claude/sources.json) and builds nothing. `--require-local-workers` refuses to
+ * start while a worker is paid (unless "allowPaidWorkers" names it).
  */
 export function parseArgs(argv, env = process.env) {
   const at = argv.indexOf('--root');
@@ -3052,6 +3090,7 @@ export function parseArgs(argv, env = process.env) {
     env: argv.includes('--local') ? { ...env, FACTORY_MODE: 'local' } : env,
     pushApproved: argv.includes('--push-approved'),
     sourcesOnly: argv.includes('--sources-only'),
+    ...(argv.includes('--require-local-workers') ? { requireLocalWorkers: true } : {}),
     ...(budget === -1 ? {} : { budgetUsd: Number(argv[budget + 1]) }),
   };
 }

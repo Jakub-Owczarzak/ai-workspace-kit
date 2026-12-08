@@ -29,21 +29,23 @@ say so.**
    - `local`: the branches are built and committed here; nothing is pushed.
    - `pr`: after the builds the script pushes the branches and opens one pull request per branch on GitHub (GitLab is
      not supported by the script yet). It never merges. If the user asked for a local run, add `--local`.
-3. **Check the model server:** run `node scripts/local-llm-check.mjs`.
+3. **Check the workers and the model server:** run `node scripts/local-llm-check.mjs`.
    - Exit 0 and a line "The local model server is ready.": go on. Show the user any `note:` lines word for word.
    - Exit 1: show the `problem:` lines word for word and stop. Say plainly what the user must do (start the server,
-     load the model, fix the address in `.claude/orchestrator.json`), and that you start the run once they say it is
-     ready. Do not start or load the server yourself, and do not change the config.
-   - A worker that is not local (a paid reviewer, for example) is not checked here; the script's own start check
-     covers it.
+     load the model, fix the address, or set local workers with `node scripts/factory-workers.mjs`), and that you start
+     the run once they say it is ready. Do not start or load the server yourself, and do not change the config.
+   - "no worker is local" or "worker is paid" means this run would cost money. It is a problem, never a detail to go
+     past: do not start the run, and do not add "allowPaidWorkers" yourself.
 
 ## 2. Start it and wait
 
 Run, from the project root (create `.claude/factory/` first if it does not exist):
 
 ```
-node scripts/factory-run.mjs > .claude/factory/driver-output.txt 2>&1
+node scripts/factory-run.mjs --require-local-workers > .claude/factory/driver-output.txt 2>&1
 ```
+
+Keep `--require-local-workers` on every start of this run: the script then refuses to start while a worker is paid.
 
 A run takes minutes per bucket, often longer than one shell call may last. If your tool can run a command in the
 background and tell you when it ends (Claude Code: `run_in_background`), do that and wait for the notice; do not poll
@@ -62,7 +64,8 @@ stop: nothing was pushed. A yes covers that one push: after a CI fix the script 
 The exit code is 0 when every bucket is done and 1 when the run stopped or could not start, but a finished command
 proves nothing by itself. Check:
 
-- the last 30 lines of `.claude/factory/driver-output.txt`: a line `Done: ...` means every bucket is done; a line
+- the last 30 lines of `.claude/factory/run-log.txt` (the script's own copy of its output, always UTF-8; the redirected
+  `driver-output.txt` can come out in another encoding on Windows): a line `Done: ...` means every bucket is done; a line
   starting with `problem:` means it did not start and changed nothing; `Report: ...` means it stopped;
 - `git log --oneline -5` and `git status --short`: one commit per finished bucket, and a clean tree;
 - on a stop, `.claude/factory/report.md`: why it stopped and what the user can do. If a worker call timed out or failed
@@ -104,5 +107,9 @@ After a finished run, `.claude/factory/summary.md` holds the script's own summar
 - Never push, open a pull request, merge, deploy, switch branches or reset anything yourself. Never add
   `--push-approved` without the user's clear yes in this conversation.
 - Never change `.claude/orchestrator.json`, `.claude/workflow.json` or a worker's budget to make a run go through.
+- Never write a file in `.claude/factory/answers/`, and never answer a ledger item, a design question or any other stop
+  that says only the owner can go on. The script cannot tell who wrote the file, so an answer written by an agent
+  looks like the owner's. On such a stop show the user its lines word for word and wait for their reply in this
+  conversation; do not start the script again before it, not even in a scheduled check.
 - Never start or load the model server yourself, and never start `/wk-run-factory` or `/wk-run-factory-driver` on your
   own after this run.

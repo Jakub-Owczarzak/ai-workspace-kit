@@ -312,6 +312,19 @@ describe('after a time-out', () => {
     assert.equal(timeLimitFor({ planText: '', configured: 900, records: [done('1', 800), done('2', 700)] }).seconds, 1800);
     assert.equal(timeLimitFor({ planText: '', configured: 900, records: [done('1', 100), done('2', 120)] }).seconds, 900);
     assert.equal(timeLimitFor({ planText: '', configured: 900, records: [done('1', 800, { timedOut: true }), done('2', 100)] }).seconds, 900);
+    // One finished build is enough: 1.5 times its time (the Qwen4 run waited for two, and bucket 2 lost an attempt to it).
+    assert.deepEqual(timeLimitFor({ planText: '', configured: 900, records: [done('1', 800)] }), { seconds: 1200, from: 'history' });
+    assert.equal(timeLimitFor({ planText: '', configured: 900, records: [done('1', 800)], bucket: '1' }).seconds, 900, 'its own bucket does not count');
+  });
+
+  it('gives a builder that ran out of time after changing files one more try, and one that changed nothing does not get it', async () => {
+    const progress = makeProject({ names: ['Alpha'], worker: { timeoutSeconds: 3 }, limits: { maxAttempts: 2 }, scenario: { '1:builder:1': { writesFirst: { PART: 'half' }, sleepMs: 60000 }, '1:builder:2': { sleepMs: 60000 } } });
+    assert.equal((await progress.run()).status, 'done', progress.output.join('\n'));
+    assert.equal(progress.allCalls().filter((call) => call.role === 'builder').length, 3, 'two tries and the one more');
+    assert.match(progress.output.join('\n'), /ran out of time but had changed files, so it gets one more try on top of the 2/);
+    const stuck = makeProject({ names: ['Alpha'], worker: { timeoutSeconds: 3 }, limits: { maxAttempts: 2 }, scenario: { '1:builder': { sleepMs: 60000 } } });
+    assert.equal((await stuck.run()).status, 'stopped');
+    assert.equal(stuck.allCalls().filter((call) => call.role === 'builder').length, 2);
   });
 });
 

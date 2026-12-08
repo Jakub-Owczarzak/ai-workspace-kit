@@ -268,14 +268,17 @@ const isPng = (bytes) => bytes.length > 8 && bytes.readUInt32BE(0) === 0x89504e4
  * The `- Design images: 28:11 = mobile-360-dark, 30:275 = mobile-360-light` line of a bucket block: the Figma node to export and the
  * name of the reference image it becomes in the bucket's `Design:` folder (`.png` is added). Null when the block has no such line.
  * Returns { images: [{ node, name }], problems }: a part that is not `<node id> = <name>`, a name the design guard would not
- * recognise, or a name used twice is a problem.
+ * recognise, or a name used twice is a problem. `- Design images: none` says on purpose that the bucket exports nothing (it uses
+ * the images other buckets exported): `{ images: [], problems: [], none: true }`, so a planner never needs a sentence there.
  */
 export function parseImagesLine(blockText) {
   const line = String(blockText ?? '').split(/\r?\n/).find((item) => /^\s*-\s*Design images:/i.test(item));
   if (!line) return null;
   const images = [];
   const problems = [];
-  for (const part of line.replace(/^\s*-\s*Design images:\s*/i, '').split(/[;,]/).map((item) => item.trim()).filter(Boolean)) {
+  const text = line.replace(/^\s*-\s*Design images:\s*/i, '');
+  if (/^(?:none|n\/a)\.?\s*$/i.test(text)) return { images, problems, none: true };
+  for (const part of text.split(/[;,]/).map((item) => item.trim()).filter(Boolean)) {
     const found = part.match(/^(\d+[:-]\d+)\s*(?:=>|->|=)\s*([\w.-]+?)(?:\.png)?$/i);
     if (!found) problems.push(`"${part}" is not "<node id> = <image name>"`);
     else if (!REFERENCE_NAME.test(found[2])) problems.push(`"${found[2]}" does not end in <device>-<width>-<theme> (device: web, desktop, phone, mobile or tablet; theme: light or dark), so the design guard would ignore it`);
@@ -335,7 +338,7 @@ export async function fetchReferenceImages({ fileKey, images, token, fetchImpl =
  */
 export async function exportDesignReferences({ root, dir, blockText, fileKey, env = process.env, fetchImpl, apiBase }) {
   const parsed = parseImagesLine(blockText);
-  if (!parsed) return { ok: true, created: [] };
+  if (!parsed || parsed.none) return { ok: true, created: [] };
   if (parsed.problems.length) return { ok: false, reason: `Design images: ${parsed.problems[0]}.`, next: 'Fix the "Design images:" line of the bucket (<node id> = <device>-<width>-<theme>, for example 28:11 = mobile-360-dark), then start the script again.' };
   if (!dir) return { ok: false, reason: 'Design images: the bucket has a "Design images:" line but no "Design:" line to say which folder they go in.', next: 'Add a "Design: <folder>" line to the bucket, then start the script again.' };
   const base = resolve(root);

@@ -124,7 +124,7 @@ describe('clean start: a worker starts without the user\'s personal setup', () =
     assert.deepEqual(off.command, claude().command);
     assert.equal(off.applied, false);
     assert.deepEqual(off.env, {});
-    const other = { tool: 'opencode', side: 'local', timeoutSeconds: 60, env: {}, command: ['opencode', 'run', 'task'] };
+    const other = { tool: 'codex', side: 'local', timeoutSeconds: 60, env: {}, command: ['codex', 'exec', 'task'] };
     const same = cleanStartFor(other, 'builder', paths);
     assert.deepEqual(same.command, other.command);
     assert.equal(same.applied, false);
@@ -132,7 +132,7 @@ describe('clean start: a worker starts without the user\'s personal setup', () =
     const asked = cleanStartFor({ ...other, cleanStart: true }, 'builder', paths);
     assert.deepEqual(asked.command, other.command);
     assert.equal(asked.applied, false);
-    assert.match(asked.notes.join(' '), /no clean start adapter.*opencode/);
+    assert.match(asked.notes.join(' '), /no clean start adapter.*codex/);
   });
 
   it('knows a Claude worker by its program even when the tool name is something else', () => {

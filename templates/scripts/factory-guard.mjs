@@ -1469,11 +1469,34 @@ export function withStackSection(body, section) {
 }
 
 /**
+ * Links the branches into a GitHub stack and reads the result back from GitHub: every pull request must say it belongs to
+ * one and the same stack. Chained base branches alone are not a stack, and neither is an exit code. One retry.
+ * Returns `{ linked: true, stack }` or `{ linked: false, why }`.
+ */
+export function linkAndVerify({ host, start, branches, numbers }) {
+  let why = '';
+  for (let attempt = 1; attempt <= 2; attempt += 1) {
+    const link = host(['stack', 'link', '--base', start, ...branches]);
+    const stacks = numbers.map((number) => {
+      const read = host(['api', `repos/{owner}/{repo}/pulls/${number}`, '--jq', '.stack.number']);
+      const value = String(read.stdout ?? '').trim();
+      return read.status === 0 && /^\d+$/.test(value) ? Number(value) : null;
+    });
+    if (stacks.every((value) => value !== null) && new Set(stacks).size === 1) return { linked: true, stack: stacks[0] };
+    const outside = numbers.filter((number, index) => stacks[index] === null || stacks[index] !== stacks.find((value) => value !== null));
+    why = link.status === 0
+      ? `GitHub does not show them in one stack after gh stack link (${outside.map((number) => `#${number}`).join(', ')})`
+      : `gh stack link failed (${`${link.stderr ?? ''}${link.stdout ?? ''}`.trim().split(/\r?\n/)[0] || `exit ${link.status}`})`;
+  }
+  return { linked: false, why };
+}
+
+/**
  * The last step of a run with several pull requests, for the driver and the manager alike: reads each branch's open pull
  * request, puts the Stack section (layers and PR numbers) into its body, then links the branches, bottom to top, into a GitHub
- * stack (`gh stack link`, which also corrects their bases). `host(args)` runs gh, so a test can stand in; `writeBody(branch,
- * text)` saves a body to a file and returns its path. Never throws: a pull request that is not found, or a link that fails, is a
- * result with `linked: false`, the notes, and the command to run by hand (the pull requests are still chained by their bases).
+ * stack (`gh stack link`, which also corrects their bases) and checks on GitHub that they are one. `host(args)` runs gh, so a
+ * test can stand in; `writeBody(branch, text)` saves a body to a file and returns its path. Never throws: a pull request that is
+ * not found, or a stack GitHub does not show, is a result with `linked: false`, the notes, and the command to run by hand.
  */
 export function stackLink({ start, branches = [], host, writeBody }) {
   const byHand = `gh stack link --base ${start} ${branches.join(' ')}`;
@@ -1499,10 +1522,9 @@ export function stackLink({ start, branches = [], host, writeBody }) {
     if (edited.status !== 0) notes.push(`${layer.branch}: could not add the stack section to pull request #${layer.number}.`);
   });
   const shown = layers.map(({ branch, number, title }) => ({ branch, number, title }));
-  const linked = host(['stack', 'link', '--base', start, ...branches]);
-  if (linked.status === 0) return { linked: true, layers: shown, notes, byHand };
-  const why = `${linked.stderr ?? ''}${linked.stdout ?? ''}`.trim().split(/\r?\n/)[0] || `exit ${linked.status}`;
-  notes.push(`The pull requests are stacked by their base branches but not linked as a GitHub stack: gh stack link failed (${why}).`);
+  const result = linkAndVerify({ host, start, branches, numbers: layers.map((layer) => layer.number) });
+  if (result.linked) return { linked: true, stack: result.stack, layers: shown, notes, byHand };
+  notes.push(`The pull requests are stacked by their base branches but not linked as a GitHub stack: ${result.why}.`);
   return { linked: false, layers: shown, notes, byHand };
 }
 

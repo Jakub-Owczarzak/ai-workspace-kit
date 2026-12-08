@@ -947,11 +947,12 @@ describe('prCheck: a bucket\'s pull request text before it is opened', () => {
     const { stackLink } = await import('./factory-guard.mjs');
     const prs = { 'factory/1-a': { number: 4, title: 'A', body: 'Body A' }, 'factory/2-b': { number: 5, title: 'B', body: 'Body B' } };
     const branches = ['factory/1-a', 'factory/2-b'];
-    const attempt = (stackStatus) => {
+    const attempt = (stackStatus, shown = stackStatus ? '' : '7') => {
       const calls = [];
       const written = [];
       const host = (args) => {
         calls.push(args.join(' '));
+        if (args[0] === 'api') return { status: 0, stdout: `${shown}\n`, stderr: '' };
         if (args[0] === 'pr' && args[1] === 'view') return { status: 0, stdout: JSON.stringify(prs[args[2]]), stderr: '' };
         if (args[0] === 'stack') return { status: stackStatus, stdout: '', stderr: stackStatus ? 'unknown command "stack" for "gh"' : '' };
         return { status: 0, stdout: '', stderr: '' };
@@ -967,6 +968,11 @@ describe('prCheck: a bucket\'s pull request text before it is opened', () => {
     assert.match(linked.written[1].text, /bottom up: #4, then #5/);
     assert.ok(linked.calls.includes('pr edit 5 --body-file body-factory/2-b.md'));
     assert.ok(linked.calls.includes('stack link --base main factory/1-a factory/2-b'));
+    assert.equal(linked.result.stack, 7, 'the stack number is the one GitHub reports');
+    const unseen = attempt(0, '');
+    assert.equal(unseen.result.linked, false, 'a link GitHub does not show is no stack');
+    assert.match(unseen.result.notes.join('\n'), /GitHub does not show them in one stack after gh stack link \(#4, #5\)/);
+    assert.equal(unseen.calls.filter((call) => call.startsWith('stack link')).length, 2, 'tried once more');
     const failed = attempt(1);
     assert.equal(failed.result.linked, false);
     assert.match(failed.result.notes.join('\n'), /not linked as a GitHub stack: gh stack link failed \(unknown command "stack" for "gh"\)/);
