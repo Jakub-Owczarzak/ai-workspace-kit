@@ -5,7 +5,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { dedupeShots, designPairs, designWarnings, falseReferenceClaims, filesRead, listImages, missingComparisons, onlyFilter, parseDesignLine, parseVariant, shotHash, unreadVariants, verifyReview } from './design-guard.mjs';
+import { dedupeShots, designPairs, designWarnings, falseReferenceClaims, filesRead, listImages, missingComparisons, onlyFilter, parseDesignLine, parseVariant, sameInBothThemes, shotHash, unreadVariants, verifyReview } from './design-guard.mjs';
 
 const SCRIPT = join(dirname(fileURLToPath(import.meta.url)), 'design-guard.mjs');
 const roots = [];
@@ -66,6 +66,17 @@ describe('dedupeShots', () => {
     const variant = dedupeShots({ dir, files: names, taken, references: ['design/x/web-1440-dark.png'] });
     assert.deepEqual(variant.keep, ['old-web-1440-dark.png'], 'the unchanged screen is the only one of the reference variant');
     assert.ok(!variant.unchanged.some((item) => item.file === 'old-web-1440-dark.png'));
+  });
+});
+
+describe('sameInBothThemes', () => {
+  it('names a picture saved as light and as dark when other screens do change with the theme', () => {
+    const files = { 'home-web-1440-light.png': 'white', 'home-web-1440-dark.png': 'black', 'switched-web-1440-light.png': 'black' };
+    assert.deepEqual(sameInBothThemes(folder(files), Object.keys(files)), ['home-web-1440-dark.png, switched-web-1440-light.png are the same picture, saved as light and as dark.']);
+  });
+  it('says nothing for an app whose screens never change with the theme', () => {
+    const files = { 'home-web-1440-light.png': 'one', 'home-web-1440-dark.png': 'one' };
+    assert.deepEqual(sameInBothThemes(folder(files), Object.keys(files)), []);
   });
 });
 
