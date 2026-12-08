@@ -69,6 +69,20 @@ describe('dedupeShots', () => {
   });
 });
 
+describe('a Design line with several folders', () => {
+  it('gives every folder, with the first one as the place exported images go', () => {
+    assert.deepEqual(parseDesignLine('- Design: design/a, `design/b`; design/c (screenshots: x-*, y-*)'), { dir: 'design/a', dirs: ['design/a', 'design/b', 'design/c'], only: ['x-*', 'y-*'] });
+    assert.deepEqual(parseDesignLine('- Design: design/home.').dirs, ['design/home']);
+  });
+  it('pairs on the command line with the references of every folder', () => {
+    const shots = folder(['home-web-1440-light.png', 'home-web-1440-dark.png']);
+    const light = folder(['web-1440-light.png']);
+    const dark = folder(['web-1440-dark.png']);
+    const result = spawnSync('node', [SCRIPT, 'pairs', '--shots', shots, '--refs', `${light},${dark}`], { encoding: 'utf8' });
+    assert.equal(result.status, 0, result.stdout + result.stderr);
+  });
+});
+
 describe('designPairs', () => {
   it('pairs every screenshot variant with the reference of the same viewport and theme', () => {
     const pairs = designPairs({ shots: SHOTS, refs: REFS });
@@ -240,9 +254,9 @@ describe('verifyReview: the whole check', () => {
 
 describe('the Design line of a bucket and the screenshot filter', () => {
   it('reads the folder and the screenshot prefixes', () => {
-    assert.deepEqual(parseDesignLine('### Bucket 5: x\n- Goal: y\n- Design: design/home (screenshots: home-*, hero-*)\n- E2E: yes'), { dir: 'design/home', only: ['home-*', 'hero-*'] });
-    assert.deepEqual(parseDesignLine('- Design: `design/home`'), { dir: 'design/home', only: [] });
-    assert.deepEqual(parseDesignLine('- Design: design/home.'), { dir: 'design/home', only: [] });
+    assert.deepEqual(parseDesignLine('### Bucket 5: x\n- Goal: y\n- Design: design/home (screenshots: home-*, hero-*)\n- E2E: yes'), { dir: 'design/home', dirs: ['design/home'], only: ['home-*', 'hero-*'] });
+    assert.deepEqual(parseDesignLine('- Design: `design/home`'), { dir: 'design/home', dirs: ['design/home'], only: [] });
+    assert.deepEqual(parseDesignLine('- Design: design/home.'), { dir: 'design/home', dirs: ['design/home'], only: [] });
     assert.equal(parseDesignLine('- Goal: nothing'), null);
     assert.equal(parseDesignLine(undefined), null);
   });

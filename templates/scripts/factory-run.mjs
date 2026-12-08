@@ -2040,7 +2040,7 @@ async function run({ root, env, out, pushApproved, sourcesOnly = false, ghComman
     // `- Design images: 28:11 = mobile-360-dark, ...`: reference images the plan asks to be exported from Figma are created here, before
     // they are looked for, so a plan that starts from a Figma link needs no hand-made design pack. Images that are there are kept.
     const referenceEnv = { ...process.env, ...env };
-    const exportedRefs = await exportDesignReferences({ root, dir: designLine?.dir, blockText: planExcerpt(planText, id), fileKey: state.sources?.fileKey ?? parseSourcesLine(planText)?.fileKey, env: referenceEnv, apiBase: referenceEnv.FIGMA_API_BASE });
+    const exportedRefs = await exportDesignReferences({ root, dir: designLine?.dir, dirs: designLine?.dirs, blockText: planExcerpt(planText, id), fileKey: state.sources?.fileKey ?? parseSourcesLine(planText)?.fileKey, env: referenceEnv, apiBase: referenceEnv.FIGMA_API_BASE });
     if (!exportedRefs.ok) return stop(`Bucket ${id}: ${exportedRefs.reason}`, '', `What to do next: ${exportedRefs.next}`);
     if (exportedRefs.created.length) {
       out(`Bucket ${id}: exported ${exportedRefs.created.length} reference image(s) from Figma into ${designLine.dir}: ${exportedRefs.created.join(', ')}.`);
@@ -2048,9 +2048,12 @@ async function run({ root, env, out, pushApproved, sourcesOnly = false, ghComman
       entry.exportedRefs = [...new Set([...(entry.exportedRefs ?? []), ...exportedRefs.created.map((name) => `${designLine.dir}/${name}`.replaceAll('\\', '/'))])];
       writeState(root, state);
     }
-    const designRefs = designLine ? listImages(join(root, designLine.dir)) : [];
+    // A Design line may name several folders (a bucket that checks the screens of earlier ones).
+    const designAt = designLine?.dirs.join(', ') ?? '';
+    const designEmpty = (designLine?.dirs ?? []).filter((folder) => !listImages(join(root, folder)).length);
+    const designRefs = (designLine?.dirs ?? []).flatMap((folder) => listImages(join(root, folder)));
     const designDocs = designLine
-      ? [...['README.md'].map((name) => join(root, designLine.dir, name)).filter((file) => existsSync(file)).map((file) => ({ file: `${designLine.dir}/${basename(file)}`, text: readFileSync(file, 'utf8') })), { file: 'PLAN.md', text: planExcerpt(planText, id) }]
+      ? [...designLine.dirs.filter((folder) => existsSync(join(root, folder, 'README.md'))).map((folder) => ({ file: `${folder}/README.md`, text: readFileSync(join(root, folder, 'README.md'), 'utf8') })), { file: 'PLAN.md', text: planExcerpt(planText, id) }]
       : [];
     const designShots = () => (entry.shots ?? []).filter(onlyFilter(designLine?.only ?? [])).map((file) => join(root, file));
     const designOn = () => Boolean(designLine && designRefs.length && entry.shots?.length);
@@ -2103,7 +2106,7 @@ async function run({ root, env, out, pushApproved, sourcesOnly = false, ghComman
       const warnings = designWarnings({ docs: designDocs, refs: designRefs });
       const names = (files) => files.map((file) => basename(file)).join(', ');
       return [
-        `\n\nThe design this bucket implements is in ${designLine.dir}. The script pairs each screenshot with the reference of the SAME viewport and theme. Open BOTH images of every pair, compare them, and list each pair in a block that starts with the line \`Compared:\`, one line each: \`- <screenshot> <-> <reference>: <what you saw>\`. The script checks that list and the files you really opened: a review that leaves a pair out is sent back, and a light screenshot is never compared with a dark reference.`,
+        `\n\nThe design this bucket implements is in ${designAt}. The script pairs each screenshot with the reference of the SAME viewport and theme. Open BOTH images of every pair, compare them, and list each pair in a block that starts with the line \`Compared:\`, one line each: \`- <screenshot> <-> <reference>: <what you saw>\`. The script checks that list and the files you really opened: a review that leaves a pair out is sent back, and a light screenshot is never compared with a dark reference.`,
         pairs.compare.map((item) => `- ${item.viewport} ${item.theme}: ${names(item.shots)} <-> ${names(item.refs)}`).join('\n'),
         'Compare the WHOLE screenshot with the WHOLE reference, not only the component the bucket is about. Anything the screenshot shows that the reference does not (a second header or navigation, a marketing section, a duplicated control, an extra toolbar, a bottom sheet where the reference has a popover) is a blocking finding, and so is anything the reference shows that the screenshot lacks. A screenshot that was scrolled or cropped to a component, so that the rest of the page cannot be seen, is itself a blocking finding: it must show the route as a user first sees it. A difference you can see is a defect, never a [nit].',
         pairs.uncovered.length ? `No reference exists for ${pairs.uncovered.map((item) => `${item.viewport} ${item.theme}`).join(', ')}: report that as a blocking finding.` : '',
@@ -2480,8 +2483,8 @@ async function run({ root, env, out, pushApproved, sourcesOnly = false, ghComman
       // The review of the staged change by a fresh worker that must not change anything.
       const before = treeFingerprint(root);
       // A bucket that names a design must be able to be checked against it: references to compare with, screenshots to compare.
-      if (designLine && !designRefs.length) return stop(`Bucket ${id}: its plan says "Design: ${designLine.dir}", but that folder has no reference images, so the build cannot be checked against the design.`, '', `What to do next: put the reference images (named like web-1440-light.png) in ${designLine.dir}, or correct the Design line, then start the script again.`);
-      if (designLine && !entry.shots?.length) return stop(`Bucket ${id}: its plan says "Design: ${designLine.dir}", but the bucket produced no screenshots to compare with it.`, '', 'What to do next: mark the bucket `E2E: yes` with tests.e2e on, and make the e2e test save one screenshot per viewport and theme (named like home-web-1440-light.png) in e2e-out/, then start the script again.');
+      if (designLine && designEmpty.length) return stop(`Bucket ${id}: its plan says "Design: ${designAt}", but ${designLine.dirs.length === 1 ? 'that folder' : designEmpty.join(', ')} has no reference images, so the build cannot be checked against the design.`, '', `What to do next: put the reference images (named like web-1440-light.png) in ${designEmpty.join(', ')}, or correct the Design line, then start the script again.`);
+      if (designLine && !entry.shots?.length) return stop(`Bucket ${id}: its plan says "Design: ${designAt}", but the bucket produced no screenshots to compare with it.`, '', 'What to do next: mark the bucket `E2E: yes` with tests.e2e on, and make the e2e test save one screenshot per viewport and theme (named like home-web-1440-light.png) in e2e-out/, then start the script again.');
       const parts = reviewParts();
       const reports = [];
       const askReviewer = async (index) => {
@@ -2513,8 +2516,8 @@ async function run({ root, env, out, pushApproved, sourcesOnly = false, ghComman
       if (designCheck && !designCheck.ok && designCheck.pairs.uncovered.length && !entry.designFixes) {
         entry.designFixes = 1;
         const uncoveredNames = designCheck.pairs.uncovered.map((item) => `${item.viewport} ${item.theme} (${item.shots.map((file) => basename(file)).join(', ')})`).join('; ');
-        out(`Bucket ${id}: the build saves screenshots that have no reference in ${designLine.dir} (${designCheck.pairs.uncovered.map((item) => `${item.viewport} ${item.theme}`).join(', ')}); the fixer takes them out of the e2e test.`);
-        const fixed = await callWorker('fixer', `The design folder ${designLine.dir} has no reference image for: ${uncoveredNames}. The plan's Decision policy says what to do when a theme or viewport has no reference: save and compare only the themes and viewports that have a reference, and list the others under Notes as a Known gap. Change this bucket's e2e test so it saves screenshots only for the viewports and themes that have a reference in ${designLine.dir}, and delete the screenshot files named above from e2e-out/ (that folder is not committed). Do not add reference images and do not change ${designLine.dir}. Run the bucket's e2e command again and write the Known gap in your handoff Notes.`);
+        out(`Bucket ${id}: the build saves screenshots that have no reference in ${designAt} (${designCheck.pairs.uncovered.map((item) => `${item.viewport} ${item.theme}`).join(', ')}); the fixer takes them out of the e2e test.`);
+        const fixed = await callWorker('fixer', `The design folder ${designAt} has no reference image for: ${uncoveredNames}. The plan's Decision policy says what to do when a theme or viewport has no reference: save and compare only the themes and viewports that have a reference, and list the others under Notes as a Known gap. Change this bucket's e2e test so it saves screenshots only for the viewports and themes that have a reference in ${designAt}, and delete the screenshot files named above from e2e-out/ (that folder is not committed). Do not add reference images and do not change ${designAt}. Run the bucket's e2e command again and write the Known gap in your handoff Notes.`);
         if (fixed) return stopAndRestart(`Bucket ${id}: ${fixed.reason}`, fixed.details);
         entry.step = 'verify';
         entry.fixRounds = 0;

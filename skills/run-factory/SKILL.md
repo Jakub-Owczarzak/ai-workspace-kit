@@ -148,7 +148,8 @@ The preflight lists the buckets still to build. For each one:
    start the `reviewer` subagent (give it the handoff path with the bucket and the `factory.untrustedText` value).
    - **The design check, for a bucket with a `Design:` line.** Before the review run
      `node scripts/design-guard.mjs pairs --shots .claude/factory/shots/<id> --refs <the Design folder> --docs <folder>/README.md`
-     (add `--only <prefix*,prefix*>` for the line's `screenshots:` list). It prints which screenshot goes with which
+     (add `--only <prefix*,prefix*>` for the line's `screenshots:` list; when the line names several folders, give `--refs` and
+     `--docs` all of them, separated by commas). It prints which screenshot goes with which
      reference (same viewport, same theme), any screenshot without a reference or reference without a screenshot, and any
      written rule that may contradict the references ("always dark" while light references exist). Give the reviewer that
      list: it must open both images of every pair and list them under `Compared:`. When it returns, save its report to a
