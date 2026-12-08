@@ -134,7 +134,8 @@ with `--dry-run` first and show the result. An existing `.claude/orchestrator.js
 and only after the user said yes to replacing their workers. For a local setup then run
 `node scripts/local-llm-check.mjs` and show its lines.
 
-Read the `WARNING` lines first. A warning about older kit scripts means newer scripts may silently do nothing:
+An upgrade updates by itself the files that are still as the kit wrote them; what it skips was edited or has no
+record. Read the `WARNING` lines first. A warning about older kit scripts means newer scripts may silently do nothing:
 show the user the difference (`diff` each listed script against `<KIT>/templates/scripts/`), and only after they
 agree run `apply` again with `--force`. That replaces kit-owned files only; `PLAN.md`, `CHANGELOG.md`,
 `REVIEW.md`, `workflow.json` and the release workflow are never replaced. `NOTE` lines are information: for

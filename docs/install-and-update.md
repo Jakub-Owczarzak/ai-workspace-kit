@@ -220,11 +220,12 @@ node .claude/workspace-kit/bin/cli.mjs apply --choices .claude/workspace-kit/cho
 again. `.claude/workspace-kit/.kit-version` holds the package version of the copy you have; `apply` refuses
 to run if it is missing, which is what stops a half-upgraded kit from being used.
 
-After an upgrade the installed `wk-*` skills and the `scripts/*.mjs` are older than the kit's. They are listed
-as skipped, and scripts get a **warning**: newer scripts depend on them and can silently do nothing until they
-are updated. Compare, then run `apply` again with `--force`. That replaces files the kit owns, including any
-edit you made to an installed `wk-` skill or script. It never replaces `PLAN.md`, `CHANGELOG.md`, `REVIEW.md`,
-`workflow.json` or the release workflow.
+After an upgrade, `apply` updates every installed `wk-*` skill and `scripts/*.mjs` that is still exactly as the
+kit wrote it (it records a fingerprint of each file it creates; line endings do not count). A file you edited, or
+one the kit has no record of, is listed as skipped, and scripts get a **warning**: newer scripts depend on them
+and can silently do nothing until they are updated. Compare, then run `apply` again with `--force`. That replaces
+files the kit owns, including any edit you made to an installed `wk-` skill or script. It never replaces
+`PLAN.md`, `CHANGELOG.md`, `REVIEW.md`, `workflow.json` or the release workflow.
 
 **A new option is not turned on by an upgrade, but `apply` tells you about it once.** `apply` installs exactly what
 `choices.json` lists, so an option added in a newer kit (for example `check.reviewer-guard`, added in 0.4.0) stays off.
