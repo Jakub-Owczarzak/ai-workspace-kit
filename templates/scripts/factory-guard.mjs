@@ -172,7 +172,7 @@ export function sizeNotes(planText, buckets = parseBucketMap(planText), { maxSiz
   // its 128K context four times on one bucket, and the plan had a bucket of 17 steps).
   const tooBig = maxSize
     ? buckets.filter((bucket) => bucket.pending && size(bucket) > maxSize && size(bucket) <= maxSize * HARD_SIZE_FACTOR)
-      .map((bucket) => `Bucket ${bucket.id} (${bucket.name}) has ${size(bucket)} steps and design nodes; the builder's context fits about ${maxSize} (limits.maxBucketSteps in .claude/orchestrator.json changes that). Split it before the run, or the builder will compact its context again and again.`)
+      .map((bucket) => `Bucket ${bucket.id} (${bucket.name}) has ${size(bucket)} steps and design nodes; the builder's context fits about ${maxSize} (limits.maxBucketSteps in .claude/orchestrator.json changes that). It is over by ${size(bucket) - maxSize}: the builder may compact its context a few times. Splitting it helps; this is only a warning (the run stops above ${maxSize * HARD_SIZE_FACTOR}).`)
     : [];
   const largest = Math.max(0, ...buckets.filter((bucket) => !bucket.pending).map(size));
   if (!largest) return tooBig;
@@ -244,7 +244,9 @@ export function planNameNotes(planText, buckets, known) {
   };
   return buckets.filter((bucket) => bucket.pending).flatMap((bucket) => {
     const missing = [...new Set(stepsOf(bucket).flatMap(names).filter((name) => !planned.includes(name) && !exists(name)))];
-    return missing.length ? [`Bucket ${bucket.id} (${bucket.name}): its Steps name what the code does not have: ${missing.map((name) => `\`${name}\``).join(', ')}. Correct the plan, or write "new" in the step that creates it; this is only a warning.`] : [];
+    // A new project has little code, so a bucket can name dozens of things that do not exist yet: show the first few.
+    const shown = missing.slice(0, 6).map((name) => `\`${name}\``).join(', ') + (missing.length > 6 ? ` and ${missing.length - 6} more` : '');
+    return missing.length ? [`Bucket ${bucket.id} (${bucket.name}): its Steps name what the code does not have: ${shown}. Correct the plan, or write "new" in the step that creates it; this is only a warning.`] : [];
   });
 }
 
@@ -610,6 +612,18 @@ export function readState(root) {
   }
 }
 
+/** The branches of buckets the driver started and did not finish: branch -> bucket id. A missing or broken driver state means none. */
+export function unfinishedBranches(root) {
+  const found = new Map();
+  try {
+    const buckets = JSON.parse(readFileSync(join(root, FACTORY_DIR, 'driver-state.json'), 'utf8'))?.buckets ?? {};
+    for (const [id, entry] of Object.entries(buckets)) if (entry?.branch && entry.step && entry.step !== 'done') found.set(entry.branch, id);
+  } catch {
+    // No driver state: nothing is being resumed.
+  }
+  return found;
+}
+
 function writeState(root, state) {
   mkdirSync(join(root, FACTORY_DIR), { recursive: true });
   writeFileSync(statePath(root), `${JSON.stringify(state, null, 2)}\n`);
@@ -845,7 +859,12 @@ export function preflight(root, { env = process.env, run } = {}) {
   const foreign = outside.filter((line) => !line.startsWith('??') && !local.includes(line)).map((line) => line.slice(3).trim());
   if (local.length) notes.push(`Changed files that git tracks although .gitignore lists them: ${local.map((line) => line.slice(3).trim()).join(', ')}. They are not committed.`);
   const strays = outside.filter((line) => line.startsWith('??')).map((line) => line.slice(3).trim());
-  if (foreign.length) {
+  // A run that stopped inside a bucket leaves that bucket's files in the tree (staged or not); on that bucket's own branch they are
+  // its work, and the run resumes it. Without this, every restart in the middle of a bucket stopped here (run 13, bucket 5).
+  const resuming = result.branch ? unfinishedBranches(root).get(result.branch) : null;
+  if (foreign.length && resuming) {
+    notes.push(`Bucket ${resuming} stopped before it was committed: its ${foreign.length} uncommitted file${foreign.length === 1 ? '' : 's'} on ${result.branch} are kept and the run resumes it.`);
+  } else if (foreign.length) {
     const shown = foreign.slice(0, 5).join(', ') + (foreign.length > 5 ? `, and ${foreign.length - 5} more` : '');
     problems.push(`There are uncommitted changes outside PLAN.md: ${shown}. Commit or stash them first.`);
   }

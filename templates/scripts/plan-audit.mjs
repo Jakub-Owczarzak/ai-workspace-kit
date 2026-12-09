@@ -255,7 +255,10 @@ export function auditPlan({ planText, spec }) {
       if (unsaid.size) warn('widths-not-said', `In bucket ${bucket.id} the text never names a width it has reference images for: ${listed(unsaid)}.`);
       else if (!references.length && !said.size && own.length) warn('widths-not-said', `The design bucket ${bucket.id} does not say which widths to compare; its frames are ${listed(new Set(own))} wide.`);
     }
-    if (/\bshared\b/i.test(bucket.text)) {
+    // Only a bucket that has something drawn: a backend bucket that says "shared handler guard" has no widths to compare
+    // (run 14, auth-package: the warning fired on a server-handlers bucket).
+    const drawnHere = Boolean(parseDesignLine(bucket.text)) || said.size > 0 || frames.some((frame) => frame.buckets.includes(bucket.id));
+    if (drawnHere && /\bshared\b/i.test(bucket.text)) {
       const missing = [...drawn].filter((width) => !said.has(width));
       if (missing.length) warn('shared-widths', `The shared component in bucket ${bucket.id} is not named at every drawn width: add ${listed(missing)}, or say "not compared" for it.`);
     }

@@ -531,14 +531,33 @@ const MANY_REVIEW_CALLS = 6; // from here on the run says how to narrow the scre
 // The pictures a bucket's review compares. A `(screenshots: ...)` filter on the Design line decides. Without one, the pictures
 // named after a Design folder (design/dcf-simple -> dcf-simple*) are compared; when none is, all of them are (the old way).
 // Without this, a bucket for one screen was compared on every screen of the app in dozens of calls (run 13, bucket 4).
-export const scopeDesignShots = ({ shots, only = [], dirs = [] }) => {
+/**
+ * The reference images of one design folder that this bucket is reviewed against. Two buckets may share a folder (steady-* for one,
+ * custom-* for the next); the pairing is by viewport and theme, so the other bucket's references would be compared with this
+ * bucket's screens (run 13). When the bucket's `Design images:` line names images that are in the folder, only those; else all.
+ */
+export const scopeReferences = ({ refs, images = [] }) => {
+  const stem = (file) => String(file).split(/[\\/]/).pop().replace(/\.[^.]+$/, '').toLowerCase();
+  const wanted = new Set(images.map((image) => String(image.name).toLowerCase()));
+  const own = refs.filter((file) => wanted.has(stem(file)));
+  return own.length ? own : refs;
+};
+
+/** The pictures of a bucket's e2e run that belong to an earlier bucket: the name of a committed picture, other content, and not one of this bucket's own screens. */
+export const leftForEarlier = ({ keep, taken = {}, hashOf, own }) => keep.filter((file) => taken[file]?.hash && taken[file].hash !== hashOf(file) && !own.has(file));
+
+export const scopeDesignShots =({ shots, only = [], dirs = [], refs = [] }) => {
   if (only.length) return shots.filter(onlyFilter(only));
   // The whole folder name first (design/dcf-simple -> dcf-simple*), then its first word (dcf*): run 13's pictures were named
   // dcf-<viewport>-<theme> although the folders were dcf-simple and dcf-calculator.
+  // A narrower set counts only when it leaves no reference without a screenshot: bucket 5 of run 13 named two pictures
+  // dcf-calculator-tablet-* and the rest dcf-steady-*, so the folder name alone hid the phone and web pictures and the
+  // review could never cover those references (4 problems, three tries, a stop).
+  const covers = (list) => !refs.length || designPairs({ shots: list, refs }).unchecked.length === 0;
   const names = dirs.map((dir) => dir.split(/[\\/]/).filter(Boolean).pop());
   for (const prefixes of [names, names.map((name) => name.split('-')[0])]) {
     const named = shots.filter(onlyFilter(prefixes.map((prefix) => `${prefix}*`)));
-    if (named.length) return named;
+    if (named.length && covers(named)) return named;
   }
   return shots;
 };
@@ -2183,11 +2202,12 @@ async function run({ root, env, out, pushApproved, sourcesOnly = false, ghComman
     // A Design line may name several folders (a bucket that checks the screens of earlier ones).
     const designAt = designLine?.dirs.join(', ') ?? '';
     const designEmpty = (designLine?.dirs ?? []).filter((folder) => !listImages(join(root, folder)).length);
-    const designRefs = (designLine?.dirs ?? []).flatMap((folder) => listImages(join(root, folder)));
+    const ownImages = parseImagesLine(planExcerpt(planText, id))?.images ?? [];
+    const designRefs = (designLine?.dirs ?? []).flatMap((folder) => scopeReferences({ refs: listImages(join(root, folder)), images: ownImages }));
     const designDocs = designLine
       ? [...designLine.dirs.filter((folder) => existsSync(join(root, folder, 'README.md'))).map((folder) => ({ file: `${folder}/README.md`, text: readFileSync(join(root, folder, 'README.md'), 'utf8') })), { file: 'PLAN.md', text: planExcerpt(planText, id) }]
       : [];
-    const designShots = () => scopeDesignShots({ shots: entry.shots ?? [], only: designLine?.only ?? [], dirs: designLine?.dirs ?? [] }).map((file) => join(root, file));
+    const designShots = () => scopeDesignShots({ shots: entry.shots ?? [], only: designLine?.only ?? [], dirs: designLine?.dirs ?? [], refs: designRefs }).map((file) => join(root, file));
     const designOn = () => Boolean(designLine && designRefs.length && entry.shots?.length);
     // The interaction crawl, for a bucket that changes the user interface (factory-crawl.mjs).
     const crawlWanted = Boolean(designLine || bucketE2e(planText, id));
@@ -2214,7 +2234,10 @@ async function run({ root, env, out, pushApproved, sourcesOnly = false, ghComman
       } finally {
         clearInterval(sign);
       }
+      // Say when it ended and where its report is: the log used to show only "still running", so nobody could tell how long a
+      // crawl took (run 13: about 20 minutes on a small app, against about 9 in the docs).
       if (!crawled.complete) out(`Bucket ${id}: the interaction crawl did not finish; see ${crawled.report}.`);
+      else out(`Bucket ${id}: the interaction crawl finished after ${Math.max(1, Math.round((Date.now() - crawlStarted) / 60000))} min; its report is ${crawled.report}.`);
       return crawled;
     };
     // What is there before the first such bucket is built is old: only what comes after it can be new.
@@ -2301,8 +2324,13 @@ async function run({ root, env, out, pushApproved, sourcesOnly = false, ghComman
       entry.calls[role] = (entry.calls[role] ?? 0) + 1;
       const number = entry.calls[role];
       const partly = (role === 'escalation' || (role === 'builder' && number > 1)) ? 'The files of this bucket may already be partly changed by an earlier attempt: run `git status` and `git diff` first and continue from there; do not start over.\n\n' : '';
+      // Nobody reads a chat answer or approves a draft in a run (run 14: a builder ran the code-rules skill, wrote its draft into
+      // the chat, "waited for approval" and changed nothing; the next attempt only heard "continue from git status").
+      const nobodyAnswers = (role === 'builder' || role === 'fixer')
+        ? 'Nobody reads your chat answer or approves a draft: do not wait for approval, and do not run a skill that interviews or drafts for approval (code rules, planning). Edit the files of this bucket and write the handoff file; an answer without edits counts as failed.' + (number > 1 && role === 'builder' ? ' If your last attempt ended with a draft in the chat and no edits, that was the mistake: start editing now.' : '') + '\n\n'
+        : '';
       const commands = Object.entries(projectCommands(agentsText)).map(([key, command]) => `- ${key}: ${command}`).join('\n') || '- (none found in AGENTS.md)';
-      const task = role === 'fixer' ? `Fix bucket ${id} (${name}). The script found this wrong:\n\n${problemText}\n\nFix the cause, run the checks again and write the handoff file again (the whole report: its Changed lines must list every file of this bucket that differs from the last commit, by full path, not only the files you change now; git status shows them). If your fix adds or changes logic, add or update a test that covers it and run it. Findings tagged [pre-existing] are about old code outside this bucket: leave them.`
+      const task = role === 'fixer' ? `Fix bucket ${id} (${name}). The script found this wrong:\n\n${problemText}\n\nFix the cause, run the checks again and write the handoff file again (the whole report: its Changed lines must list every file of this bucket that differs from the last commit, by full path, not only the files you change now; git status shows them). If your fix adds or changes logic, add or update a test that covers it and run it. If a finding is a bug that someone found by reading the code (a race, a hang, a leak), first write a test that fails because of it and run it: if you cannot make it fail, say so in the handoff and keep the change small, because a fix for a bug that was never shown tends to cause the next finding. Findings tagged [pre-existing] are about old code outside this bucket: leave them.`
         : role === 'reviewer' ? `Review bucket ${id} (${name}): the staged change (\`git diff --cached\`). Read the handoff file, then judge the change from the diff and the files.${reviewChecklist()}`
           : role === 'writer' || role === 'diagnoser' ? problemText
             : `Build bucket ${id} (${name}).`;
@@ -2358,7 +2386,7 @@ async function run({ root, env, out, pushApproved, sourcesOnly = false, ghComman
         '',
         '## Your task',
         '',
-        partly + (role === 'builder' || role === 'escalation' ? 'Build the bucket whose plan follows.' : task),
+        partly + nobodyAnswers + (role === 'builder' || role === 'escalation' ? 'Build the bucket whose plan follows.' : task),
         '',
         ...(changesCode && designLine ? ['## Structure of the design', '', 'For every table or scrolling row of this design, compare the column set (names, order, count) and the scroll width with the children and the width of its node in design/figma-spec.json, when that file exists. Check both in the end-to-end test: a screenshot shows only what fits.', ''] : []),
         // The numbers the script saved from the design tool: the one place a worker takes a design's numbers from.
@@ -2721,6 +2749,9 @@ async function run({ root, env, out, pushApproved, sourcesOnly = false, ghComman
       while (designCheck && !designCheck.ok && designAsks < MAX_DESIGN_ASKS) {
         designAsks += 1;
         out(`Bucket ${id}: the review did not cover the design (${designCheck.problems.length} problem(s)); asking the reviewer again (${designAsks} of ${MAX_DESIGN_ASKS}).`);
+        // What was missing, so a watcher can tell a reviewer that left pairs out from a script that expects the wrong pairs.
+        for (const problem of designCheck.problems.slice(0, 6)) out(`  - ${String(problem).replace(/\s+/g, ' ').slice(0, 240)}`);
+        if (designCheck.problems.length > 6) out(`  - ... and ${designCheck.problems.length - 6} more (all of them go to the reviewer).`);
         // Only the parts that fell short are asked again.
         for (const index of reports.flatMap((report, at) => (report.check.ok ? [] : [at]))) {
           const halted = await askReviewer(index);
@@ -3291,6 +3322,15 @@ async function assess({ root, handoff, agentsText, baseline, planText, id, e2eOn
     let picked = dedupeShots({ dir: outDir, files: pngs, taken, references });
     // A design bucket is compared with something even when none of its screens changed.
     if (design && !picked.keep.length && pngs.length) picked = dedupeShots({ dir: outDir, files: pngs, references });
+    // The suite runs every spec, so a screen of an EARLIER bucket comes out again, a little different (data, timing). With the name
+    // of a committed picture and outside this bucket's own screens it is left as it is: taking it would delete the earlier bucket's
+    // picture after the commit (run 13: bucket 5 would have replaced pictures of buckets 1 and 4).
+    const ownScreens = new Set(scopeDesignShots({ shots: pngs, only, dirs: designDirs, refs: references }));
+    const foreign = leftForEarlier({ keep: picked.keep, taken, hashOf: (file) => shotHash(join(outDir, file)), own: ownScreens });
+    if (foreign.length) {
+      picked = { ...picked, keep: picked.keep.filter((file) => !foreign.includes(file)) };
+      out(`${foreign.length} picture${foreign.length === 1 ? '' : 's'} of earlier buckets came out different again and ${foreign.length === 1 ? 'is' : 'are'} left as ${foreign.length === 1 ? 'it was' : 'they were'}: ${foreign.slice(0, 8).join(', ')}${foreign.length > 8 ? ', ...' : ''}.`);
+    }
     if (picked.keep.length) mkdirSync(shotsDir, { recursive: true });
     for (const file of picked.keep) copyFileSync(join(outDir, file), join(shotsDir, file));
     // The same name as a picture an earlier bucket took, with other content: this picture replaces that one (the earlier bucket's
@@ -3304,7 +3344,7 @@ async function assess({ root, handoff, agentsText, baseline, planText, id, e2eOn
     shots = picked.keep.map((file) => join(FACTORY_DIR, 'shots', String(id).replace(/[^\w.-]+/g, '-'), file));
     // Only the pictures of this bucket's screens: the suite saves every screen of the app, and an earlier bucket's screens that
     // do not change with the theme are not this bucket's to fix (run 13).
-    const themes = sameInBothThemes(outDir, scopeDesignShots({ shots: pngs, only, dirs: designDirs }));
+    const themes = sameInBothThemes(outDir, scopeDesignShots({ shots: pngs, only, dirs: designDirs, refs: references }));
     for (const line of themes) out(`Warning: ${line} Check that the test switches the theme.`);
     if (picked.unchanged.length || picked.repeated.length || themes.length) shotNotes = { unchanged: picked.unchanged.length, repeated: picked.repeated.length, themes };
   }
