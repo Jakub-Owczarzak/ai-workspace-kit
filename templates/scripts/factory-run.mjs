@@ -32,7 +32,7 @@
 // nothing, reads its `Blocking: <n>` line, sends blocking and [bug] findings to a fixer (at most three rounds), and records
 // the clean review with `scripts/check-review-gate.mjs record`. A reviewer started with the same command as the builder is
 // recorded as `--self-review`, so a gate that wants an independent review says so at push time. A bucket with more design pairs
-// than `limits.reviewPairsPerCall` (default 6) is reviewed in several calls, each with the worker's own budget and time limit:
+// than `limits.reviewPairsPerCall` (unset: 6, or 3 for a local reviewer) is reviewed in several calls, each with the worker's own budget and time limit:
 // the first reviews the code and its pairs, the others only their pairs. Their findings are added up, a part that left a pair out
 // is asked again, and nothing is committed while a pair is not compared.
 //
@@ -518,9 +518,33 @@ const DEFAULT_LOCAL_PROMPT_TOKENS = 25000;
 // `maxOutputChars` is how much of the end of a worker's output is kept (the usage figures and the log come from it). A
 // worker that records every turn (claude with --output-format stream-json) can need more than the default.
 // `reviewPairsPerCall`: one reviewer call has a budget and a time limit, and with many design pairs it opened only a few of them, so
-// more pairs than this are compared in several calls.
+// more pairs than this are compared in several calls. Unset, it follows the reviewer: a local one has a small context,
+// and six pairs already filled a 131K window, after which it started the images over and ran out of time.
+const REVIEW_PAIRS_PER_CALL = { local: 3, paid: 6 };
+// A worker that ended with a failure of its model server (HTTP 5xx, a dropped connection), not with a failure of its work.
+const TRANSIENT_WORKER_ERROR = /provider\.internal|"type"\s*:\s*"server_error"|failed to process mtmd|ECONNRESET|socket hang up/i;
+export const transientWorkerError = (failure) => Boolean(failure && !failure.hard && !failure.timedOut && !failure.tooLarge
+  && /^the \w+ worker failed \(exit code/.test(failure.reason ?? '') && TRANSIENT_WORKER_ERROR.test(String(failure.details ?? '')));
+const WORKER_SIGN_MINUTES = 10; // how often a long worker call says it is still working
+const CRAWL_SIGN_MINUTES = 5; // how often a running crawl says it is still there
+const MANY_REVIEW_CALLS = 6; // from here on the run says how to narrow the screenshots
+// The pictures a bucket's review compares. A `(screenshots: ...)` filter on the Design line decides. Without one, the pictures
+// named after a Design folder (design/dcf-simple -> dcf-simple*) are compared; when none is, all of them are (the old way).
+// Without this, a bucket for one screen was compared on every screen of the app in dozens of calls (run 13, bucket 4).
+export const scopeDesignShots = ({ shots, only = [], dirs = [] }) => {
+  if (only.length) return shots.filter(onlyFilter(only));
+  // The whole folder name first (design/dcf-simple -> dcf-simple*), then its first word (dcf*): run 13's pictures were named
+  // dcf-<viewport>-<theme> although the folders were dcf-simple and dcf-calculator.
+  const names = dirs.map((dir) => dir.split(/[\\/]/).filter(Boolean).pop());
+  for (const prefixes of [names, names.map((name) => name.split('-')[0])]) {
+    const named = shots.filter(onlyFilter(prefixes.map((prefix) => `${prefix}*`)));
+    if (named.length) return named;
+  }
+  return shots;
+};
+export const reviewPairsPerCall =(orchestrator) => orchestrator.limits.reviewPairsPerCall ?? REVIEW_PAIRS_PER_CALL[orchestrator.workers?.reviewer?.side] ?? REVIEW_PAIRS_PER_CALL.paid;
 const AUDIT_LINES = 12; // plan audit warnings printed at the start of a run; the report file holds all of them
-const DEFAULT_LIMITS = { maxPromptTokens: null, maxAttempts: 2, maxOutputChars: 200000, checkTimeoutSeconds: 600, e2eTimeoutSeconds: 1200, reviewPairsPerCall: 6, crawlTimeoutSeconds: 2700 };
+const DEFAULT_LIMITS = { maxPromptTokens: null, maxAttempts: 2, maxOutputChars: 200000, checkTimeoutSeconds: 600, e2eTimeoutSeconds: 1200, reviewPairsPerCall: null, maxBucketSteps: null, crawlTimeoutSeconds: 2700 };
 const CHECKS = ['lint', 'typecheck', 'test'];
 const E2E_OUT = 'e2e-out';
 // Roles that only read: they get the read-only tools and must leave the tree as it was.
@@ -1218,9 +1242,23 @@ export function parseReview(text, scope = null) {
 }
 
 /** The reports of a review split over several calls as one text. It ends with the sum of their `Blocking:` lines, or with none when a part has none. */
-function joinReviews(texts) {
+export function joinReviews(texts) {
   if (texts.length === 1) return texts[0];
-  const counts = texts.map((text) => parseReview(text).blocking);
+  // The same blocking finding in two parts (run 13: a picture problem named by both) is one finding, not two.
+  const seen = new Set();
+  const counts = texts.map((text) => {
+    const said = parseReview(text).blocking;
+    if (said === null) return null;
+    const lines = text.split(/\r?\n/);
+    const start = lines.findIndex((line) => /^\s*Blocking findings\b/i.test(line));
+    const end = lines.findIndex((line, index) => index > start && /^\s*(Other findings|Not checked)\b/i.test(line));
+    const keys = (start === -1 ? [] : lines.slice(start + 1, end === -1 ? undefined : end))
+      .filter((line) => /^\s*\d+\./.test(line) && !/\[pre-existing\]/i.test(line))
+      .map((line) => line.replace(/^\s*\d+\.\s*/, '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim().slice(0, 100));
+    const repeated = keys.filter((key) => seen.has(key)).length;
+    for (const key of keys) seen.add(key);
+    return Math.max(0, said - repeated);
+  });
   const parts = texts.map((text, index) => `## Part ${index + 1} of ${texts.length}\n\n${text.replace(/^\s*Blocking:\s*\d+\s*$/gim, '').trim()}`);
   if (counts.every((count) => count !== null)) parts.push(`Blocking: ${counts.reduce((sum, count) => sum + count, 0)}`);
   return parts.join('\n\n');
@@ -1612,7 +1650,10 @@ export async function runFactory({ root, env = process.env, out: print = console
     print(line);
     try {
       mkdirSync(dirname(logFile), { recursive: true });
-      appendFileSync(logFile, `${String(line)}\n`, 'utf8');
+      // The file says when each line was written (a long step is otherwise a silent gap); the screen does not repeat it.
+      const clock = new Date();
+      const hhmmss = [clock.getHours(), clock.getMinutes(), clock.getSeconds()].map((part) => String(part).padStart(2, '0')).join(':');
+      appendFileSync(logFile, `[${hhmmss}] ${String(line)}\n`, 'utf8');
     } catch {
       // The log is a convenience; a run never stops for it.
     }
@@ -2146,7 +2187,7 @@ async function run({ root, env, out, pushApproved, sourcesOnly = false, ghComman
     const designDocs = designLine
       ? [...designLine.dirs.filter((folder) => existsSync(join(root, folder, 'README.md'))).map((folder) => ({ file: `${folder}/README.md`, text: readFileSync(join(root, folder, 'README.md'), 'utf8') })), { file: 'PLAN.md', text: planExcerpt(planText, id) }]
       : [];
-    const designShots = () => (entry.shots ?? []).filter(onlyFilter(designLine?.only ?? [])).map((file) => join(root, file));
+    const designShots = () => scopeDesignShots({ shots: entry.shots ?? [], only: designLine?.only ?? [], dirs: designLine?.dirs ?? [] }).map((file) => join(root, file));
     const designOn = () => Boolean(designLine && designRefs.length && entry.shots?.length);
     // The interaction crawl, for a bucket that changes the user interface (factory-crawl.mjs).
     const crawlWanted = Boolean(designLine || bucketE2e(planText, id));
@@ -2159,12 +2200,20 @@ async function run({ root, env, out, pushApproved, sourcesOnly = false, ghComman
     }
     const runCrawl = async () => {
       out(`Bucket ${id}: the interaction crawl clicks through the running app.`);
-      const crawled = await crawlApp({ root, id, run: async (args) => {
-        const started = Date.now();
-        const result = await runWorker({ root, args, timeoutSeconds: orchestrator.limits.crawlTimeoutSeconds });
-        if (result.timedOut) for (const line of freePorts(orchestrator.ports ?? [], started)) out(line);
-        return result;
-      } });
+      const crawlStarted = Date.now();
+      // The crawl can run for up to 45 minutes and prints nothing while it does (run 13: it looked like a hang).
+      const sign = setInterval(() => out(`Bucket ${id}: the interaction crawl is still running (${Math.round((Date.now() - crawlStarted) / 60000)} min; limit ${Math.round(orchestrator.limits.crawlTimeoutSeconds / 60)} min).`), CRAWL_SIGN_MINUTES * 60000);
+      let crawled;
+      try {
+        crawled = await crawlApp({ root, id, run: async (args) => {
+          const started = Date.now();
+          const result = await runWorker({ root, args, timeoutSeconds: orchestrator.limits.crawlTimeoutSeconds });
+          if (result.timedOut) for (const line of freePorts(orchestrator.ports ?? [], started)) out(line);
+          return result;
+        } });
+      } finally {
+        clearInterval(sign);
+      }
       if (!crawled.complete) out(`Bucket ${id}: the interaction crawl did not finish; see ${crawled.report}.`);
       return crawled;
     };
@@ -2173,12 +2222,21 @@ async function run({ root, env, out, pushApproved, sourcesOnly = false, ghComman
       state.crawlKnown = knownFrom(await runCrawl());
       writeState(root, state);
     }
+    // A fixer whose model server answered with an error is asked again, twice at most (as the reviewer is: see askReviewer).
+    const callFixer = async (text) => {
+      let failure = await callWorker('fixer', text);
+      for (let again = 0; again < 2 && transientWorkerError(failure); again += 1) {
+        out(`Bucket ${id}: the fixer failed with an error of the model server, not of the work; asking again (${again + 1} of 2).`);
+        failure = await callWorker('fixer', text);
+      }
+      return failure;
+    };
     let designFeedback = '';
     // The part of a split review that the next reviewer call is for ({ number, of, keys, first }), or null for a review in one call.
     let reviewPart = null;
     const reviewParts = () => {
       const keys = designOn() ? designPairs({ shots: designShots(), refs: designRefs }).compare.map((item) => item.key) : [];
-      const size = orchestrator.limits.reviewPairsPerCall;
+      const size = reviewPairsPerCall(orchestrator);
       const of = Math.ceil(keys.length / size);
       if (of < 2) return [null];
       return Array.from({ length: of }, (_, index) => ({ number: index + 1, of, keys: keys.slice(index * size, (index + 1) * size), first: index === 0 }));
@@ -2358,7 +2416,14 @@ async function run({ root, env, out, pushApproved, sourcesOnly = false, ghComman
         out(nearBudget);
       }
       const workerStarted = Date.now();
-      const result = await runWorker({ root, args, timeoutSeconds: limit.seconds, env: { ...clean.env, ...worker.env, ...clean.override }, maxOutputChars: orchestrator.limits.maxOutputChars });
+      // A worker call can run for an hour or more, and its log file exists only when it ends: say now and then that it is there.
+      const stillWorking = setInterval(() => out(`Bucket ${id}: the ${role} worker is still working (${Math.round((Date.now() - workerStarted) / 60000)} min of at most ${Math.round(limit.seconds / 60)}).`), WORKER_SIGN_MINUTES * 60000);
+      let result;
+      try {
+        result = await runWorker({ root, args, timeoutSeconds: limit.seconds, env: { ...clean.env, ...worker.env, ...clean.override }, maxOutputChars: orchestrator.limits.maxOutputChars });
+      } finally {
+        clearInterval(stillWorking);
+      }
   if (result.timedOut) for (const line of freePorts(orchestrator.ports ?? [], workerStarted)) out(line);
       const logFile = join(root, FACTORY_DIR, 'logs', `${String(id).replace(/[^\w.-]+/g, '-')}-${role}-${number}.log`);
       mkdirSync(dirname(logFile), { recursive: true });
@@ -2412,13 +2477,13 @@ async function run({ root, env, out, pushApproved, sourcesOnly = false, ghComman
     const fixerNote = ['verify', 'review'].includes(entry.step) ? takeSupervisorNote(root, id) : null;
     if (fixerNote) {
       out(`Bucket ${id}: the supervisor sent this to the fixer: ${fixerNote.instruction}`);
-      const failure = await callWorker('fixer', `The supervisor looked into why the run stopped and says the remedy is a change you may make, and that the plan's Decision policy (PLAN.md) covers it. Do exactly this, and nothing else:\n\n${fixerNote.instruction}\n\nWrite what you changed, and the plan rule you applied, under Notes in your handoff as a \`Decision:\` line.`);
+      const failure = await callFixer(`The supervisor looked into why the run stopped and says the remedy is a change you may make, and that the plan's Decision policy (PLAN.md) covers it. Do exactly this, and nothing else:\n\n${fixerNote.instruction}\n\nWrite what you changed, and the plan rule you applied, under Notes in your handoff as a \`Decision:\` line.`);
       if (failure) return stop(`Bucket ${id}: ${failure.reason}`, failure.details);
       Object.assign(entry, { step: 'verify', fixRounds: 0, reviewRounds: 0, lastReview: null, lastFailure: null });
       writeState(root, state);
     }
     if (entry.step === 'ci-fix') {
-      const failure = await callWorker('fixer', entry.ciLog);
+      const failure = await callFixer(entry.ciLog);
       if (failure) return stop(`Bucket ${id}: ${failure.reason}`, failure.details);
       Object.assign(entry, { step: 'verify', fixRounds: 0, reviewRounds: 0, lastReview: null, lastFailure: null, ciFix: true });
       writeState(root, state);
@@ -2510,7 +2575,7 @@ async function run({ root, env, out, pushApproved, sourcesOnly = false, ghComman
           git(root, ['checkout', 'HEAD', '--', 'CHANGELOG.md']);
           out(`Bucket ${id}: CHANGELOG.md was changed by a worker; put back to its committed text, because the commit hook writes the entry.`);
         }
-        const verdict = await assess({ limits: orchestrator.limits, ports: orchestrator.ports ?? [], out, root, handoff, agentsText, baseline, planText, id, e2eOn, skip: [...(state.untrackedAtStart ?? []), ...(entry.exportedRefs ?? [])], layoutFailsAtStart: state.layoutFailsAtStart ?? [], only:[...(designLine?.only ?? []), ...parseScreenshotsLine(planExcerpt(planText, id))], taken: takenShots(root, entry.branch), references: designRefs, design: Boolean(designLine) });
+        const verdict = await assess({ limits: orchestrator.limits, ports: orchestrator.ports ?? [], out, root, handoff, agentsText, baseline, planText, id, e2eOn, skip: [...(state.untrackedAtStart ?? []), ...(entry.exportedRefs ?? [])], layoutFailsAtStart: state.layoutFailsAtStart ?? [], only:[...(designLine?.only ?? []), ...parseScreenshotsLine(planExcerpt(planText, id))], taken: takenShots(root, entry.branch), references: designRefs, design: Boolean(designLine), designDirs: designLine?.dirs ?? [] });
         // The platform is missing (or the e2e command is): nothing a worker can fix, and the build is fine, so the next run
         // checks again from here instead of building the bucket afresh.
         if (verdict.kind === 'halt') return stop(`Bucket ${id}: ${verdict.reason}`, verdict.details, 'What to do next: provide what is named above, then start `node scripts/factory-run.mjs` again. It runs the checks and the end-to-end test of this bucket again; the build is kept.');
@@ -2532,7 +2597,7 @@ async function run({ root, env, out, pushApproved, sourcesOnly = false, ghComman
               entry.crawlFixed = true;
               writeState(root, state);
               out(`Bucket ${id}: the interaction crawl found ${entry.crawl.fresh.length} new with this bucket; a fixer gets them (once).`);
-              const failure = await callWorker('fixer', crawlFixText(entry.crawl));
+              const failure = await callFixer(crawlFixText(entry.crawl));
               if (failure) return stopAndRestart(`Bucket ${id}: ${failure.reason}`, failure.details);
               continue;
             }
@@ -2567,7 +2632,7 @@ async function run({ root, env, out, pushApproved, sourcesOnly = false, ghComman
         if (entry.fixRounds > 0 && entry.lastFailure === fingerprint) return stopAndRestart(`Bucket ${id}: the fix did not change the failure (${verdict.summary} failed the same way twice).`, verdict.text);
         entry.lastFailure = fingerprint;
         entry.fixRounds += 1;
-        const failure = await callWorker('fixer', verdict.text);
+        const failure = await callFixer(verdict.text);
         if (failure) return stopAndRestart(`Bucket ${id}: ${failure.reason}`, failure.details);
         continue;
       }
@@ -2579,14 +2644,32 @@ async function run({ root, env, out, pushApproved, sourcesOnly = false, ghComman
       if (designLine && !entry.shots?.length) return stop(`Bucket ${id}: its plan says "Design: ${designAt}", but the bucket produced no screenshots to compare with it.`, '', 'What to do next: mark the bucket `E2E: yes` with tests.e2e on, and make the e2e test save one screenshot per viewport and theme (named like home-web-1440-light.png) in e2e-out/, then start the script again.');
       const parts = reviewParts();
       const reports = [];
+      // The parts that finished are kept in the run state, so a time-out or a stop in part 4 of 9 does not make the next start
+      // compare parts 1-3 again (run 13: each part took up to 50 minutes on a local model). They count only for the same split
+      // of the same change; after the review ends, the change is fixed or done and they are dropped.
+      const split = JSON.stringify(parts.map((part) => part?.keys ?? null));
+      if (entry.reviewDone?.split === split && entry.reviewDone.change === before) {
+        reports.push(...entry.reviewDone.reports);
+        out(`Bucket ${id}: review parts 1-${reports.length} of ${parts.length} were finished before the stop; they are kept.`);
+      } else delete entry.reviewDone;
       const askReviewer = async (index) => {
         reviewPart = parts[index];
         designFeedback = (reports[index]?.check?.problems ?? []).map((problem) => `- ${problem}`).join('\n');
-        const failure = await callWorker('reviewer', null);
+        let failure = await callWorker('reviewer', null);
+        // A local model server that answers one call with an error (run 13: HTTP 500 "failed to process mtmd chunk" on a picture)
+        // is asked again, twice at most, instead of stopping the whole run.
+        for (let again = 0; again < 2 && transientWorkerError(failure); again += 1) {
+          out(`Bucket ${id}: the reviewer failed with an error of the model server, not of the work; asking again (${again + 1} of 2).`);
+          failure = await callWorker('reviewer', null);
+        }
         if (failure) return stop(`Bucket ${id}: ${failure.reason}`, failure.details);
         if (treeFingerprint(root) !== before) return stopAndRestart(`Bucket ${id}: the reviewer changed files or the index; a reviewer must only read. Look at git status before running again.`, lastText);
         // The design check: the review must have compared every viewport and theme, and really opened the pictures.
         reports[index] = { text: lastText, check: designOn() ? checkDesign() : null };
+        if (parts.length > 1) {
+          entry.reviewDone = { split, change: before, reports: [...reports] };
+          writeState(root, state);
+        }
         return null;
       };
       // The reports so far as one: its text is what the fixer reads and what is recorded.
@@ -2596,11 +2679,29 @@ async function run({ root, env, out, pushApproved, sourcesOnly = false, ghComman
         const checks = reports.map((report) => report.check);
         return { ...checks[0], ok: checks.every((check) => check.ok), problems: checks.flatMap((check) => check.problems) };
       };
-      if (parts.length > 1) out(`Bucket ${id}: the design pairs are compared in ${parts.length} reviewer calls (limits.reviewPairsPerCall: ${orchestrator.limits.reviewPairsPerCall}).`);
-      for (let index = 0; index < parts.length; index += 1) {
+      if (parts.length > 1) out(`Bucket ${id}: the design pairs are compared in ${parts.length} reviewer calls (limits.reviewPairsPerCall: ${reviewPairsPerCall(orchestrator)}).`);
+      if (parts.length >= MANY_REVIEW_CALLS) out(`Warning: that is a long review. If the bucket did not change all those screens, end its "Design:" line with (screenshots: <prefix>*).`);
+      // The pictures of one part (its screenshots and references, byte for byte): what its report was about.
+      const partPrint = (index) => {
+        const keys = parts[index]?.keys ?? [];
+        const items = designPairs({ shots: designShots(), refs: designRefs }).compare.filter((item) => keys.includes(item.key));
+        return JSON.stringify(items.map((item) => [item.key, item.shots.map(shotHash), item.refs.map(shotHash)]));
+      };
+      for (let index = reports.length; index < parts.length; index += 1) {
+        // From the second review on (after a fix), a part that only compares pictures is not asked again when its pictures are
+        // the same as when it was reviewed clean: nothing it looked at has changed. Part 1 reviews the code, so it always runs.
+        const kept = entry.partCache?.[index];
+        if (index > 0 && parts.length > 1 && kept && kept.print === partPrint(index) && kept.report.check?.ok && parseReview(kept.report.text).blocking === 0) {
+          reports[index] = kept.report;
+          out(`Bucket ${id}: review part ${index + 1} of ${parts.length}: the pictures are the same as in its clean review, so it is not asked again.`);
+          continue;
+        }
         const halted = await askReviewer(index);
         if (halted) return halted;
       }
+      delete entry.reviewDone;
+      if (parts.length > 1) entry.partCache = parts.map((part, index) => (index > 0 && reports[index] ? { print: partPrint(index), report: reports[index] } : null));
+      else delete entry.partCache;
       let designCheck = allReports();
       // A screenshot with no reference is not for the reviewer to repair: the bucket's e2e test saves a viewport or theme the design does
       // not have (round 5, arm 2, bucket 5: light Polish shots, the design has only a dark Polish frame). The fixer takes those
@@ -2609,7 +2710,7 @@ async function run({ root, env, out, pushApproved, sourcesOnly = false, ghComman
         entry.designFixes = 1;
         const uncoveredNames = designCheck.pairs.uncovered.map((item) => `${item.viewport} ${item.theme} (${item.shots.map((file) => basename(file)).join(', ')})`).join('; ');
         out(`Bucket ${id}: the build saves screenshots that have no reference in ${designAt} (${designCheck.pairs.uncovered.map((item) => `${item.viewport} ${item.theme}`).join(', ')}); the fixer takes them out of the e2e test.`);
-        const fixed = await callWorker('fixer', `The design folder ${designAt} has no reference image for: ${uncoveredNames}. The plan's Decision policy says what to do when a theme or viewport has no reference: save and compare only the themes and viewports that have a reference, and list the others under Notes as a Known gap. Change this bucket's e2e test so it saves screenshots only for the viewports and themes that have a reference in ${designAt}, and delete the screenshot files named above from e2e-out/ (that folder is not committed). Do not add reference images and do not change ${designAt}. Run the bucket's e2e command again and write the Known gap in your handoff Notes.`);
+        const fixed = await callFixer(`The design folder ${designAt} has no reference image for: ${uncoveredNames}. The plan's Decision policy says what to do when a theme or viewport has no reference: save and compare only the themes and viewports that have a reference, and list the others under Notes as a Known gap. Change this bucket's e2e test so it saves screenshots only for the viewports and themes that have a reference in ${designAt}, and delete the screenshot files named above from e2e-out/ (that folder is not committed). Do not add reference images and do not change ${designAt}. Run the bucket's e2e command again and write the Known gap in your handoff Notes.`);
         if (fixed) return stopAndRestart(`Bucket ${id}: ${fixed.reason}`, fixed.details);
         entry.step = 'verify';
         entry.fixRounds = 0;
@@ -2677,7 +2778,7 @@ async function run({ root, env, out, pushApproved, sourcesOnly = false, ghComman
           else entry.diagnosis = writeFactoryText(join(root, FACTORY_DIR, 'diagnosis', `${folderName}.md`), lastText);
           writeState(root, state);
         }
-        const fixed = await callWorker('fixer', withDiagnosis(`A reviewer read the staged change and found problems (blocking findings and [bug] findings must be fixed; [nit] ones may stay):\n\n${reviewText}`, savedDiagnosis(entry)));
+        const fixed = await callFixer(withDiagnosis(`A reviewer read the staged change and found problems (blocking findings and [bug] findings must be fixed; [nit] ones may stay):\n\n${reviewText}`, savedDiagnosis(entry)));
         if (fixed) return stopAndRestart(`Bucket ${id}: ${fixed.reason}`, fixed.details);
         entry.step = 'verify';
         entry.fixRounds = 0;
@@ -3096,7 +3197,7 @@ export async function watchCi({ root, state, control, host, out, ciWaitMs = 6000
  * The script's own verdict on a bucket after a worker call: `ok`, `blocked` (the worker asked a question), `fix` (send a
  * fixer the text) or `stop` (nothing a worker can fix).
  */
-async function assess({ root, handoff, agentsText, baseline, planText, id, e2eOn, skip = [], only = [], taken = {}, references = [], design = false, layoutFailsAtStart = [], limits = DEFAULT_LIMITS, ports = [], out = () => {} }) {
+async function assess({ root, handoff, agentsText, baseline, planText, id, e2eOn, skip = [], only = [], designDirs = [], taken = {}, references = [], design = false, layoutFailsAtStart = [], limits = DEFAULT_LIMITS, ports = [], out = () => {} }) {
   if (!existsSync(handoff)) return { kind: 'stop', reason: `the worker finished without writing its handoff file (${handoff}).`, details: '' };
   const text = readFileSync(handoff, 'utf8');
   const blocked = text.match(/^Status:\s*blocked:?\s*(.*)$/im);
@@ -3192,10 +3293,18 @@ async function assess({ root, handoff, agentsText, baseline, planText, id, e2eOn
     if (design && !picked.keep.length && pngs.length) picked = dedupeShots({ dir: outDir, files: pngs, references });
     if (picked.keep.length) mkdirSync(shotsDir, { recursive: true });
     for (const file of picked.keep) copyFileSync(join(outDir, file), join(shotsDir, file));
+    // The same name as a picture an earlier bucket took, with other content: this picture replaces that one (the earlier bucket's
+    // copy is deleted after the commit), and its review loses the picture it compared. Said now, while it can still be renamed.
+    for (const file of picked.keep) {
+      const earlier = taken[file];
+      if (earlier?.hash && earlier.hash !== shotHash(join(outDir, file))) out(`Warning: ${file} has the name of a picture an earlier bucket took (${earlier.where ?? 'another branch'}) but shows something else; it replaces that one. Give the screens of this bucket their own names.`);
+    }
     ranE2e = command;
     ranShots = pngs.length; // what the test took; `shots` is what is kept
     shots = picked.keep.map((file) => join(FACTORY_DIR, 'shots', String(id).replace(/[^\w.-]+/g, '-'), file));
-    const themes = sameInBothThemes(outDir, pngs);
+    // Only the pictures of this bucket's screens: the suite saves every screen of the app, and an earlier bucket's screens that
+    // do not change with the theme are not this bucket's to fix (run 13).
+    const themes = sameInBothThemes(outDir, scopeDesignShots({ shots: pngs, only, dirs: designDirs }));
     for (const line of themes) out(`Warning: ${line} Check that the test switches the theme.`);
     if (picked.unchanged.length || picked.repeated.length || themes.length) shotNotes = { unchanged: picked.unchanged.length, repeated: picked.repeated.length, themes };
   }

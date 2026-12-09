@@ -137,7 +137,7 @@ if (command === 'init') {
     // A change prints its plan, then a reminder that these commands edit tracked files. The big nested reports are left out of --json.
     const finish = async (plan, text) => {
       console.log(flag('--json') ? JSON.stringify(plan, (key, value) => (key === 'apply' || key === 'requirements' ? undefined : value), 2) : text);
-      if (plan.changed && !plan.dryRun && !flag('--json')) console.log('\nReview the changes with "git status" and "git diff".');
+      if (plan.changed && !plan.dryRun && !flag('--json')) console.log('\nReview the changes with "git status" and "git diff". Commit them before the first factory run: the factory refuses to start while files are uncommitted.');
       await leave(0);
     };
     if (sub === 'get' && !id) throw new Error('config get needs an option id');
