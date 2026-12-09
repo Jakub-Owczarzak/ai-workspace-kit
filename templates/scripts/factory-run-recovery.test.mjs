@@ -5,8 +5,50 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFil
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
-import { autoAnswerText, loadOrchestratorConfig, timeLimitFor } from './factory-run.mjs';
+import { autoAnswerText, joinReviews, loadOrchestratorConfig, reviewPairsPerCall, scopeDesignShots, timeLimitFor, transientWorkerError } from './factory-run.mjs';
 import { ENV, roots, git, makeProject } from '../../test-support/factory-run-fixtures.mjs';
+
+describe('the reports of a split review as one', () => {
+  const part = (items, blocking) => `Blocking findings\n${items.map((item, index) => `${index + 1}. ${item}`).join('\n')}\n\nBlocking: ${blocking}`;
+  it('counts one finding that two parts both name once', () => {
+    const joined = joinReviews([part(['The `dcf` shot is overwritten by another spec (e2e/dcf.spec.ts:132).'], 1), part(['the dcf shot is overwritten by another spec (e2e/dcf.spec.ts:132)'], 1)]);
+    assert.match(joined, /Blocking: 1\s*$/);
+  });
+  it('adds up findings that differ', () => {
+    assert.match(joinReviews([part(['A is wrong.'], 1), part(['B is wrong.'], 1)]), /Blocking: 2\s*$/);
+  });
+});
+
+describe('a failure of the model server', () => {
+  const failure = (details, extra = {}) => ({ reason: 'the reviewer worker failed (exit code 1).', details, ...extra });
+  it('is recognised in the output of a worker that failed', () => {
+    assert.ok(transientWorkerError(failure('{"type":"error","error":{"type":"provider.internal","message":"failed to process mtmd chunk"}}')));
+    assert.ok(transientWorkerError(failure('Error: read ECONNRESET')));
+  });
+  it('is not assumed for a time-out, a hard stop, or a failure without such a sign', () => {
+    assert.equal(transientWorkerError(failure('npm test failed')), false);
+    assert.equal(transientWorkerError(failure('server_error', { timedOut: true })), false);
+    assert.equal(transientWorkerError(failure('provider.internal', { hard: true })), false);
+    assert.equal(transientWorkerError(null), false);
+  });
+});
+
+describe('which pictures a bucket review compares', () => {
+  const shots = ['a/home-360-dark.png', 'a/dcf-simple-360-dark.png', 'a/company-detail-360-dark.png'];
+  it('uses the filter of the Design line when there is one', () => {
+    assert.deepEqual(scopeDesignShots({ shots, only: ['home-*'], dirs: ['design/dcf-simple'] }), ['a/home-360-dark.png']);
+  });
+  it('without a filter keeps the pictures named after a Design folder', () => {
+    assert.deepEqual(scopeDesignShots({ shots, only: [], dirs: ['design/dcf-simple', 'design/company-detail/'] }), ['a/dcf-simple-360-dark.png', 'a/company-detail-360-dark.png']);
+  });
+  it('without a filter falls back to the first word of the folder name (dcf-simple -> dcf*)', () => {
+    const named = ['a/dcf-360-dark.png', 'a/dcf-1440-light.png', 'a/home-360-dark.png'];
+    assert.deepEqual(scopeDesignShots({ shots: named, only: [], dirs: ['design/dcf-simple', 'design/dcf-calculator'] }), ['a/dcf-360-dark.png', 'a/dcf-1440-light.png']);
+  });
+  it('without a filter and without a name match keeps all pictures', () => {
+    assert.deepEqual(scopeDesignShots({ shots, only: [], dirs: ['design/other'] }), shots);
+  });
+});
 
 describe('limits, retries and escalation', () => {
   const reportOf = (project) => readFileSync(join(project.root, '.claude', 'factory', 'report.md'), 'utf8');
@@ -159,8 +201,11 @@ describe('limits, retries and escalation', () => {
     const write = (data) => writeFileSync(join(base, '.claude', 'orchestrator.json'), JSON.stringify(data));
     const workers = { builder: { command: ['x'], side: 'local' } };
     write({ workers });
-    const defaults = { maxPromptTokens: null, maxAttempts: 2, maxOutputChars: 200000, checkTimeoutSeconds: 600, e2eTimeoutSeconds: 1200, reviewPairsPerCall: 6, crawlTimeoutSeconds: 2700 };
+    const defaults = { maxPromptTokens: null, maxAttempts: 2, maxOutputChars: 200000, checkTimeoutSeconds: 600, e2eTimeoutSeconds: 1200, reviewPairsPerCall: null, maxBucketSteps: null, crawlTimeoutSeconds: 2700 };
     assert.deepEqual(loadOrchestratorConfig(base).limits, defaults);
+    assert.equal(reviewPairsPerCall({ limits: defaults, workers: { reviewer: { side: 'local' } } }), 3);
+    assert.equal(reviewPairsPerCall({ limits: defaults, workers: { reviewer: { side: 'paid' } } }), 6);
+    assert.equal(reviewPairsPerCall({ limits: { reviewPairsPerCall: 5 }, workers: { reviewer: { side: 'local' } } }), 5);
     write({ workers, limits: { maxAttempts: 1, maxPromptTokens: 20000 } });
     assert.deepEqual(loadOrchestratorConfig(base).limits, { ...defaults, maxPromptTokens: 20000, maxAttempts: 1 });
     write({ workers, limits: { maxAttempts: 0, maxPromptTokens: 'many' } });

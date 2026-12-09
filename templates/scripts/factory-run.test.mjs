@@ -368,6 +368,7 @@ describe('Verify by and the end-to-end test', () => {
     assert.ok(shots('2', 'screen.png'), 'the screen bucket 2 changed is kept');
     assert.ok(!shots('2', 'same-again.png') && !shots('2', 'same.png'), 'an unchanged picture is not taken again');
     assert.ok(!shots('1', 'screen.png'), 'the older picture of the changed screen is deleted');
+    assert.ok(project.output.some((line) => /Warning: screen\.png has the name of a picture an earlier bucket took .* but shows something else/.test(line)), 'the replacement is announced');
     const reviewer = project.calls().filter((call) => call.role === 'reviewer').at(-1);
     assert.match(reviewer.prompt, /Already photographed, so not listed above: 2 screenshot\(s\) look exactly as an earlier bucket left them/);
     assert.match(readFileSync(join(project.root, '.claude', 'factory', 'pr-2.md'), 'utf8'), /1 screenshot\(s\) \(2 unchanged since earlier buckets are not repeated\)/);

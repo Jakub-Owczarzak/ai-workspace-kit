@@ -53,7 +53,7 @@ describe('local-llm-check', () => {
     const result = await checkLocalLlm({ root: makeProject({ baseURL: server.baseURL }), timeoutSeconds: 5 });
     assert.equal(result.ok, true, JSON.stringify(result));
     assert.deepEqual(result.servers[0].workers, ['builder', 'reviewer']);
-    assert.equal(server.seen.length, 1, 'one request serves both workers');
+    assert.deepEqual(server.seen.map((item) => item.url), ['/v1/models', '/props'], 'one model list and one /props serve both workers');
     assert.equal(server.seen[0].url, '/v1/models');
     assert.equal(server.seen[0].authorization, `Bearer ${KEY}`);
     assert.doesNotMatch(JSON.stringify(result), new RegExp(KEY));
@@ -66,6 +66,16 @@ describe('local-llm-check', () => {
     assert.equal(result.servers[0].context, 65536);
     assert.match(result.notes.join('\n'), /context of 65536 tokens, below 131072/);
     assert.ok(server.seen.some((item) => item.url === '/props'));
+  });
+
+  it('advises --parallel 1 when the server runs several slots, and says nothing for one slot', async () => {
+    const many = await startServer({ models: [{ id: 'm/x', loaded: true, context_length: 204800 }], props: { total_slots: 2 } });
+    const warned = await checkLocalLlm({ root: makeProject({ baseURL: many.baseURL }), timeoutSeconds: 5, freeMemory: () => null });
+    assert.equal(warned.ok, true, JSON.stringify(warned));
+    assert.match(warned.notes.join('\n'), /runs 2 slots.*--parallel 1/);
+    const one = await startServer({ models: [{ id: 'm/x', loaded: true, context_length: 204800 }], props: { total_slots: 1 } });
+    const quiet = await checkLocalLlm({ root: makeProject({ baseURL: one.baseURL }), timeoutSeconds: 5, freeMemory: () => null });
+    assert.doesNotMatch(quiet.notes.join('\n'), /--parallel 1/);
   });
 
   it('names little free GPU memory for a server on this machine, and says nothing when it is enough or cannot be read', async () => {
