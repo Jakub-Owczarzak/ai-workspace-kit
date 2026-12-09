@@ -230,9 +230,7 @@ leave more than a tenth of their frame empty or are cut off (`crawl.minFill`, 0.
 In a factory run the crawl follows the checks of every bucket with `E2E: yes` or a `Design:` line, when `tests.e2e`
 is `browser` and the project has a `playwright.config`. One extra run before the first such bucket records what is
 already there. Findings that are new with the bucket go to one fixer round; the reviewer and the pull request get the
-list. Findings never stop the run. Each run takes as long as the crawl does (about 9 minutes on a 48-screen app), the
-limit is `limits.crawlTimeoutSeconds` (2700), and `"crawl": false` in `.claude/orchestrator.json` switches it off. While
-it runs, the log says every 5 minutes that it is still running and how long the limit is.
+list. Findings never stop the run. Each run takes as long as the crawl does: it probes every control (up to 60 per screen) of up to 20 routes at three widths, each control in two fresh browser contexts, so a small app took about 20 minutes with a busy machine (an estimate of about 9 minutes on a 48-screen app was not measured). The crawl's own time budget is `crawl.timeBudgetSeconds` (1800), the limit for the whole step is `limits.crawlTimeoutSeconds` (2700), and `"crawl": false` in `.claude/orchestrator.json` switches it off. While it runs, the log says every 5 minutes that it is still running and how long the limit is, and when it ends it says how long it took and where its report is.
 
 ## Other AI tools
 

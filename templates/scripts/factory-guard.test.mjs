@@ -1344,6 +1344,19 @@ describe('preflight', () => {
     });
   });
 
+  it('resumes a bucket that stopped before its commit: its files on its own branch are kept, not a stop (run 13, bucket 5)', () => {
+    const state = JSON.stringify({ buckets: { 1: { step: 'done', branch: 'factory/1-a' }, 2: { step: 'review', branch: 'factory/2-b' } } });
+    withProject((root) => {
+      const run = (branch) => fakeRun({ ...GOOD_GIT, ...GOOD_GH, 'git branch --show-current': { status: 0, stdout: `${branch}\n` }, 'git status --porcelain': { status: 0, stdout: 'M  src/feature.js\n M src/other.js\n' } });
+      const own = preflight(root, { env: pr, run: run('factory/2-b') });
+      assert.deepEqual(own.problems, []);
+      assert.ok(own.notes.some((note) => /Bucket 2 stopped before it was committed: its 2 uncommitted files on factory\/2-b are kept/.test(note)));
+      // Another branch, or a bucket that is done, is somebody's unfinished work as before.
+      assert.match(preflight(root, { env: pr, run: run('factory/1-a') }).problems.join('\n'), /src\/feature\.js/);
+      assert.match(preflight(root, { env: pr, run: run('main') }).problems.join('\n'), /src\/feature\.js/);
+    }, { files: { '.claude/factory/driver-state.json': state } });
+  });
+
   it('has no strays field to read when the tree is clean', () => {
     withProject((root) => {
       const result = preflight(root, { env: pr, run: fakeRun({ ...GOOD_GIT, ...GOOD_GH }) });

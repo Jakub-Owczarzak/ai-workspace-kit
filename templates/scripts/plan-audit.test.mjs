@@ -138,6 +138,12 @@ describe('the plan audit: which widths a bucket compares', () => {
     const said = auditPlan({ planText: plan({ buckets: [BOTH, { lines: [...shared, '- 360: not compared'] }] }), spec: SPEC });
     assert.deepEqual(of(said, 'shared-widths'), []);
   });
+
+  it('does not ask a backend bucket that only says "shared" (a shared handler guard) about widths', () => {
+    const backend = ['- Goal: server handlers', '- Steps: 1. a shared handler guard for every admin function', '- Done when: a regular user is refused'];
+    const result = auditPlan({ planText: plan({ buckets: [BOTH, { lines: backend }] }), spec: SPEC });
+    assert.deepEqual(of(result, 'shared-widths'), []);
+  });
 });
 
 describe('the plan audit: how many items something has', () => {

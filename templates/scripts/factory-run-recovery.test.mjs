@@ -5,7 +5,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFil
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
-import { autoAnswerText, joinReviews, loadOrchestratorConfig, reviewPairsPerCall, scopeDesignShots, timeLimitFor, transientWorkerError } from './factory-run.mjs';
+import { autoAnswerText, joinReviews, leftForEarlier, loadOrchestratorConfig, reviewPairsPerCall, scopeDesignShots, scopeReferences, timeLimitFor, transientWorkerError } from './factory-run.mjs';
 import { ENV, roots, git, makeProject } from '../../test-support/factory-run-fixtures.mjs';
 
 describe('the reports of a split review as one', () => {
@@ -47,6 +47,50 @@ describe('which pictures a bucket review compares', () => {
   });
   it('without a filter and without a name match keeps all pictures', () => {
     assert.deepEqual(scopeDesignShots({ shots, only: [], dirs: ['design/other'] }), shots);
+  });
+});
+
+describe('which pictures a review compares when the folder name covers only some of them', () => {
+  const refs = ['d/dcf-steady-phone-360-dark.png', 'd/dcf-steady-tablet-834-dark.png', 'd/dcf-steady-web-1920-dark.png'];
+  const shots = ['s/dcf-calculator-tablet-834-dark.png', 's/dcf-steady-mobile-360-dark.png', 's/dcf-steady-web-1920-dark.png', 's/ruletexts-netdebt-en-mobile-360-dark.png'];
+
+  it('widens the scope when the folder name would leave references without a picture (run 13 bucket 5)', () => {
+    assert.deepEqual(scopeDesignShots({ shots, dirs: ['design/dcf-calculator'], refs }), shots.slice(0, 3).concat(shots[3]).filter((file) => /^s\/dcf-/.test(file)));
+  });
+
+  it('keeps the narrow scope when it covers every reference', () => {
+    const covered = ['s/dcf-calculator-phone-360-dark.png', 's/dcf-calculator-tablet-834-dark.png', 's/dcf-calculator-web-1920-dark.png', 's/other-web-1920-dark.png'];
+    assert.deepEqual(scopeDesignShots({ shots: covered, dirs: ['design/dcf-calculator'], refs }), covered.slice(0, 3));
+  });
+});
+
+describe('which reference images a bucket is reviewed against', () => {
+  const refs = ['d/dcf-steady-phone-360-dark.png', 'd/dcf-steady-phone-360-light.png', 'd/dcf-custom-phone-360-dark.png', 'd/dcf-custom-phone-360-light.png'];
+
+  it('keeps only the images the bucket lists when the folder is shared', () => {
+    const images = [{ node: '1:1', name: 'dcf-steady-phone-360-dark' }, { node: '1:2', name: 'DCF-steady-phone-360-light' }];
+    assert.deepEqual(scopeReferences({ refs, images }), ['d/dcf-steady-phone-360-dark.png', 'd/dcf-steady-phone-360-light.png']);
+  });
+
+  it('keeps every image when the bucket lists none, or none of them is in the folder', () => {
+    assert.deepEqual(scopeReferences({ refs }), refs);
+    assert.deepEqual(scopeReferences({ refs, images: [{ node: '1:1', name: 'other-web-1920-dark' }] }), refs);
+  });
+});
+
+describe('pictures of earlier buckets that come out again', () => {
+  const taken = { 'old.png': { hash: 'a', where: 'factory/1' }, 'mine.png': { hash: 'b', where: 'factory/4' }, 'same.png': { hash: 'c', where: 'factory/1' } };
+  const hashes = { 'old.png': 'a2', 'mine.png': 'b2', 'same.png': 'c', 'new.png': 'n' };
+  const hashOf = (file) => hashes[file];
+
+  it("leaves a changed picture of an earlier bucket alone, but not one of the bucket's own screens", () => {
+    const keep = ['old.png', 'mine.png', 'same.png', 'new.png'];
+    assert.deepEqual(leftForEarlier({ keep, taken, hashOf, own: new Set(['mine.png', 'new.png']) }), ['old.png']);
+  });
+
+  it('leaves nothing alone when all pictures are own or nothing is taken', () => {
+    assert.deepEqual(leftForEarlier({ keep: ['old.png'], taken, hashOf, own: new Set(['old.png']) }), []);
+    assert.deepEqual(leftForEarlier({ keep: ['old.png'], hashOf, own: new Set() }), []);
   });
 });
 
