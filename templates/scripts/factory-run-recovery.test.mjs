@@ -5,7 +5,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFil
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
-import { autoAnswerText, joinReviews, leftForEarlier, loadOrchestratorConfig, reviewPairsPerCall, scopeDesignShots, scopeReferences, timeLimitFor, transientWorkerError } from './factory-run.mjs';
+import { autoAnswerText, joinReviews, leftForEarlier, loadOrchestratorConfig, neededForReferences, reviewPairsPerCall, scopeDesignShots, scopeReferences, timeLimitFor, transientWorkerError } from './factory-run.mjs';
 import { ENV, roots, git, makeProject } from '../../test-support/factory-run-fixtures.mjs';
 
 describe('the reports of a split review as one', () => {
@@ -91,6 +91,18 @@ describe('pictures of earlier buckets that come out again', () => {
   it('leaves nothing alone when all pictures are own or nothing is taken', () => {
     assert.deepEqual(leftForEarlier({ keep: ['old.png'], taken, hashOf, own: new Set(['old.png']) }), []);
     assert.deepEqual(leftForEarlier({ keep: ['old.png'], hashOf, own: new Set() }), []);
+  });
+
+  it('takes back what a design reference has no other picture for, one per viewport and theme, own screens first', () => {
+    const refs = ['d/dcf-phone-360-dark.png', 'd/dcf-phone-360-light.png', 'd/dcf-web-1920-light.png'];
+    const all = ['data-phone-360-dark.png', 'dcf-phone-360-dark.png', 'data-phone-360-light.png', 'dcf-web-1920-light.png'];
+    const needed = neededForReferences({ keep: ['dcf-web-1920-light.png'], all, refs, own: new Set(['dcf-phone-360-dark.png']) });
+    assert.deepEqual(needed, ['dcf-phone-360-dark.png', 'data-phone-360-light.png']);
+  });
+
+  it('takes nothing back when every reference has a picture, or there are no references', () => {
+    assert.deepEqual(neededForReferences({ keep: ['a-web-1920-light.png'], all: ['a-web-1920-light.png', 'b-web-1920-light.png'], refs: ['d/web-1920-light.png'] }), []);
+    assert.deepEqual(neededForReferences({ keep: [], all: ['a-web-1920-light.png'] }), []);
   });
 });
 

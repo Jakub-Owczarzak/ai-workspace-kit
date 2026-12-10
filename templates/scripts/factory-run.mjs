@@ -546,6 +546,25 @@ export const scopeReferences = ({ refs, images = [] }) => {
 /** The pictures of a bucket's e2e run that belong to an earlier bucket: the name of a committed picture, other content, and not one of this bucket's own screens. */
 export const leftForEarlier = ({ keep, taken = {}, hashOf, own }) => keep.filter((file) => taken[file]?.hash && taken[file].hash !== hashOf(file) && !own.has(file));
 
+// The pictures left out (taken by an earlier bucket, or an earlier bucket's screen that came out different) that the review
+// still needs: without one of its viewport and theme a reference can never be checked, however often the reviewer is asked
+// (run 13: the final sweep has no screens of its own and kept 4 pictures, no phone and no dark web one). `own` is tried first.
+export const neededForReferences = ({ keep, all, refs = [], own = new Set() }) => {
+  const missing = (list) => designPairs({ shots: list, refs }).unchecked.length;
+  const added = [];
+  let left = refs.length ? missing(keep) : 0;
+  const rest = all.filter((file) => !keep.includes(file));
+  for (const file of [...rest.filter((name) => own.has(name)), ...rest.filter((name) => !own.has(name))]) {
+    if (!left) break;
+    const now = missing([...keep, ...added, file]);
+    if (now < left) {
+      added.push(file);
+      left = now;
+    }
+  }
+  return added;
+};
+
 export const scopeDesignShots =({ shots, only = [], dirs = [], refs = [] }) => {
   if (only.length) return shots.filter(onlyFilter(only));
   // The whole folder name first (design/dcf-simple -> dcf-simple*), then its first word (dcf*): run 13's pictures were named
@@ -3332,6 +3351,11 @@ async function assess({ root, handoff, agentsText, baseline, planText, id, e2eOn
     if (foreign.length) {
       picked = { ...picked, keep: picked.keep.filter((file) => !foreign.includes(file)) };
       out(`${foreign.length} picture${foreign.length === 1 ? '' : 's'} of earlier buckets came out different again and ${foreign.length === 1 ? 'is' : 'are'} left as ${foreign.length === 1 ? 'it was' : 'they were'}: ${foreign.slice(0, 8).join(', ')}${foreign.length > 8 ? ', ...' : ''}.`);
+    }
+    const needed = design ? neededForReferences({ keep: picked.keep, all: pngs, refs: references, own: ownScreens }) : [];
+    if (needed.length) {
+      picked = { ...picked, keep: [...picked.keep, ...needed] };
+      out(`Taken after all, because a design reference has no other picture to be compared with: ${needed.slice(0, 8).join(', ')}${needed.length > 8 ? ', ...' : ''}.`);
     }
     if (picked.keep.length) mkdirSync(shotsDir, { recursive: true });
     for (const file of picked.keep) copyFileSync(join(outDir, file), join(shotsDir, file));
