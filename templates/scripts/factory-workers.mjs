@@ -19,7 +19,9 @@ export const ROLES = ['builder', 'reviewer', 'fixer', 'supervisor'];
 const PROMPT = 'Read the file {prompt_file} completely and do exactly what it says. It is your whole task.';
 const SECONDS = { claude: { builder: 1800, reviewer: 900, fixer: 1800, supervisor: 900 }, opencode: { builder: 5400, reviewer: 5400, fixer: 5400, supervisor: 1800 } };
 const WRITE_TOOLS = 'Bash(git *) Bash(node *) Bash(npm *) Bash(npx *) Read Write Edit MultiEdit Glob Grep';
-const READ_TOOLS = 'Bash(git *) Bash(npm run *) Bash(npm test) Bash(npm test *) Read Glob Grep';
+// Only the roles that write code read the web (current library documentation).
+const WEB_TOOLS = 'WebFetch WebSearch';
+const READ_TOOLS ='Bash(git *) Bash(npm run *) Bash(npm test) Bash(npm test *) Read Glob Grep';
 
 /** The usual place of the program, or its name when it has to be found on the PATH. */
 export function openCodeProgram(env = process.env, exists = existsSync) {
@@ -34,7 +36,7 @@ export function workerFrom(text, role, { paid = false, openCode, openCodeConfig,
   const model = at < 0 ? '' : String(text).slice(at + 1);
   if (tool === 'claude') {
     const reviewing = role === 'reviewer';
-    const command = [claude, '-p', PROMPT, '--output-format', 'stream-json', '--verbose', '--no-session-persistence', ...(reviewing ? [] : ['--permission-mode', 'acceptEdits']), '--max-budget-usd', reviewing ? '0.4' : '1.2', '--allowedTools', reviewing ? READ_TOOLS : WRITE_TOOLS];
+    const command = [claude, '-p', PROMPT, '--output-format', 'stream-json', '--verbose', '--no-session-persistence', ...(reviewing ? [] : ['--permission-mode', 'acceptEdits']), '--max-budget-usd', reviewing ? '0.4' : '1.2', '--allowedTools', reviewing ? READ_TOOLS : ['builder', 'fixer'].includes(role) ? `${WRITE_TOOLS} ${WEB_TOOLS}` : WRITE_TOOLS];
     return { tool: 'claude', side: 'paid', timeoutSeconds: SECONDS.claude[role], command, ...(model ? { cleanStart: { model } } : {}) };
   }
   if (tool === 'opencode') {

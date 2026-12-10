@@ -10,7 +10,7 @@
         "claude", "-p",
         "Read the file {prompt_file} completely and do exactly what it says. It is your whole task.",
         "--output-format", "stream-json", "--verbose", "--no-session-persistence", "--permission-mode", "acceptEdits", "--max-budget-usd", "1.2",
-        "--allowedTools", "Bash(git *) Bash(node *) Bash(npm *) Bash(npx *) Read Write Edit MultiEdit Glob Grep"
+        "--allowedTools", "Bash(git *) Bash(node *) Bash(npm *) Bash(npx *) Read Write Edit MultiEdit Glob Grep WebFetch WebSearch"
       ]
     },
     "reviewer": {

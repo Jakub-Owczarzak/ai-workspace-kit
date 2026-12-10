@@ -304,6 +304,13 @@ run: write the stop report with that reason and the time it resets, make sure th
 written (`handoff-write`), leave the tree as it is, and finish. The state is on disk; `node scripts/factory-manager.mjs`
 started again after the reset continues from the first bucket that is not committed.
 
+**The user asks to pause** ("wrap it up", "stop for today"): finish the command that is running, then keep the work without
+calling it finished. Commit what is there on the bucket's branch with a subject that starts `WIP bucket <id>:` and says it is
+not verified; leave the bucket's status in the Bucket map as not done (for example `in progress`), so the next start continues
+it. Push only if the user asks. Write `.claude/factory/next-session.md`: the branch, what is committed and reviewed, what is
+unfinished, and the first thing to do next. When a bucket is resumed from a `WIP` commit, finish it, verify and review the
+whole bucket (against the branch below it, not only the new changes) and write its handoff.
+
 To stop: write the reason and the last real output with
 `node scripts/factory-guard.mjs report --reason "<one line>" --details-file <file with the output>`, then tell the user
 what is done, what is not, the branches that exist, and the path of the report. Leave everything as it is. Do not

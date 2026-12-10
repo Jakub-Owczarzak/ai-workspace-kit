@@ -898,6 +898,8 @@ const DEFAULT_CLEAN_MODEL = 'sonnet';
 const CLEAN_ENV = { CLAUDE_CODE_DISABLE_CLAUDE_MDS: '1', CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1' };
 const CLEAN_FILES = { mcp: '{"mcpServers":{}}\n', settings: '{"disableClaudeAiConnectors":true}\n' };
 const CLEAN_TOOLS = { reviewer: 'Bash,Read,Glob,Grep', other: 'Bash,Read,Write,Edit,MultiEdit,Glob,Grep' };
+// The roles that write code also read the web (current library documentation).
+const WEB_ROLES = new Set(['builder', 'fixer', 'escalation']);
 
 const hasFlag = (command, flag) => command.some((part) => part === flag || part.startsWith(`${flag}=`));
 const isClaudeWorker = (worker) => toolKind(worker) === 'claude';
@@ -963,7 +965,7 @@ export function cleanStartFor(worker, role, paths, context = {}) {
     notes.push('claude.ai connectors are off');
   }
   if (!hasFlag(given, '--tools')) {
-    command.push('--tools', READ_ONLY_ROLES.has(role) ? CLEAN_TOOLS.reviewer : CLEAN_TOOLS.other);
+    command.push('--tools', READ_ONLY_ROLES.has(role) ? CLEAN_TOOLS.reviewer : WEB_ROLES.has(role) ? `${CLEAN_TOOLS.other},WebFetch,WebSearch` : CLEAN_TOOLS.other);
     notes.push(`only the ${READ_ONLY_ROLES.has(role) ? 'read-only' : 'file and shell'} tools`);
   }
   for (const [name, value] of Object.entries(CLEAN_ENV)) if (!(name in worker.env)) env[name] = value;

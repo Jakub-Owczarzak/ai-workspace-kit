@@ -95,7 +95,11 @@ describe('clean start: a worker starts without the user\'s personal setup', () =
   it('gives the reviewer fewer tools than the builder and the fixer', () => {
     assert.equal(valueOf(cleanStartFor(claude(), 'reviewer', paths).command, '--tools'), 'Bash,Read,Glob,Grep');
     for (const role of ['builder', 'fixer', 'escalation']) {
-      assert.equal(valueOf(cleanStartFor(claude(), role, paths).command, '--tools'), 'Bash,Read,Write,Edit,MultiEdit,Glob,Grep');
+      assert.equal(valueOf(cleanStartFor(claude(), role, paths).command, '--tools'), 'Bash,Read,Write,Edit,MultiEdit,Glob,Grep,WebFetch,WebSearch');
+    }
+    // Only the roles that write code read the web.
+    for (const role of ['reviewer', 'writer', 'sources', 'diagnoser', 'supervisor']) {
+      assert.doesNotMatch(valueOf(cleanStartFor(claude(), role, paths).command, '--tools'), /Web/, role);
     }
   });
 
@@ -169,7 +173,7 @@ describe('clean start: a worker starts without the user\'s personal setup', () =
           const extra = call.argv.slice(5);
           assert.equal(valueOf(extra, '--setting-sources'), 'project,local');
           assert.equal(valueOf(extra, '--model'), 'sonnet');
-          assert.equal(valueOf(extra, '--tools'), 'Bash,Read,Write,Edit,MultiEdit,Glob,Grep');
+          assert.equal(valueOf(extra, '--tools'), ['builder', 'fixer', 'escalation'].includes(call.role) ? 'Bash,Read,Write,Edit,MultiEdit,Glob,Grep,WebFetch,WebSearch' : 'Bash,Read,Write,Edit,MultiEdit,Glob,Grep');
           assert.equal(valueOf(extra, '--mcp-config'), join(project.root, '.claude', 'factory', 'clean', `mcp-${call.role}.json`), 'one MCP file per role');
           assert.equal(valueOf(extra, '--settings'), join(project.root, '.claude', 'factory', 'clean', 'settings.json'));
           assert.equal(call.cleanEnv, '1');
