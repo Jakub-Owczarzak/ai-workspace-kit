@@ -114,7 +114,8 @@ export function makeProject({ names = ['Alpha', 'Beta'], scenario = {}, worker =
     if (review) workers.reviewer = { ...workers.builder, command: review.same ? command : [...command, '--reviewer'], ...review.worker };
     // `limits` defaults to one builder attempt here, so a test sees one failure as one stop; the retry tests ask for more.
     for (const [role, extra] of Object.entries(extraWorkers)) workers[role] = { ...workers.builder, ...extra };
-    writeFileSync(join(root, '.claude', 'orchestrator.json'), JSON.stringify({ workers, limits, supervisor: false, ...settings }, null, 2));
+    // The design pairs go in batches of 6 here, not the 3 of a local reviewer, so one scripted reviewer call covers a bucket.
+    writeFileSync(join(root, '.claude', 'orchestrator.json'), JSON.stringify({ workers, limits: { reviewPairsPerCall: 6, ...limits }, supervisor: false, ...settings }, null, 2));
   }
   git(root, 'init', '-q', '-b', 'main');
   git(root, 'config', 'user.email', 'test@example.invalid');

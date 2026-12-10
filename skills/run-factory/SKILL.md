@@ -176,6 +176,14 @@ The preflight lists the buckets still to build. For each one:
      what the feature means (for example, a missing input could mean "use a default" or "refuse").
    - After any fix, verify again (step 3, once) and have the reviewer read the fix: a fix that was never reviewed or
      re-run is not done. A short re-review of the changed files is enough.
+   - **A bug found by reading the code is shown before it is fixed.** When a finding is a race, a hang or a leak that nobody
+     has run, the builder first writes a test that fails because of it and runs it. If it cannot make it fail, it says so and
+     keeps the change small: a fix for a bug that was never shown tends to cause the next finding.
+   - **After two failed rounds, ask for a diagnosis before the third.** Start one read-only reader (no edits, no git changes)
+     with: "Findings of a review are still open after two fix rounds. Check each against the code yourself (a finding may be
+     wrong), find the cause and not the symptom, and write for each: the file and place, the exact change, and why the earlier
+     fixes did not work. If the earlier fixes added a workaround for another problem, say whether removing it solves both."
+     Give its answer to the builder of round 3 as it stands. (The script driver does the same with its diagnoser.)
    - At most 3 fix rounds, then stop (section 4) and name the bug that remains. Record the final result as the commit
      gate describes.
 6. **Commit** once per bucket, following the commit gate (a clear message), with
@@ -185,6 +193,9 @@ The preflight lists the buckets still to build. For each one:
    line. The hook turns down an entry that is already in Unreleased, so write each bucket's own line: never one fixed value
    for the run, and do not export `CHANGELOG_BUMP` or `CHANGELOG_ENTRY` or set them inline (see `changelog-bump`). Recording
    the review and committing can be one call. If a hook fails, fix the cause. Never use `--no-verify`.
+   **After the commit, start the next bucket at once.** Do not stop to report, to ask "may I continue" or to ask about
+   pushing: the push and the pull requests are one step for the whole run, after the last bucket (section 2), and even with
+   `factory.pushConfirm` set to `ask` the yes is asked once, there. Stop between buckets only for a stop of section 4.
 
 Never change an existing test to make it pass (see the test-discipline rule). If a test looks wrong, stop.
 
@@ -276,7 +287,12 @@ write one line to `.claude/factory/recoveries.jsonl` (what was wrong, what you c
 that way, stop (below) and put the cause and the evidence in the report. If the fix is something a script could repeat, add a
 paragraph "Proposed recovery: <the message it matches> -> <the command>" to `.claude/factory/supervisor/proposals.md`.
 
-An unattended run stops only for a hard stop: these cases, and the hard stops listed in the plan's `## Decision policy`.
+**A run stops only for a hard stop, attended or not**: these cases, and the hard stops listed in the plan's `## Decision policy`.
+A person is needed to change the plan or its scope, to decide something the plan does not settle, or for the owner's stops above;
+nothing else. **Never stop to ask** about: committing a bucket, starting the next bucket, pushing a feature branch or opening a
+pull request (with `factory.pushConfirm` `auto`; never merge), a fix round, a value or name the policy settles, a question you
+can answer from the plan, the design, the code or the current docs, or a report in the middle of the run. Decide, write the
+decision on the `Notes:` line of the handoff (the PR lists it under Known gaps) and go on.
 Everything else the policy settles is decided, recorded and carried on. Stop, without asking, when any of these happens: preflight fails, the builder is `blocked` on a hard stop or a second time (section 1, step 2), verification or review
 is still failing after 3 rounds, `push-check` refuses, the user does not say yes to a push, a command that should
 work fails twice in the same way, CI is still red at the cap, or a failing CI check says in its own log that it needs a
@@ -287,6 +303,13 @@ use up the remaining fix attempts: write the report with the check's name and me
 run: write the stop report with that reason and the time it resets, make sure the handoff of the bucket in progress is
 written (`handoff-write`), leave the tree as it is, and finish. The state is on disk; `node scripts/factory-manager.mjs`
 started again after the reset continues from the first bucket that is not committed.
+
+**The user asks to pause** ("wrap it up", "stop for today"): finish the command that is running, then keep the work without
+calling it finished. Commit what is there on the bucket's branch with a subject that starts `WIP bucket <id>:` and says it is
+not verified; leave the bucket's status in the Bucket map as not done (for example `in progress`), so the next start continues
+it. Push only if the user asks. Write `.claude/factory/next-session.md`: the branch, what is committed and reviewed, what is
+unfinished, and the first thing to do next. When a bucket is resumed from a `WIP` commit, finish it, verify and review the
+whole bucket (against the branch below it, not only the new changes) and write its handoff.
 
 To stop: write the reason and the last real output with
 `node scripts/factory-guard.mjs report --reason "<one line>" --details-file <file with the output>`, then tell the user

@@ -150,7 +150,10 @@ describe('the run log', () => {
     assert.equal(result.status, 'done', project.output.join('\n'));
     const bytes = readFileSync(join(project.root, '.claude', 'factory', 'run-log.txt'));
     assert.notEqual(bytes[0], 0xff, 'not UTF-16');
-    assert.equal(bytes.toString('utf8'), `${project.output.join('\n')}\n`);
+    // Each line of the file starts with the time it was written; the screen output does not have it.
+    const lines = bytes.toString('utf8').split('\n');
+    assert.match(lines[0], /^\[\d\d:\d\d:\d\d\] /, 'a line has a time (the rest of a many-line message has none)');
+    assert.equal(lines.map((line) => line.replace(/^\[\d\d:\d\d:\d\d\] /, '')).join('\n'), `${project.output.join('\n')}\n`);
     assert.match(bytes.toString('utf8'), /Bucket 1 Alpha: built and committed/);
   });
 });

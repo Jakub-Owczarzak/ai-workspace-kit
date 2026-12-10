@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { init, TARGET } from '../lib/init.mjs';
 import { apply } from '../lib/apply.mjs';
+import { commitNote } from '../lib/commit-note.mjs';
 import { uninstall } from '../lib/uninstall.mjs';
 import { formatGet, formatList, getOption, readSetup } from '../lib/config.mjs';
 import { formatPlan, setOptions } from '../lib/reconcile.mjs';
@@ -137,7 +138,7 @@ if (command === 'init') {
     // A change prints its plan, then a reminder that these commands edit tracked files. The big nested reports are left out of --json.
     const finish = async (plan, text) => {
       console.log(flag('--json') ? JSON.stringify(plan, (key, value) => (key === 'apply' || key === 'requirements' ? undefined : value), 2) : text);
-      if (plan.changed && !plan.dryRun && !flag('--json')) console.log('\nReview the changes with "git status" and "git diff".');
+      if (plan.changed && !plan.dryRun && !flag('--json')) console.log('\nReview the changes with "git status" and "git diff". Commit them before the first factory run: the factory refuses to start while files are uncommitted.');
       await leave(0);
     };
     if (sub === 'get' && !id) throw new Error('config get needs an option id');
@@ -253,6 +254,8 @@ if (command === 'init') {
       console.log(`MANUAL  ${item.path}: ${item.reason}`);
       if (item.snippet) console.log(item.snippet.split('\n').map((line) => `    | ${line}`).join('\n'));
     }
+    const toCommit = dryRun ? null : commitNote({ dir, report });
+    if (toCommit) console.log(`NOTE    ${toCommit}`);
   } catch (error) {
     console.error(`apply failed: ${error.message}`);
     process.exit(1);

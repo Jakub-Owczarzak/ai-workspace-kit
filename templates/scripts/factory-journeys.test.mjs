@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
 import { copiedScreenshots } from './design-guard.mjs';
-import { conventionsNotes, e2eBucketNote, journeyNotes, planNameNotes, sizeNotes, verifyBucket } from './factory-guard.mjs';
+import { bucketSizeLimit, conventionsNotes, e2eBucketNote, journeyNotes, planNameNotes, sizeNotes, sizeProblems, verifyBucket } from './factory-guard.mjs';
 
 describe('a copied screenshot', () => {
   const shots = (files) => {
@@ -98,6 +98,13 @@ describe('planNameNotes', () => {
     assert.match(notes[0], /Bucket 1 \(Table\).*`dcfEngine\(\)`.*`src\/engine\/dcf\.ts`.*`src\/engine\/`.*new/);
   });
 
+  it('shows the first six missing names and counts the rest', () => {
+    const steps = Array.from({ length: 9 }, (_, i) => `\`missing${i}Thing()\``).join(', ');
+    const [note] = planNameNotes(text(`1. Fix ${steps}.`), pending, known);
+    assert.match(note, /`missing5Thing\(\)` and 3 more\./);
+    assert.doesNotMatch(note, /missing6Thing/);
+  });
+
   it('is quiet about what exists, what a step marks as new, commands and prose', () => {
     assert.deepEqual(planNameNotes(text('1. Change `grahamNumber()` in `dcfCalc.ts` and `src/features/`, run `npm test`, keep `dark` mode.\n  2. Add a new `src/engine/dcf.ts`.\n  3. Call `src/engine/dcf.ts` from the table.'), pending, known), []);
   });
@@ -117,6 +124,42 @@ describe('sizeNotes', () => {
   it('is quiet for a bucket of about the same size, and when nothing is finished yet', () => {
     assert.deepEqual(sizeNotes(text([block('1', 6), block('2', 7)]), list), []);
     assert.deepEqual(sizeNotes(text([block('2', 20)]), [list[1]]), []);
+  });
+
+  it('with a limit for the builder, warns about a bucket above it even when nothing is finished', () => {
+    const notes = sizeNotes(text([block('2', 12)]), [list[1]], { maxSize: 8 });
+    assert.equal(notes.length, 1);
+    assert.match(notes[0], /Bucket 2 \(B2\) has 12 steps.*about 8.*maxBucketSteps/);
+    assert.deepEqual(sizeNotes(text([block('2', 8)]), [list[1]], { maxSize: 8 }), []);
+  });
+
+  it('says it once when a bucket is above the limit and also far above the finished ones', () => {
+    assert.equal(sizeNotes(text([block('1', 4), block('2', 12)]), list, { maxSize: 8 }).length, 1);
+  });
+
+  it('is a problem, not a note, when a bucket is more than twice what the builder holds (17 steps for a room of 8)', () => {
+    const plan = text([block('1', 4), block('2', 17)]);
+    const problems = sizeProblems(plan, list, { maxSize: 8 });
+    assert.equal(problems.length, 1);
+    assert.match(problems[0], /Bucket 2 \(B2\) has 17 steps.*more than 2 times.*Split it.*maxBucketSteps/);
+    assert.deepEqual(sizeNotes(plan, list, { maxSize: 8 }).filter((note) => /has 17 steps/.test(note)), [], 'not said twice');
+    assert.deepEqual(sizeProblems(text([block('2', 16)]), [list[1]], { maxSize: 8 }), []);
+    assert.deepEqual(sizeProblems(plan, list, {}), []);
+  });
+});
+
+describe('bucketSizeLimit', () => {
+  const projectWith = (config) => {
+    const root = mkdtempSync(join(tmpdir(), 'size-limit-'));
+    mkdirSync(join(root, '.claude'));
+    if (config) writeFileSync(join(root, '.claude', 'orchestrator.json'), JSON.stringify(config));
+    return root;
+  };
+  it('is 8 for a local builder, none for a paid one, and limits.maxBucketSteps wins', () => {
+    assert.equal(bucketSizeLimit(projectWith({ workers: { builder: { side: 'local' } }, limits: {} })), 8);
+    assert.equal(bucketSizeLimit(projectWith({ workers: { builder: { side: 'paid' } }, limits: {} })), null);
+    assert.equal(bucketSizeLimit(projectWith({ workers: { builder: { side: 'local' } }, limits: { maxBucketSteps: 12 } })), 12);
+    assert.equal(bucketSizeLimit(projectWith(null)), null);
   });
 });
 

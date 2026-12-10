@@ -458,6 +458,38 @@ describe('the design guard in the review loop (scripts/design-guard.mjs)', () =>
     assert.equal(commits(project), 2);
   });
 
+  it('keeps the parts that finished when a later part fails, and starts the next run at the part that failed', async () => {
+    // Part 1 compares; part 2 fails (call 2) and the run stops. The next run must not review part 1 again.
+    const project = splitProject({ '1:reviewer:1': { say: PHONE }, '1:reviewer:2': { exit: 1 }, default: { say: WEB } });
+    const first = await project.run({ env: ENV_DESIGN });
+    assert.equal(first.status, 'stopped', JSON.stringify(first));
+    const second = await project.run({ env: ENV_DESIGN });
+    assert.equal(second.status, 'done', JSON.stringify(second));
+    const prompts = reviewerCalls(project).map((call) => call.prompt);
+    assert.equal(prompts.filter((prompt) => /part 1 of 2/.test(prompt)).length, 1, 'part 1 was reviewed once, not again after the restart');
+    assert.ok(project.output.some((line) => /review parts 1-1 of 2 were finished before the stop/.test(line)));
+  });
+
+  it('after a fix, asks again only for the part that reviews the code; a clean picture part with the same pictures is kept', async () => {
+    const found = ['Blocking findings', '1. The phone header is missing.', '', 'Compared:', PAIRS[2], PAIRS[3], '', 'Blocking: 1'].join('\n');
+    const project = splitProject({ '1:reviewer:1': { say: found }, '1:reviewer:2': { say: WEB }, '1:fixer:1': { writes: { '1.txt': 'fixed' } }, '1:reviewer:3': { say: PHONE } });
+    const result = await project.run({ env: ENV_DESIGN });
+    assert.equal(result.status, 'done', JSON.stringify(result));
+    assert.equal(reviewerCalls(project).length, 3, 'part 1, part 2, then only part 1 again');
+    assert.ok(project.output.some((line) => /review part 2 of 2: the pictures are the same/.test(line)));
+  });
+
+  it('asks a reviewer or fixer again when its model server answered with an error', async () => {
+    const found = ['Blocking findings', '1. The phone header is missing.', '', 'Compared:', PAIRS[2], PAIRS[3], '', 'Blocking: 1'].join('\n');
+    // On a failing exit the fake worker prints only its `early` lines.
+    const server = { exit: 1, early: ['{"type":"error","error":{"type":"provider.internal","message":"failed to process mtmd chunk"}}'] };
+    const project = splitProject({ '1:reviewer:1': server, '1:reviewer:2': { say: found }, '1:reviewer:3': { say: WEB }, '1:fixer:1': server, '1:fixer:2': { writes: { '1.txt': 'fixed' } }, default: { say: PHONE } });
+    const result = await project.run({ env: ENV_DESIGN });
+    assert.equal(result.status, 'done', JSON.stringify(result));
+    assert.ok(project.output.some((line) => /the reviewer failed with an error of the model server/.test(line)));
+    assert.ok(project.output.some((line) => /the fixer failed with an error of the model server/.test(line)));
+  });
+
   it('counts the findings of every part, and gives the fixer all of the reports', async () => {
     const found = ['Blocking findings', '1. The web header is missing.', '', 'Compared:', PAIRS[0], PAIRS[1], '', 'Blocking: 1'].join('\n');
     const project = splitProject({ '1:reviewer:1': { say: PHONE }, '1:reviewer:2': { say: found }, '1:fixer:1': { writes: { '1.txt': 'fixed' } }, '1:reviewer:3': { say: PHONE }, '1:reviewer:4': { say: WEB } });

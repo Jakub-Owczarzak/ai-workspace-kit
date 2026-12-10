@@ -115,9 +115,19 @@ bucket whose e2e test also runs at web width is not stopped by the web shots), a
    `Compared:`. The driver also reads the worker's own log (Claude Code and OpenCode formats) to see that a screenshot and
    a reference of each variant were really opened. A review that leaves a pair out is sent back up to twice, then the run
    stops. A light screenshot compared with a dark reference does not count. A bucket with more pairs than
-   `limits.reviewPairsPerCall` (default 6) is reviewed in several calls, each with the reviewer's own budget and time limit:
+   `limits.reviewPairsPerCall` (unset: 6, or 3 when the reviewer is a local model) is reviewed in several calls, each with the reviewer's own budget and time limit:
    the first reviews the code and its pairs, the others only their pairs. Their findings are added up, only a part that left a
    pair out is asked again, and nothing is committed while a pair is not compared. More pairs mean more calls and more cost.
+   Which pairs: the pictures named in the Design line's `(screenshots: <prefix>*)`; without that, the pictures named after a
+   Design folder (`design/dcf-simple` gives `dcf-simple*`, then `dcf*`), and all of them only when none matches. A part that
+   finished is kept in the run state, so a stop in part 4 of 9 does not repeat parts 1-3. After a fix, a part that only
+   compares pictures is not asked again when its pictures are byte for byte the same and its report was clean; the part that
+   reviews the code always is. The same finding named by two parts counts once. A reviewer or fixer whose model server
+   answers with an error (HTTP 5xx, a dropped connection) is asked again, twice at most.
+   `limits.maxBucketSteps` (unset: 8 for a local builder, none for a paid one) is the most numbered steps plus design nodes a
+   pending bucket may have before the pre-run check warns that the builder will compact its context; above twice that number
+   the run does not start until the bucket is split (or the limit raised), because such a bucket filled the context for
+   hours in a measured run. The planner sizes buckets by it.
 3. **No false "there is no light reference".** A review that claims a reference does not exist while one does is sent back.
 4. **Written rules are checked against the references.** A line such as "the phones always use the dark palette" while
    light references exist is shown to the reviewer and in the output as a `design warning:`.
@@ -220,8 +230,7 @@ leave more than a tenth of their frame empty or are cut off (`crawl.minFill`, 0.
 In a factory run the crawl follows the checks of every bucket with `E2E: yes` or a `Design:` line, when `tests.e2e`
 is `browser` and the project has a `playwright.config`. One extra run before the first such bucket records what is
 already there. Findings that are new with the bucket go to one fixer round; the reviewer and the pull request get the
-list. Findings never stop the run. Each run takes as long as the crawl does (about 9 minutes on a 48-screen app), the
-limit is `limits.crawlTimeoutSeconds` (2700), and `"crawl": false` in `.claude/orchestrator.json` switches it off.
+list. Findings never stop the run. Each run takes as long as the crawl does: it probes every control (up to 60 per screen) of up to 20 routes at three widths, each control in two fresh browser contexts, so a small app took about 20 minutes with a busy machine (an estimate of about 9 minutes on a 48-screen app was not measured). The crawl's own time budget is `crawl.timeBudgetSeconds` (1800), the limit for the whole step is `limits.crawlTimeoutSeconds` (2700), and `"crawl": false` in `.claude/orchestrator.json` switches it off. While it runs, the log says every 5 minutes that it is still running and how long the limit is, and when it ends it says how long it took and where its report is.
 
 ## Other AI tools
 
@@ -256,12 +265,17 @@ Notes from the measured local runs (a 35B model on one 32 GB GPU):
 - **Give the server enough context.** Start it with at least 131072 tokens (`--max-seq-length`). At 65536 a builder filled the
   window, kept cutting its own history and re-reading the task, and the bucket ran out of time. The run asks the server at its
   start and prints a `Warning:` when the context is below that, and again when a call used 95 percent of it.
+- **Run the server with one slot** (`--parallel 1`, the same context). The factory runs its workers one at a time. With two
+  slots on one shared cache (`--kv-unified`), a reviewer with a long prompt and pictures ran the cache out
+  ("failed to find a memory slot", HTTP 500 "failed to process mtmd chunk"), twice in one run. The local check warns when
+  the server reports more than one slot.
 - **Watch the GPU memory.** A browser or another program that takes the free memory makes the server crash or crawl; the
   warning above also names little free memory. Do not let the driver spill the model into main memory.
 - **Plain `unsloth start opencode` loads your personal Claude Code skills** into OpenCode's first call. The factory starts
   its workers clean (see `docs/clean-start.md`); start OpenCode by hand only for the planning conversation, and expect the
   skills list to be long there.
-- **The script keeps its own UTF-8 copy of its output** in `.claude/factory/run-log.txt`. A PowerShell `>` redirect re-encodes
+- **The script keeps its own UTF-8 copy of its output** in `.claude/factory/run-log.txt`, each line starting with the time it
+  was written (`[HH:MM:SS]`), so a long silent step shows as a gap. A PowerShell `>` redirect re-encodes
   the output (UTF-16 or broken dashes); read the log file, not the redirected one.
 Then it watches CI on each pull request, bottom up (`gh pr checks --watch`): a red run goes back to a fixer with the
 cleaned failed log, through the usual checks, review and commit, up to `factory.ciFixAttempts` times per branch; the

@@ -5,8 +5,106 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFil
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
-import { autoAnswerText, loadOrchestratorConfig, timeLimitFor } from './factory-run.mjs';
+import { autoAnswerText, joinReviews, leftForEarlier, loadOrchestratorConfig, neededForReferences, reviewPairsPerCall, scopeDesignShots, scopeReferences, timeLimitFor, transientWorkerError } from './factory-run.mjs';
 import { ENV, roots, git, makeProject } from '../../test-support/factory-run-fixtures.mjs';
+
+describe('the reports of a split review as one', () => {
+  const part = (items, blocking) => `Blocking findings\n${items.map((item, index) => `${index + 1}. ${item}`).join('\n')}\n\nBlocking: ${blocking}`;
+  it('counts one finding that two parts both name once', () => {
+    const joined = joinReviews([part(['The `dcf` shot is overwritten by another spec (e2e/dcf.spec.ts:132).'], 1), part(['the dcf shot is overwritten by another spec (e2e/dcf.spec.ts:132)'], 1)]);
+    assert.match(joined, /Blocking: 1\s*$/);
+  });
+  it('adds up findings that differ', () => {
+    assert.match(joinReviews([part(['A is wrong.'], 1), part(['B is wrong.'], 1)]), /Blocking: 2\s*$/);
+  });
+});
+
+describe('a failure of the model server', () => {
+  const failure = (details, extra = {}) => ({ reason: 'the reviewer worker failed (exit code 1).', details, ...extra });
+  it('is recognised in the output of a worker that failed', () => {
+    assert.ok(transientWorkerError(failure('{"type":"error","error":{"type":"provider.internal","message":"failed to process mtmd chunk"}}')));
+    assert.ok(transientWorkerError(failure('Error: read ECONNRESET')));
+  });
+  it('is not assumed for a time-out, a hard stop, or a failure without such a sign', () => {
+    assert.equal(transientWorkerError(failure('npm test failed')), false);
+    assert.equal(transientWorkerError(failure('server_error', { timedOut: true })), false);
+    assert.equal(transientWorkerError(failure('provider.internal', { hard: true })), false);
+    assert.equal(transientWorkerError(null), false);
+  });
+});
+
+describe('which pictures a bucket review compares', () => {
+  const shots = ['a/home-360-dark.png', 'a/dcf-simple-360-dark.png', 'a/company-detail-360-dark.png'];
+  it('uses the filter of the Design line when there is one', () => {
+    assert.deepEqual(scopeDesignShots({ shots, only: ['home-*'], dirs: ['design/dcf-simple'] }), ['a/home-360-dark.png']);
+  });
+  it('without a filter keeps the pictures named after a Design folder', () => {
+    assert.deepEqual(scopeDesignShots({ shots, only: [], dirs: ['design/dcf-simple', 'design/company-detail/'] }), ['a/dcf-simple-360-dark.png', 'a/company-detail-360-dark.png']);
+  });
+  it('without a filter falls back to the first word of the folder name (dcf-simple -> dcf*)', () => {
+    const named = ['a/dcf-360-dark.png', 'a/dcf-1440-light.png', 'a/home-360-dark.png'];
+    assert.deepEqual(scopeDesignShots({ shots: named, only: [], dirs: ['design/dcf-simple', 'design/dcf-calculator'] }), ['a/dcf-360-dark.png', 'a/dcf-1440-light.png']);
+  });
+  it('without a filter and without a name match keeps all pictures', () => {
+    assert.deepEqual(scopeDesignShots({ shots, only: [], dirs: ['design/other'] }), shots);
+  });
+});
+
+describe('which pictures a review compares when the folder name covers only some of them', () => {
+  const refs = ['d/dcf-steady-phone-360-dark.png', 'd/dcf-steady-tablet-834-dark.png', 'd/dcf-steady-web-1920-dark.png'];
+  const shots = ['s/dcf-calculator-tablet-834-dark.png', 's/dcf-steady-mobile-360-dark.png', 's/dcf-steady-web-1920-dark.png', 's/ruletexts-netdebt-en-mobile-360-dark.png'];
+
+  it('widens the scope when the folder name would leave references without a picture (run 13 bucket 5)', () => {
+    assert.deepEqual(scopeDesignShots({ shots, dirs: ['design/dcf-calculator'], refs }), shots.slice(0, 3).concat(shots[3]).filter((file) => /^s\/dcf-/.test(file)));
+  });
+
+  it('keeps the narrow scope when it covers every reference', () => {
+    const covered = ['s/dcf-calculator-phone-360-dark.png', 's/dcf-calculator-tablet-834-dark.png', 's/dcf-calculator-web-1920-dark.png', 's/other-web-1920-dark.png'];
+    assert.deepEqual(scopeDesignShots({ shots: covered, dirs: ['design/dcf-calculator'], refs }), covered.slice(0, 3));
+  });
+});
+
+describe('which reference images a bucket is reviewed against', () => {
+  const refs = ['d/dcf-steady-phone-360-dark.png', 'd/dcf-steady-phone-360-light.png', 'd/dcf-custom-phone-360-dark.png', 'd/dcf-custom-phone-360-light.png'];
+
+  it('keeps only the images the bucket lists when the folder is shared', () => {
+    const images = [{ node: '1:1', name: 'dcf-steady-phone-360-dark' }, { node: '1:2', name: 'DCF-steady-phone-360-light' }];
+    assert.deepEqual(scopeReferences({ refs, images }), ['d/dcf-steady-phone-360-dark.png', 'd/dcf-steady-phone-360-light.png']);
+  });
+
+  it('keeps every image when the bucket lists none, or none of them is in the folder', () => {
+    assert.deepEqual(scopeReferences({ refs }), refs);
+    assert.deepEqual(scopeReferences({ refs, images: [{ node: '1:1', name: 'other-web-1920-dark' }] }), refs);
+  });
+});
+
+describe('pictures of earlier buckets that come out again', () => {
+  const taken = { 'old.png': { hash: 'a', where: 'factory/1' }, 'mine.png': { hash: 'b', where: 'factory/4' }, 'same.png': { hash: 'c', where: 'factory/1' } };
+  const hashes = { 'old.png': 'a2', 'mine.png': 'b2', 'same.png': 'c', 'new.png': 'n' };
+  const hashOf = (file) => hashes[file];
+
+  it("leaves a changed picture of an earlier bucket alone, but not one of the bucket's own screens", () => {
+    const keep = ['old.png', 'mine.png', 'same.png', 'new.png'];
+    assert.deepEqual(leftForEarlier({ keep, taken, hashOf, own: new Set(['mine.png', 'new.png']) }), ['old.png']);
+  });
+
+  it('leaves nothing alone when all pictures are own or nothing is taken', () => {
+    assert.deepEqual(leftForEarlier({ keep: ['old.png'], taken, hashOf, own: new Set(['old.png']) }), []);
+    assert.deepEqual(leftForEarlier({ keep: ['old.png'], hashOf, own: new Set() }), []);
+  });
+
+  it('takes back what a design reference has no other picture for, one per viewport and theme, own screens first', () => {
+    const refs = ['d/dcf-phone-360-dark.png', 'd/dcf-phone-360-light.png', 'd/dcf-web-1920-light.png'];
+    const all = ['data-phone-360-dark.png', 'dcf-phone-360-dark.png', 'data-phone-360-light.png', 'dcf-web-1920-light.png'];
+    const needed = neededForReferences({ keep: ['dcf-web-1920-light.png'], all, refs, own: new Set(['dcf-phone-360-dark.png']) });
+    assert.deepEqual(needed, ['dcf-phone-360-dark.png', 'data-phone-360-light.png']);
+  });
+
+  it('takes nothing back when every reference has a picture, or there are no references', () => {
+    assert.deepEqual(neededForReferences({ keep: ['a-web-1920-light.png'], all: ['a-web-1920-light.png', 'b-web-1920-light.png'], refs: ['d/web-1920-light.png'] }), []);
+    assert.deepEqual(neededForReferences({ keep: [], all: ['a-web-1920-light.png'] }), []);
+  });
+});
 
 describe('limits, retries and escalation', () => {
   const reportOf = (project) => readFileSync(join(project.root, '.claude', 'factory', 'report.md'), 'utf8');
@@ -159,8 +257,11 @@ describe('limits, retries and escalation', () => {
     const write = (data) => writeFileSync(join(base, '.claude', 'orchestrator.json'), JSON.stringify(data));
     const workers = { builder: { command: ['x'], side: 'local' } };
     write({ workers });
-    const defaults = { maxPromptTokens: null, maxAttempts: 2, maxOutputChars: 200000, checkTimeoutSeconds: 600, e2eTimeoutSeconds: 1200, reviewPairsPerCall: 6, crawlTimeoutSeconds: 2700 };
+    const defaults = { maxPromptTokens: null, maxAttempts: 2, maxOutputChars: 200000, checkTimeoutSeconds: 600, e2eTimeoutSeconds: 1200, reviewPairsPerCall: null, maxBucketSteps: null, crawlTimeoutSeconds: 2700 };
     assert.deepEqual(loadOrchestratorConfig(base).limits, defaults);
+    assert.equal(reviewPairsPerCall({ limits: defaults, workers: { reviewer: { side: 'local' } } }), 3);
+    assert.equal(reviewPairsPerCall({ limits: defaults, workers: { reviewer: { side: 'paid' } } }), 6);
+    assert.equal(reviewPairsPerCall({ limits: { reviewPairsPerCall: 5 }, workers: { reviewer: { side: 'local' } } }), 5);
     write({ workers, limits: { maxAttempts: 1, maxPromptTokens: 20000 } });
     assert.deepEqual(loadOrchestratorConfig(base).limits, { ...defaults, maxPromptTokens: 20000, maxAttempts: 1 });
     write({ workers, limits: { maxAttempts: 0, maxPromptTokens: 'many' } });

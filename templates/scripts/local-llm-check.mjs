@@ -50,6 +50,18 @@ async function serverContext({ baseURL, apiKey }, timeoutSeconds, fetchFn) {
   }
 }
 
+/** The number of slots a llama.cpp server runs (GET /props: total_slots), or undefined when it does not say. */
+async function serverSlots({ baseURL, apiKey }, timeoutSeconds, fetchFn) {
+  try {
+    const response = await fetchFn(`${baseURL.replace(/\/+$/, '').replace(/\/v1$/, '')}/props`, { headers: apiKey ? { Authorization: `Bearer ${apiKey}` } : {}, signal: AbortSignal.timeout(Math.min(timeoutSeconds, 10) * 1000) });
+    if (!response.ok) return undefined;
+    const slots = (await response.json())?.total_slots;
+    return typeof slots === 'number' ? slots : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 function readJson(file) {
   try {
     return JSON.parse(readFileSync(file, 'utf8'));
@@ -150,6 +162,10 @@ export async function checkLocalLlm({ root, timeoutSeconds = DEFAULT_TIMEOUT_SEC
           if (context < minContext) serverNotes.push(`The server runs the model with a context of ${context} tokens, below ${minContext}. A builder that fills it keeps cutting its own history and re-reading, and the bucket runs out of time (a server restarted at 65536 did that to a bucket in the Qwen4 run); builders reached 118000 to 204000 when they had room.`);
           if (typeof settings.configuredContext === 'number' && context < settings.configuredContext) serverNotes.push(`The worker config allows ${settings.configuredContext} tokens, but the server runs ${context}.`);
         }
+        // The factory runs its workers one at a time. With several slots on one shared cache, a long review prompt and a picture
+        // compete for it and the picture fails ("failed to process mtmd chunk", run 13: 11 failures in 25 minutes).
+        const slots = await serverSlots(settings, timeoutSeconds, fetchFn);
+        if (typeof slots === 'number' && slots > 1) serverNotes.push(`The server runs ${slots} slots, but the factory runs its workers one at a time. Start the server with --parallel 1, so the whole context goes to one worker: with ${slots} slots on one shared cache, a reviewer that reads pictures can run out of cache (HTTP 500 "failed to process mtmd chunk").`);
       }
       asked.set(key, result);
       servers.push(result);

@@ -110,10 +110,11 @@ export function parseBucketMap(planText) {
 export function planProblems(planText) {
   const text = String(planText ?? '');
   const problems = [];
-  if (!/^##\s+Intent Anchor\s*$/im.test(text)) {
+  const anchor = text.match(/^##\s+Intent Anchor\s*$([\s\S]*?)(?=^##\s|(?![\s\S]))/im);
+  if (!anchor) {
     problems.push('PLAN.md has no Intent Anchor section. Agree one first with the goal-first-planner skill.');
   } else {
-    const goal = text.match(/\*\*Goal:\*\*[ \t]*(.*)/);
+    const goal = anchor[1].match(/^[ \t]*(?:[-*][ \t]+)?(?:\*\*)?Goal:(?:\*\*)?[ \t]*(.*)$/im);
     const goalText = goal ? goal[1].trim() : '';
     if (!goalText || /^<.*>$/.test(goalText)) problems.push('The Intent Anchor has no goal: it is empty or still a placeholder.');
   }
@@ -134,7 +135,7 @@ export function journeyNotes(planText, buckets = []) {
   const lines = String(planText ?? '').split(/\r?\n/);
   const notes = [];
   const wanted = buckets.filter((bucket) => bucket.e2e);
-  if (wanted.length && !/^\s*(?:\*\*)?Entry point\b/im.test(String(planText ?? ''))) {
+  if (wanted.length && !/^[ \t]*(?:[-*][ \t]+)?(?:\*\*)?Entry point\b/im.test(String(planText ?? ''))) {
     notes.push('The plan has no "Entry point" in its Intent Anchor (the route a user opens first). E2E tests then have no agreed start, and a screen that nothing links to can pass its own test. Add one.');
   }
   for (const bucket of wanted) {
@@ -159,7 +160,7 @@ export function conventionsNotes(planText) {
  * A rough size of each bucket, its numbered steps plus the design nodes it names, against the largest finished bucket of
  * the plan. A note only: the number says nothing certain, but a bucket far beyond what has worked tends to time out.
  */
-export function sizeNotes(planText, buckets = parseBucketMap(planText)) {
+export function sizeNotes(planText, buckets = parseBucketMap(planText), { maxSize = null } = {}) {
   const lines = String(planText ?? '').split(/\r?\n/);
   const size = (bucket) => {
     const block = findBucketBlock(lines, bucket.id);
@@ -167,10 +168,46 @@ export function sizeNotes(planText, buckets = parseBucketMap(planText)) {
     const text = lines.slice(block.start + 1, block.end).join('\n');
     return (text.match(/(?:^|\s)\d{1,2}[.)](?=\s)/gm) ?? []).length + new Set(text.match(/\b\d+:\d+\b/g) ?? []).size;
   };
+  // The builder's room: a bucket above it is warned about even when nothing is finished yet (run 13: a local builder compacted
+  // its 128K context four times on one bucket, and the plan had a bucket of 17 steps).
+  const tooBig = maxSize
+    ? buckets.filter((bucket) => bucket.pending && size(bucket) > maxSize && size(bucket) <= maxSize * HARD_SIZE_FACTOR)
+      .map((bucket) => `Bucket ${bucket.id} (${bucket.name}) has ${size(bucket)} steps and design nodes; the builder's context fits about ${maxSize} (limits.maxBucketSteps in .claude/orchestrator.json changes that). It is over by ${size(bucket) - maxSize}: the builder may compact its context a few times. Splitting it helps; this is only a warning (the run stops above ${maxSize * HARD_SIZE_FACTOR}).`)
+    : [];
   const largest = Math.max(0, ...buckets.filter((bucket) => !bucket.pending).map(size));
-  if (!largest) return [];
-  return buckets.filter((bucket) => bucket.pending && size(bucket) > largest * 1.5 && size(bucket) - largest >= 3)
-    .map((bucket) => `Bucket ${bucket.id} (${bucket.name}) looks larger than any finished bucket (${size(bucket)} steps and design nodes against ${largest} at most). Consider a split, or a "Time limit:" line; this is only a warning.`);
+  if (!largest) return tooBig;
+  const alone = new Set(tooBig.map((note) => note.split(' ')[1]));
+  return [...tooBig, ...buckets.filter((bucket) => bucket.pending && !alone.has(String(bucket.id)) && size(bucket) > largest * 1.5 && size(bucket) - largest >= 3)
+    .map((bucket) => `Bucket ${bucket.id} (${bucket.name}) looks larger than any finished bucket (${size(bucket)} steps and design nodes against ${largest} at most). Consider a split, or a "Time limit:" line; this is only a warning.`)];
+}
+
+/** A pending bucket more than this many times the builder's room does not start (run 13: 17 steps for a room of 8 filled the context for hours). */
+export const HARD_SIZE_FACTOR = 2;
+
+/** The buckets that are far too big for the builder: problems, not notes. */
+export function sizeProblems(planText, buckets = parseBucketMap(planText), { maxSize = null } = {}) {
+  if (!maxSize) return [];
+  const lines = String(planText ?? '').split(/\r?\n/);
+  const size = (bucket) => {
+    const block = findBucketBlock(lines, bucket.id);
+    if (!block) return 0;
+    const text = lines.slice(block.start + 1, block.end).join('\n');
+    return (text.match(/(?:^|\s)\d{1,2}[.)](?=\s)/gm) ?? []).length + new Set(text.match(/\b\d+:\d+\b/g) ?? []).size;
+  };
+  return buckets.filter((bucket) => bucket.pending && size(bucket) > maxSize * HARD_SIZE_FACTOR)
+    .map((bucket) => `Bucket ${bucket.id} (${bucket.name}) has ${size(bucket)} steps and design nodes, more than ${HARD_SIZE_FACTOR} times what this builder's context holds (${maxSize}). It would fill the context, cut its own history and run out of time. Split it into smaller buckets in PLAN.md, or set limits.maxBucketSteps in .claude/orchestrator.json if the builder really has the room.`);
+}
+
+/** Steps and design nodes one bucket may have for this run's builder: limits.maxBucketSteps, else 8 for a local model (about 128K of room), else none. */
+export function bucketSizeLimit(root) {
+  try {
+    const config = JSON.parse(readFileSync(join(root, '.claude', 'orchestrator.json'), 'utf8'));
+    const set = Number(config.limits?.maxBucketSteps);
+    if (set > 0) return set;
+    return config.workers?.builder?.side === 'local' ? 8 : null;
+  } catch {
+    return null;
+  }
 }
 
 const CODE_FILE = /^[\w@.()[\]/-]+\.(?:[cm]?[jt]sx?|json|py|go|rs|java|kt|swift|css|scss|vue|svelte|rb|php|cs|ya?ml)$/;
@@ -207,7 +244,9 @@ export function planNameNotes(planText, buckets, known) {
   };
   return buckets.filter((bucket) => bucket.pending).flatMap((bucket) => {
     const missing = [...new Set(stepsOf(bucket).flatMap(names).filter((name) => !planned.includes(name) && !exists(name)))];
-    return missing.length ? [`Bucket ${bucket.id} (${bucket.name}): its Steps name what the code does not have: ${missing.map((name) => `\`${name}\``).join(', ')}. Correct the plan, or write "new" in the step that creates it; this is only a warning.`] : [];
+    // A new project has little code, so a bucket can name dozens of things that do not exist yet: show the first few.
+    const shown = missing.slice(0, 6).map((name) => `\`${name}\``).join(', ') + (missing.length > 6 ? ` and ${missing.length - 6} more` : '');
+    return missing.length ? [`Bucket ${bucket.id} (${bucket.name}): its Steps name what the code does not have: ${shown}. Correct the plan, or write "new" in the step that creates it; this is only a warning.`] : [];
   });
 }
 
@@ -573,6 +612,18 @@ export function readState(root) {
   }
 }
 
+/** The branches of buckets the driver started and did not finish: branch -> bucket id. A missing or broken driver state means none. */
+export function unfinishedBranches(root) {
+  const found = new Map();
+  try {
+    const buckets = JSON.parse(readFileSync(join(root, FACTORY_DIR, 'driver-state.json'), 'utf8'))?.buckets ?? {};
+    for (const [id, entry] of Object.entries(buckets)) if (entry?.branch && entry.step && entry.step !== 'done') found.set(entry.branch, id);
+  } catch {
+    // No driver state: nothing is being resumed.
+  }
+  return found;
+}
+
 function writeState(root, state) {
   mkdirSync(join(root, FACTORY_DIR), { recursive: true });
   writeFileSync(statePath(root), `${JSON.stringify(state, null, 2)}\n`);
@@ -773,7 +824,9 @@ export function preflight(root, { env = process.env, run } = {}) {
         .map((bucket) => ({ ...bucket, e2e: bucketE2e(planText, bucket.id) }));
       problems.push(...bucketPlanProblems(planText, result.buckets));
       if (result.e2e !== 'off') notes.push(...journeyNotes(planText, result.buckets));
-      notes.push(...conventionsNotes(planText), ...sizeNotes(planText));
+      const maxSize = bucketSizeLimit(root);
+      problems.push(...sizeProblems(planText, undefined, { maxSize }));
+      notes.push(...conventionsNotes(planText), ...sizeNotes(planText, undefined, { maxSize }));
       const tracked = ask('git', ['ls-files', '-z']);
       const files = tracked.status === 0 ? tracked.stdout.split('\0').filter(Boolean) : [];
       // The plan and the documents name things too, so only the other files count as having a name.
@@ -806,7 +859,12 @@ export function preflight(root, { env = process.env, run } = {}) {
   const foreign = outside.filter((line) => !line.startsWith('??') && !local.includes(line)).map((line) => line.slice(3).trim());
   if (local.length) notes.push(`Changed files that git tracks although .gitignore lists them: ${local.map((line) => line.slice(3).trim()).join(', ')}. They are not committed.`);
   const strays = outside.filter((line) => line.startsWith('??')).map((line) => line.slice(3).trim());
-  if (foreign.length) {
+  // A run that stopped inside a bucket leaves that bucket's files in the tree (staged or not); on that bucket's own branch they are
+  // its work, and the run resumes it. Without this, every restart in the middle of a bucket stopped here (run 13, bucket 5).
+  const resuming = result.branch ? unfinishedBranches(root).get(result.branch) : null;
+  if (foreign.length && resuming) {
+    notes.push(`Bucket ${resuming} stopped before it was committed: its ${foreign.length} uncommitted file${foreign.length === 1 ? '' : 's'} on ${result.branch} are kept and the run resumes it.`);
+  } else if (foreign.length) {
     const shown = foreign.slice(0, 5).join(', ') + (foreign.length > 5 ? `, and ${foreign.length - 5} more` : '');
     problems.push(`There are uncommitted changes outside PLAN.md: ${shown}. Commit or stash them first.`);
   }
