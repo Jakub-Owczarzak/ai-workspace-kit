@@ -98,6 +98,13 @@ describe('planNameNotes', () => {
     assert.match(notes[0], /Bucket 1 \(Table\).*`dcfEngine\(\)`.*`src\/engine\/dcf\.ts`.*`src\/engine\/`.*new/);
   });
 
+  it('shows the first six missing names and counts the rest', () => {
+    const steps = Array.from({ length: 9 }, (_, i) => `\`missing${i}Thing()\``).join(', ');
+    const [note] = planNameNotes(text(`1. Fix ${steps}.`), pending, known);
+    assert.match(note, /`missing5Thing\(\)` and 3 more\./);
+    assert.doesNotMatch(note, /missing6Thing/);
+  });
+
   it('is quiet about what exists, what a step marks as new, commands and prose', () => {
     assert.deepEqual(planNameNotes(text('1. Change `grahamNumber()` in `dcfCalc.ts` and `src/features/`, run `npm test`, keep `dark` mode.\n  2. Add a new `src/engine/dcf.ts`.\n  3. Call `src/engine/dcf.ts` from the table.'), pending, known), []);
   });
