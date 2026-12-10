@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { init, TARGET } from '../lib/init.mjs';
 import { apply } from '../lib/apply.mjs';
+import { commitNote } from '../lib/commit-note.mjs';
 import { uninstall } from '../lib/uninstall.mjs';
 import { formatGet, formatList, getOption, readSetup } from '../lib/config.mjs';
 import { formatPlan, setOptions } from '../lib/reconcile.mjs';
@@ -253,6 +254,8 @@ if (command === 'init') {
       console.log(`MANUAL  ${item.path}: ${item.reason}`);
       if (item.snippet) console.log(item.snippet.split('\n').map((line) => `    | ${line}`).join('\n'));
     }
+    const toCommit = dryRun ? null : commitNote({ dir, report });
+    if (toCommit) console.log(`NOTE    ${toCommit}`);
   } catch (error) {
     console.error(`apply failed: ${error.message}`);
     process.exit(1);
