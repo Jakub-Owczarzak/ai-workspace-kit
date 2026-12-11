@@ -1746,12 +1746,14 @@ export async function runFactory({ root, env = process.env, out: print = console
   };
   // One run at a time: two drivers in one folder share the branches, the state file and the supervisor (in a local run an
   // agent started the script twice more while the first was still working).
+  const died = deadRun(root);
   const holder = takeRunLock(root);
   if (holder) {
     const problem = `another factory run is already working in this folder (process ${holder.pid}, started ${holder.startedAt}). Wait for it, or stop it first. If no such run exists, delete ${RUN_LOCK.replaceAll('\\', '/')}.`;
     print(`problem: ${problem}`);
     return { status: 'not-ready', problems: [problem] };
   }
+  if (died) out(`note: the earlier run (process ${died.pid}, started ${died.startedAt}) ended without finishing${died.lastLine ? `; the last thing it logged was: ${died.lastLine}` : ''}. This run continues where it stopped.`);
   reportPlanChanges(root, out);
   try {
     // A red CI run sends the bucket back through fix, checks, review and commit (status `ci-fix`), then the run goes on.
@@ -1798,6 +1800,54 @@ const processAlive = (pid) => {
     return error.code === 'EPERM';
   }
 };
+
+/** The lock a run left behind because it never got to its end, with the last line it logged; null otherwise. */
+function deadRun(root) {
+  try {
+    const lock = JSON.parse(readFileSync(join(root, RUN_LOCK), 'utf8'));
+    if (!lock.pid || lock.pid === process.pid || processAlive(lock.pid)) return null;
+    let lastLine = '';
+    try {
+      lastLine = readFileSync(join(root, FACTORY_DIR, 'run-log.txt'), 'utf8').trim().split(/\r?\n/).at(-1);
+    } catch {
+      // It died before it logged anything.
+    }
+    return { ...lock, lastLine };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * A run that dies says why in run-log.txt: closed window, Ctrl+C, a stop signal, a crash, or the script simply ending
+ * with work still open (a real run went quiet with nothing to read). A forced kill cannot be caught; the next start
+ * reports that one from the lock it left.
+ */
+export function watchForDeath(root, proc = process) {
+  let said = false;
+  const say = (why) => {
+    if (said) return;
+    said = true;
+    try {
+      // Only while this process holds the run: a finished run has already removed its lock.
+      if (JSON.parse(readFileSync(join(root, RUN_LOCK), 'utf8')).pid !== proc.pid) return;
+      appendFileSync(join(root, FACTORY_DIR, 'run-log.txt'), `[${new Date().toTimeString().slice(0, 8)}] The factory stopped before it finished: ${why}. Start it again to continue.\n`);
+    } catch {
+      // No lock, no run to report.
+    }
+  };
+  for (const [signal, why] of [['SIGINT', 'it was interrupted (Ctrl+C)'], ['SIGTERM', 'it was told to stop (SIGTERM)'], ['SIGHUP', 'its window or session was closed'], ['SIGBREAK', 'it was interrupted (Ctrl+Break)']]) {
+    proc.on(signal, () => {
+      say(why);
+      proc.exit(1);
+    });
+  }
+  proc.on('uncaughtException', (error) => {
+    say(`an unexpected error: ${error?.stack ?? error}`);
+    proc.exit(1);
+  });
+  proc.on('exit', (code) => say(`the script ended with exit code ${code}`));
+}
 
 /** Takes the folder for this run. Returns the other run's { pid, startedAt } when one is alive; a dead one is replaced. */
 function takeRunLock(root) {
@@ -3548,7 +3598,9 @@ export function parseArgs(argv, env = process.env) {
 }
 
 async function main(argv) {
-  const result = await runFactory(parseArgs(argv));
+  const options = parseArgs(argv);
+  watchForDeath(options.root);
+  const result = await runFactory(options);
   return result.status === 'done' ? 0 : 1;
 }
 

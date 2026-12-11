@@ -104,10 +104,18 @@ After a finished run, `.claude/factory/summary.md` holds the script's own summar
   report's "What to do next". It is the one stop a run makes before its first bucket. Do not read the design yourself or
   copy numbers from it: the script saves them unchanged under `design/` and the workers take every number from there.
 
+## When the user asks to fix the leftover items
+
+The open rows of `.claude/factory/ledger.md` are fixed the way everything is: as a bucket. Add one to `PLAN.md`: a row
+in the bucket map with the next number and status `todo`, and a block `**Bucket <number>: Fix leftover items**` with
+`- Goal:`, numbered `- Steps:` (one per item the user wants fixed, with the item's id and its suggested fix) and
+`- Done when:` (each is fixed and has a test). Leave out an item that needs a decision from the user, and ask for it.
+Show the block, and on the user's yes start the script. Do not fix the code yourself.
+
 ## Never
 
-- Never build, fix, review, stage or commit anything yourself, and never edit `PLAN.md`: the script does that, and it
-  judges the work by the project's checks, not by what anyone says.
+- Never build, fix, review, stage or commit anything yourself: the script does that, and it judges the work by the
+  project's checks, not by what anyone says. Never edit `PLAN.md`, except to add the bucket above.
 - Never push, open a pull request, merge, deploy, switch branches or reset anything yourself. Never add
   `--push-approved` without the user's clear yes in this conversation.
 - Never change `.claude/orchestrator.json`, `.claude/workflow.json` or a worker's budget to make a run go through.
