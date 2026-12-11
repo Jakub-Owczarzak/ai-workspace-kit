@@ -300,6 +300,9 @@ backticks on a bucket's "Verify by" line run like the checks, and the rest of th
 `PLAN.md` is read again before every check, so a command added during the run is run too. With
 `tests.e2e` on, an `E2E: yes` bucket gets the e2e command from AGENTS.md after the checks pass; its screenshots are kept in
 `.claude/factory/shots/<bucket>/` for the reviewer, and a missing browser, emulator or device stops the run with its name.
+A Playwright e2e command runs with `--workers=2` (`limits.e2eWorkers`; each worker is a browser of about ten processes, and
+without a cap Playwright starts half the machine's cores). A run that ends (closed window, Ctrl+C, a crash) also ends the
+test processes it started, and a start with less than 6 GB of free memory says so.
 A review finding in code the bucket did not change is listed for you, not fixed. A worker that commits or switches
 branches, or a fix that leaves a failure exactly as it was, stops the run. Each run ends with a short summary in
 `.claude/factory/summary.md`, and each branch gets its pull request text in `.claude/factory/pr-<id>.md`: a worker
