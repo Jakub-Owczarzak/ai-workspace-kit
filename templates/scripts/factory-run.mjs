@@ -63,6 +63,7 @@ import { loadWorkflowConfig } from './workflow-config.mjs';
 import { copiedScreenshots, dedupeShots, designPairs, designWarnings, filesRead, listImages, onlyFilter, parseDesignLine, parseScreenshotsLine, sameInBothThemes, shotHash, verifyReview } from './design-guard.mjs';
 import { SPEC_FILE, connectSources, exportDesignReferences, extraNodesFor, missingDesignNodes, parseImagesLine, parseNodesLine, parseSourcesLine, readSavedSpec, saveSpec, scopeSpec, specSummary, whyNotCovered } from './figma-spec.mjs';
 import { completePlan } from './plan-complete.mjs';
+import { freemem } from 'node:os';
 import { parseBucketMap as bucketRows, serviceCommands } from './factory-guard.mjs';
 import { readdirSync as listEntries, renameSync as moveEntry } from 'node:fs';
 import { REPORT_FILE as AUDIT_FILE, auditPlan, runPlanAudit } from './plan-audit.mjs';
@@ -585,7 +586,7 @@ export const scopeDesignShots =({ shots, only = [], dirs = [], refs = [] }) => {
 };
 export const reviewPairsPerCall =(orchestrator) => orchestrator.limits.reviewPairsPerCall ?? REVIEW_PAIRS_PER_CALL[orchestrator.workers?.reviewer?.side] ?? REVIEW_PAIRS_PER_CALL.paid;
 const AUDIT_LINES = 12; // plan audit warnings printed at the start of a run; the report file holds all of them
-const DEFAULT_LIMITS = { maxPromptTokens: null, maxAttempts: 2, maxOutputChars: 200000, checkTimeoutSeconds: 600, e2eTimeoutSeconds: 1200, reviewPairsPerCall: null, maxBucketSteps: null, crawlTimeoutSeconds: 2700 };
+const DEFAULT_LIMITS = { maxPromptTokens: null, maxAttempts: 2, maxOutputChars: 200000, checkTimeoutSeconds: 600, e2eTimeoutSeconds: 1200, reviewPairsPerCall: null, maxBucketSteps: null, crawlTimeoutSeconds: 2700, e2eWorkers: 2 };
 const E2E_OUT = 'e2e-out';
 
 function savedBaseline(root) {
@@ -1554,6 +1555,34 @@ function treeFingerprint(root) {
  * Ends a process and everything it started. Killing only the process itself leaves test runners and preview servers running
  * (round 6). Windows follows the parent links while the process is still alive; elsewhere a worker leads its own process group.
  */
+/**
+ * The e2e command with a cap on Playwright's parallel workers (each worker is a browser with about ten processes; without a cap
+ * it starts half the machine's cores, next to a build, a database and a model server). Only a `playwright test` command, or an
+ * npm script that is one, is touched; a command that already says --workers is left alone.
+ */
+export function capWorkers(command, root, workers) {
+  if (!workers || /--workers\b/.test(command)) return command;
+  const run = command.match(/^(npm|pnpm|yarn|bun)\s+(?:run\s+)?([\w:-]+)\s*$/);
+  let script = command;
+  if (run) {
+    try {
+      script = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')).scripts?.[run[2]] ?? '';
+    } catch {
+      script = '';
+    }
+  }
+  if (!/\bplaywright\s+test\b/.test(script)) return command;
+  return `${command}${run?.[1] === 'npm' ? ' --' : ''} --workers=${workers}`;
+}
+
+/** Every worker process that is running, so a dying driver can end their whole trees (Windows leaves them otherwise). */
+const liveWorkers = new Set();
+
+export function stopAllWorkers() {
+  for (const pid of liveWorkers) killTree(pid);
+  liveWorkers.clear();
+}
+
 function killTree(pid) {
   if (!pid) return;
   if (process.platform === 'win32') {
@@ -1659,6 +1688,7 @@ function runWorker({ root, args, timeoutSeconds, env = {}, maxOutputChars = DEFA
       settled = true;
       clearTimeout(timer);
       clearTimeout(giveUp);
+      liveWorkers.delete(child?.pid);
       for (const [signal, forward] of forwards) process.removeListener(signal, forward);
       resolve({ exit, timedOut, output: output + extra, seconds: Math.round((Date.now() - started) / 100) / 10, startTokens });
     };
@@ -1698,6 +1728,7 @@ function runWorker({ root, args, timeoutSeconds, env = {}, maxOutputChars = DEFA
       finish(1, String(error.message));
       return;
     }
+    if (child.pid) liveWorkers.add(child.pid);
     if (ownGroup) {
       for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) {
         const forward = () => {
@@ -1826,6 +1857,8 @@ function deadRun(root) {
 export function watchForDeath(root, proc = process) {
   let said = false;
   const say = (why) => {
+    // The test browsers and every other worker of this run end with it.
+    stopAllWorkers();
     if (said) return;
     said = true;
     try {
@@ -2020,6 +2053,9 @@ async function run({ root, env, out, pushApproved, sourcesOnly = false, ghComman
   const e2eOn = control('tests.e2e') !== 'off';
   // The preflight's notes (what will not happen, what is assumed), once per run.
   for (const note of pre.notes ?? []) out(`note: ${note}`);
+  // A run that fills the memory is stopped by the system without a word (three times in one day, during the browser tests).
+  const freeGb = freemem() / 1024 ** 3;
+  if (freeGb < 6) out(`warning: only ${freeGb.toFixed(1)} GB of memory is free. The browser tests, the build and a model server together need more; close browsers and other programs, or stop the local database and model if nothing needs them. The tests run with ${orchestrator.limits.e2eWorkers} browser worker(s) (limits.e2eWorkers in .claude/orchestrator.json).`);
   // What the tests need running (a database, say) is started before the first check, on every start.
   for (const command of serviceCommands(agentsText)) {
     out(`Starting what the tests need: \`${command}\``);
@@ -3456,7 +3492,7 @@ async function assess({ verifyCommands, root, handoff, agentsText, baseline, pla
     if (!command) return finish({ kind: 'halt', reason: 'the bucket says E2E: yes and tests.e2e is on, but AGENTS.md names no e2e command (a command line ending in `# e2e`).', details: '' });
     const outDir = join(root, E2E_OUT);
     if (existsSync(outDir)) for (const file of readdirSync(outDir)) if (/\.png$/i.test(file)) rmSync(join(outDir, file), { force: true });
-    const { exit, output, note, log } = await check('e2e', command, limits.e2eTimeoutSeconds);
+    const { exit, output, note, log } = await check('e2e', capWorkers(command, root, limits.e2eWorkers), limits.e2eTimeoutSeconds);
     ran.push({ name: 'e2e', command, exit, tail: tailOf(output), preExisting: false });
     if (exit !== 0) {
       const missing = missingPlatform(output);

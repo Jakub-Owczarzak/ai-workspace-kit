@@ -257,7 +257,7 @@ describe('limits, retries and escalation', () => {
     const write = (data) => writeFileSync(join(base, '.claude', 'orchestrator.json'), JSON.stringify(data));
     const workers = { builder: { command: ['x'], side: 'local' } };
     write({ workers });
-    const defaults = { maxPromptTokens: null, maxAttempts: 2, maxOutputChars: 200000, checkTimeoutSeconds: 600, e2eTimeoutSeconds: 1200, reviewPairsPerCall: null, maxBucketSteps: null, crawlTimeoutSeconds: 2700 };
+    const defaults = { maxPromptTokens: null, maxAttempts: 2, maxOutputChars: 200000, checkTimeoutSeconds: 600, e2eTimeoutSeconds: 1200, reviewPairsPerCall: null, maxBucketSteps: null, crawlTimeoutSeconds: 2700, e2eWorkers: 2 };
     assert.deepEqual(loadOrchestratorConfig(base).limits, defaults);
     assert.equal(reviewPairsPerCall({ limits: defaults, workers: { reviewer: { side: 'local' } } }), 3);
     assert.equal(reviewPairsPerCall({ limits: defaults, workers: { reviewer: { side: 'paid' } } }), 6);
