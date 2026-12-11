@@ -279,8 +279,14 @@ Notes from the measured local runs (a 35B model on one 32 GB GPU):
   the output (UTF-16 or broken dashes); read the log file, not the redirected one.
 Then it watches CI on each pull request, bottom up (`gh pr checks --watch`): a red run goes back to a fixer with the
 cleaned failed log, through the usual checks, review and commit, up to `factory.ciFixAttempts` times per branch; the
-layers above a fixed one are restacked by merge. It never merges or force-pushes, and does not support GitLab yet. Commands in
-backticks on a bucket's "Verify by" line run like the checks, and the rest of that line is the reviewer's checklist. With
+layers above a fixed one are restacked by merge. It never merges or force-pushes, and does not support GitLab yet.
+
+The checks of a bucket are the commands in the Commands block of AGENTS.md plus what `package.json` has on top: a lint,
+type check, test or build script the block leaves out, and every `check:*` script (not one that fixes or watches).
+The plan does not have to name them. They run once before anything is built; a command that does not exist stops the run
+right there. Claude workers are allowed to run them, with any package manager. Commands in
+backticks on a bucket's "Verify by" line run like the checks, and the rest of that line is the reviewer's checklist;
+`PLAN.md` is read again before every check, so a command added during the run is run too. With
 `tests.e2e` on, an `E2E: yes` bucket gets the e2e command from AGENTS.md after the checks pass; its screenshots are kept in
 `.claude/factory/shots/<bucket>/` for the reviewer, and a missing browser, emulator or device stops the run with its name.
 A review finding in code the bucket did not change is listed for you, not fixed. A worker that commits or switches

@@ -377,11 +377,61 @@ export function projectCommands(agentsText) {
   return found;
 }
 
+const MAIN_CHECKS = ['lint', 'typecheck', 'test', 'build'];
+const CHECK_SCRIPT = /^check[:-]/i;
+const CHANGES_FILES = /fix|write|watch|update/i;
+const PLACEHOLDER_TEST = /no test specified/i;
+const LOCK_FILES = [['pnpm-lock.yaml', 'pnpm'], ['yarn.lock', 'yarn'], ['bun.lock', 'bun'], ['bun.lockb', 'bun']];
+
+function packageManifest(root) {
+  try {
+    return JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
+  } catch {
+    return null;
+  }
+}
+
+function packageManager(root, manifest) {
+  const named = String(manifest?.packageManager ?? '').match(/^(npm|pnpm|yarn|bun)@/);
+  if (named) return named[1];
+  return LOCK_FILES.find(([file]) => existsSync(join(root, file)))?.[1] ?? 'npm';
+}
+
 /**
- * Run the project's commands once, before anything is built, and write what happened to
- * `.claude/factory/baseline.json`: `{ commands: { <name>: { command, exit, tail } } }`. A check that already fails at the
- * start is "pre-existing": it is named in every PR and is not this run's to fix unless the plan says so; a check that
- * passes at the start must pass at the end. `run` is replaceable for tests. Never throws.
+ * Every command that proves the project still works, as `[{ name, command }]`: the ones AGENTS.md names, then what the
+ * project's package.json offers on top (a lint, type check, test or build script AGENTS.md leaves out, and every
+ * `check:*` script). Nobody has to list these in PLAN.md. A script that rewrites files is no check.
+ */
+export function projectChecks(root, agentsText) {
+  const declared = projectCommands(agentsText);
+  const manifest = packageManifest(root);
+  const scripts = manifest?.scripts ?? {};
+  const run = (script) => `${packageManager(root, manifest)} run ${script}`;
+
+  const checks = Object.entries(declared).map(([name, command]) => ({ name, command }));
+  for (const name of MAIN_CHECKS.filter((main) => !declared[main])) {
+    const script = [name, ...(name === 'typecheck' ? ['type-check'] : [])].find((key) => scripts[key]);
+    if (script && !PLACEHOLDER_TEST.test(scripts[script])) checks.push({ name, command: run(script) });
+  }
+  for (const script of Object.keys(scripts)) {
+    if (!CHECK_SCRIPT.test(script) || CHANGES_FILES.test(script)) continue;
+    const named = new RegExp(`\\s${script.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?:\\s|$)`);
+    if (checks.some((check) => named.test(check.command))) continue;
+    checks.push({ name: script, command: run(script) });
+  }
+  return checks;
+}
+
+// The shell or the package manager saying the command does not exist, as opposed to the check finding a problem.
+const CANNOT_RUN = /command not found|is not recognized as an internal or external command|missing script:|ERR_PNPM_NO_SCRIPT|couldn't find a script named|script not found/i;
+const NOT_FOUND_EXITS = [127, 9009];
+
+/**
+ * Run the project's checks once, before anything is built, and write what happened to
+ * `.claude/factory/baseline.json`: `{ commands: { <name>: { command, exit, tail, cannotRun? } } }`. A check that already
+ * fails at the start is "pre-existing": it is named in every PR and is not this run's to fix unless the plan says so; a
+ * check that passes at the start must pass at the end. `cannotRun` marks a command that does not exist, which would
+ * otherwise count as pre-existing and never be checked. `run` is replaceable for tests. Never throws.
  */
 export function recordBaseline(root, { run = defaultRun, timeoutMs = 600000 } = {}) {
   let agents = '';
@@ -391,10 +441,13 @@ export function recordBaseline(root, { run = defaultRun, timeoutMs = 600000 } = 
     // No AGENTS.md: nothing to run.
   }
   const commands = {};
-  for (const [name, command] of Object.entries(projectCommands(agents))) {
+  for (const { name, command } of projectChecks(root, agents)) {
     const result = run(command, { cwd: root, timeoutMs });
-    const output = `${result.stdout ?? ''}${result.stderr ?? ''}`.trimEnd().split(/\r?\n/).slice(-3).join('\n');
-    commands[name] = { command, exit: result.status ?? 1, tail: output.slice(-400) };
+    const everything = `${result.stdout ?? ''}${result.stderr ?? ''}`.trimEnd();
+    const exit = result.status ?? 1;
+    // A missing command says so in a few lines; a long output that happens to hold those words is a check that ran.
+    const cannotRun = exit !== 0 && (NOT_FOUND_EXITS.includes(exit) || (everything.split(/\r?\n/).length <= 20 && CANNOT_RUN.test(everything)));
+    commands[name] = { command, exit, tail: everything.split(/\r?\n/).slice(-3).join('\n').slice(-400), ...(cannotRun ? { cannotRun } : {}) };
   }
   const state = { recordedAt: new Date().toISOString(), commands };
   try {
@@ -1354,7 +1407,7 @@ export function verifyBucket(root, bucket, { e2e = false, run = defaultRun, time
     const exit = result.status ?? 1;
     return { name, command, exit, tail: output.split(/\r?\n/).slice(-12).join('\n').slice(-1500), preExisting: exit !== 0 && baseline[name] !== undefined && baseline[name].exit !== 0 };
   };
-  for (const [name, command] of Object.entries(projectCommands(agents))) results.push(record(name, command));
+  for (const { name, command } of projectChecks(root, agents)) results.push(record(name, command));
   let shots = 0;
   if (e2e) {
     const command = e2eCommand(agents);

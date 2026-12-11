@@ -58,7 +58,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { appendFileSync, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { basename, delimiter, dirname, isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { borrowLocalFiles, budgetProblem, budgetWarning, buildReport, bucketE2e, canonicalRoot, cleanCiLog, e2eCommand, handoffPath, handoffProblems, isProtectedBranch, linkAndVerify, planExcerpt, preflight, projectCommands, recordBaseline, setStep, stackSection, whenText, withStackSection, writeEvidence, writeFactoryText, writeReport } from './factory-guard.mjs';
+import { borrowLocalFiles, budgetProblem, budgetWarning, buildReport, bucketE2e, canonicalRoot, cleanCiLog, e2eCommand, handoffPath, handoffProblems, isProtectedBranch, linkAndVerify, planExcerpt, preflight, projectChecks, recordBaseline, setStep, stackSection, whenText, withStackSection, writeEvidence, writeFactoryText, writeReport } from './factory-guard.mjs';
 import { loadWorkflowConfig } from './workflow-config.mjs';
 import { copiedScreenshots, dedupeShots, designPairs, designWarnings, filesRead, listImages, onlyFilter, parseDesignLine, parseScreenshotsLine, sameInBothThemes, shotHash, verifyReview } from './design-guard.mjs';
 import { SPEC_FILE, connectSources, exportDesignReferences, extraNodesFor, missingDesignNodes, parseImagesLine, parseNodesLine, parseSourcesLine, readSavedSpec, saveSpec, scopeSpec, specSummary, whyNotCovered } from './figma-spec.mjs';
@@ -583,8 +583,32 @@ export const scopeDesignShots =({ shots, only = [], dirs = [], refs = [] }) => {
 export const reviewPairsPerCall =(orchestrator) => orchestrator.limits.reviewPairsPerCall ?? REVIEW_PAIRS_PER_CALL[orchestrator.workers?.reviewer?.side] ?? REVIEW_PAIRS_PER_CALL.paid;
 const AUDIT_LINES = 12; // plan audit warnings printed at the start of a run; the report file holds all of them
 const DEFAULT_LIMITS = { maxPromptTokens: null, maxAttempts: 2, maxOutputChars: 200000, checkTimeoutSeconds: 600, e2eTimeoutSeconds: 1200, reviewPairsPerCall: null, maxBucketSteps: null, crawlTimeoutSeconds: 2700 };
-const CHECKS = ['lint', 'typecheck', 'test'];
 const E2E_OUT = 'e2e-out';
+
+function savedBaseline(root) {
+  try {
+    return JSON.parse(readFileSync(join(root, FACTORY_DIR, 'baseline.json'), 'utf8'));
+  } catch {
+    // No baseline: every failing check counts as this run's.
+    return {};
+  }
+}
+
+const missingCommands = (root) => Object.values(savedBaseline(root).commands ?? {}).filter((item) => item.cannotRun);
+
+/**
+ * A Claude worker's command with the project's checks added to its allowed tools, both as written and in the short form
+ * (`pnpm build` for `pnpm run build`). A command without `--allowedTools` (autonomous mode) stays as it is.
+ */
+export function allowChecks(command, checks) {
+  const at = command.indexOf('--allowedTools');
+  if (at === -1 || command[at + 1] === undefined) return command;
+  const forms = checks.filter((check) => !/[()]/.test(check)).flatMap((check) => {
+    const short = check.replace(/^(pnpm|yarn|bun) run /, '$1 ');
+    return [...new Set([check, short])].flatMap((form) => [`Bash(${form})`, `Bash(${form} *)`]);
+  });
+  return command.map((part, index) => (index === at + 1 ? [part, ...forms].join(' ') : part));
+}
 // Roles that only read: they get the read-only tools and must leave the tree as it was.
 const READ_ONLY_ROLES = new Set(['reviewer', 'writer', 'sources', 'diagnoser']);
 const lookOf = (sorted) => ({ complete: sorted.complete, report: sorted.report, findings: [...sorted.fresh, ...sorted.older] });
@@ -779,8 +803,8 @@ export function finishSummary({ root, state }) {
 export function prFacts({ root, state, ids, baseline = {}, agentsText = '', e2eOn = false, planText = '' }) {
   const verification = [];
   const gaps = [];
-  const commands = projectCommands(agentsText);
-  const checks = CHECKS.map((name) => commands[name]).filter(Boolean);
+  // A check that already failed before the run is listed under the known gaps, not as passed.
+  const checks = projectChecks(root, agentsText).filter(({ name }) => !(baseline.commands?.[name]?.exit)).map((check) => check.command);
   for (const id of ids) {
     const bucket = state.buckets[id];
     const label = ids.length > 1 ? `Bucket ${id}: ` : '';
@@ -1898,7 +1922,7 @@ async function run({ root, env, out, pushApproved, sourcesOnly = false, ghComman
   // half way through a run.
   if (orchestrator.autonomy === 'full' && orchestrator.workers.builder && isClaudeWorker(orchestrator.workers.builder)) {
     const agents = existsSync(join(root, 'AGENTS.md')) ? readFileSync(join(root, 'AGENTS.md'), 'utf8') : '';
-    for (const [name, command] of Object.entries({ ...projectCommands(agents), e2e: e2eCommand(agents) })) {
+    for (const [name, command] of Object.entries({ ...Object.fromEntries(projectChecks(root, agents).map((check) => [check.name, check.command])), e2e: e2eCommand(agents) })) {
       const rule = command ? deniedBy(WORKER_DENY, command) : null;
       if (rule) problems.push(`The ${name} command in AGENTS.md (\`${command}\`) matches ${rule}, which an unattended worker may never run. Change the command, or run without "autonomy": "full".`);
     }
@@ -1932,17 +1956,15 @@ async function run({ root, env, out, pushApproved, sourcesOnly = false, ghComman
     // As with the other checks, what already fails before the run is not any bucket's fault.
     state.layoutFailsAtStart = layoutCommands(planText).filter((command) => spawnSync(command, { cwd: root, shell: true, encoding: 'utf8', timeout: 600000 }).status !== 0);
     for (const command of state.layoutFailsAtStart) out(`note: the Layout check \`${command}\` already fails before the run, so its failure sends no bucket back. Make it check only new or changed files.`);
+  } else if (missingCommands(root).length) {
+    // The last start stopped on a command that does not exist: try again, it may be there now.
+    recordBaseline(root);
   }
   const conventions = projectConventions(root);
   out(conventions.sections.length
     ? `note: project conventions are taken from ${conventions.sections.map((section) => section.file).join(', ')}.`
     : 'note: no conventions or structure section in CLAUDE.md, AGENTS.md or README.md; the workers are told to follow the neighbouring files.');
-  let baseline = {};
-  try {
-    baseline = JSON.parse(readFileSync(join(root, FACTORY_DIR, 'baseline.json'), 'utf8'));
-  } catch {
-    // No baseline: every failing check counts as this run's.
-  }
+  const baseline = savedBaseline(root);
 
   const writeUsage = () => {
     const records = readUsageRecords(root);
@@ -1962,6 +1984,13 @@ async function run({ root, env, out, pushApproved, sourcesOnly = false, ghComman
     out(`Time: ${whenText(new Date())}`);
     return { status: 'stopped', reason };
   };
+
+  // A command that does not exist would count as "already failed before the run" and never be checked again: say so now,
+  // in the first minute, not after hours of building.
+  const missing = missingCommands(root);
+  if (missing.length) {
+    return stop(`A check of this project cannot run: ${missing.map((item) => `\`${item.command}\``).join(', ')}.`, missing.map((item) => `$ ${item.command}\n${item.tail}`).join('\n\n'), 'What to do next: install what is missing, or correct the line in the Commands block of AGENTS.md, then start `node scripts/factory-run.mjs` again.');
+  }
 
   // Git hooks that cannot run: a worktree whose `core.hooksPath` names a folder that was never generated has no hooks, and git skips
   // them without a word (round 5: no changelog line, and the project's own pre-commit checks never ran). The project's `prepare`
@@ -2204,7 +2233,16 @@ async function run({ root, env, out, pushApproved, sourcesOnly = false, ghComman
 
     // What the reviewer checks beyond the diff: the prose of "Verify by", the e2e screenshots, which files are this bucket's,
     // the existing tests it changed and, from the second round on, the earlier review.
-    const verify = verifyBy(planExcerpt(planText, id));
+    let verify = verifyBy(planExcerpt(planText, id));
+    // PLAN.md is read again before every check, so a command added during the run (by the owner, or on the diagnoser's advice)
+    // is run. Commands can only be added: a worker cannot pass by taking a check out of the plan.
+    const addPlanCommands = () => {
+      const now = verifyBy(planExcerpt(readFileSync(join(root, 'PLAN.md'), 'utf8'), id));
+      const added = now.commands.filter((command) => !verify.commands.includes(command));
+      if (!added.length) return;
+      verify = { line: now.line, commands: [...verify.commands, ...added] };
+      out(`Bucket ${id}: PLAN.md now names ${added.map((command) => `\`${command}\``).join(', ')} under "Verify by"; running it too.`);
+    };
     // The design this bucket implements: a `Design: <folder> (screenshots: <prefix*>, ...)` line of its plan block. The script
     // pairs each screenshot with the reference of the same viewport and theme, and the review must compare every pair
     // (scripts/design-guard.mjs); the written spec is checked against the references too.
@@ -2350,7 +2388,7 @@ async function run({ root, env, out, pushApproved, sourcesOnly = false, ghComman
       const nobodyAnswers = (role === 'builder' || role === 'fixer')
         ? 'Nobody reads your chat answer or approves a draft: do not wait for approval, and do not run a skill that interviews or drafts for approval (code rules, planning). Edit the files of this bucket and write the handoff file; an answer without edits counts as failed.' + (number > 1 && role === 'builder' ? ' If your last attempt ended with a draft in the chat and no edits, that was the mistake: start editing now.' : '') + '\n\n'
         : '';
-      const commands = Object.entries(projectCommands(agentsText)).map(([key, command]) => `- ${key}: ${command}`).join('\n') || '- (none found in AGENTS.md)';
+      const commands = projectChecks(root, agentsText).map((check) => `- ${check.name}: ${check.command}`).join('\n') || '- (none found in AGENTS.md)';
       const task = role === 'fixer' ? `Fix bucket ${id} (${name}). The script found this wrong:\n\n${problemText}\n\nFix the cause, run the checks again and write the handoff file again (the whole report: its Changed lines must list every file of this bucket that differs from the last commit, by full path, not only the files you change now; git status shows them). If your fix adds or changes logic, add or update a test that covers it and run it. If a finding is a bug that someone found by reading the code (a race, a hang, a leak), first write a test that fails because of it and run it: if you cannot make it fail, say so in the handoff and keep the change small, because a fix for a bug that was never shown tends to cause the next finding. Findings tagged [pre-existing] are about old code outside this bucket: leave them.`
         : role === 'reviewer' ? `Review bucket ${id} (${name}): the staged change (\`git diff --cached\`). Read the handoff file, then judge the change from the diff and the files.${reviewChecklist()}`
           : role === 'writer' || role === 'diagnoser' ? problemText
@@ -2439,7 +2477,9 @@ async function run({ root, env, out, pushApproved, sourcesOnly = false, ghComman
         announced.add(`autonomy-${role}`);
         out(`Autonomous mode (${role}): no permission prompts; the deny list of scripts/autonomy.mjs still applies.`);
       }
-      const args = clean.command.map((part) => Object.entries(values).reduce((text, [key, value]) => text.replaceAll(key, value), part));
+      // A Claude worker may run the project's own checks, whatever package manager or tool they use.
+      const allowed = isClaudeWorker(worker) ? allowChecks(clean.command, projectChecks(root, agentsText).map((check) => check.command)) : clean.command;
+      const args = allowed.map((part) => Object.entries(values).reduce((text, [key, value]) => text.replaceAll(key, value), part));
       // A prompt over the worker's context budget is a failed attempt before any worker is started: the same prompt would
       // overflow again, so the caller does not retry it with the same worker.
       const promptTokens = Math.ceil(prompt.length / 4);
@@ -2624,7 +2664,8 @@ async function run({ root, env, out, pushApproved, sourcesOnly = false, ghComman
           git(root, ['checkout', 'HEAD', '--', 'CHANGELOG.md']);
           out(`Bucket ${id}: CHANGELOG.md was changed by a worker; put back to its committed text, because the commit hook writes the entry.`);
         }
-        const verdict = await assess({ limits: orchestrator.limits, ports: orchestrator.ports ?? [], out, root, handoff, agentsText, baseline, planText, id, e2eOn, skip: [...(state.untrackedAtStart ?? []), ...(entry.exportedRefs ?? [])], layoutFailsAtStart: state.layoutFailsAtStart ?? [], only:[...(designLine?.only ?? []), ...parseScreenshotsLine(planExcerpt(planText, id))], taken: takenShots(root, entry.branch), references: designRefs, design: Boolean(designLine), designDirs: designLine?.dirs ?? [] });
+        addPlanCommands();
+        const verdict = await assess({ verifyCommands: verify.commands, limits: orchestrator.limits, ports: orchestrator.ports ?? [], out, root, handoff, agentsText, baseline, planText, id, e2eOn, skip: [...(state.untrackedAtStart ?? []), ...(entry.exportedRefs ?? [])], layoutFailsAtStart: state.layoutFailsAtStart ?? [], only:[...(designLine?.only ?? []), ...parseScreenshotsLine(planExcerpt(planText, id))], taken: takenShots(root, entry.branch), references: designRefs, design: Boolean(designLine), designDirs: designLine?.dirs ?? [] });
         // The platform is missing (or the e2e command is): nothing a worker can fix, and the build is fine, so the next run
         // checks again from here instead of building the bucket afresh.
         if (verdict.kind === 'halt') return stop(`Bucket ${id}: ${verdict.reason}`, verdict.details, 'What to do next: provide what is named above, then start `node scripts/factory-run.mjs` again. It runs the checks and the end-to-end test of this bucket again; the build is kept.');
@@ -3249,7 +3290,7 @@ export async function watchCi({ root, state, control, host, out, ciWaitMs = 6000
  * The script's own verdict on a bucket after a worker call: `ok`, `blocked` (the worker asked a question), `fix` (send a
  * fixer the text) or `stop` (nothing a worker can fix).
  */
-async function assess({ root, handoff, agentsText, baseline, planText, id, e2eOn, skip = [], only = [], designDirs = [], taken = {}, references = [], design = false, layoutFailsAtStart = [], limits = DEFAULT_LIMITS, ports = [], out = () => {} }) {
+async function assess({ verifyCommands, root, handoff, agentsText, baseline, planText, id, e2eOn, skip = [], only = [], designDirs = [], taken = {}, references = [], design = false, layoutFailsAtStart = [], limits = DEFAULT_LIMITS, ports = [], out = () => {} }) {
   if (!existsSync(handoff)) return { kind: 'stop', reason: `the worker finished without writing its handoff file (${handoff}).`, details: '' };
   const text = readFileSync(handoff, 'utf8');
   const blocked = text.match(/^Status:\s*blocked:?\s*(.*)$/im);
@@ -3277,14 +3318,18 @@ async function assess({ root, handoff, agentsText, baseline, planText, id, e2eOn
     const result = await runWorker({ root, args: [command], shell: true, timeoutSeconds: seconds, maxOutputChars: 5000000 });
     const exit = result.timedOut ? 1 : result.exit;
     const note = result.timedOut ? `stopped after ${seconds} s, past its limit` : '';
-    const log = join(FACTORY_DIR, 'logs', `${String(id).replace(/[^\w.-]+/g, '-')}-check-${label}.log`);
+    // A script name like `check:tarballs` holds a colon, which a file name on Windows cannot.
+    const log = join(FACTORY_DIR, 'logs', `${String(id).replace(/[^\w.-]+/g, '-')}-check-${label.replace(/[^\w.-]+/g, '-')}.log`);
     writeFactoryText(join(root, log), `$ ${command}\n${result.output}${note ? `\n(${note})\n` : ''}`);
     if (result.timedOut) for (const line of freePorts(ports, started)) out(line);
     return { exit, output: result.output, note, log };
   };
-  for (const name of CHECKS) {
-    const command = projectCommands(agentsText)[name];
-    if (!command) continue;
+  // Every check the project has, whatever the plan says; one that was there at the start and is gone now still runs.
+  const checks = projectChecks(root, agentsText);
+  for (const [name, saved] of Object.entries(baseline?.commands ?? {})) {
+    if (!checks.some((item) => item.name === name)) checks.push({ name, command: saved.command });
+  }
+  for (const { name, command } of checks) {
     const { exit, output, note, log } = await check(name, command);
     const before = baseline?.commands?.[name]?.exit ?? 0;
     ran.push({ name, command, exit, tail: tailOf(output), preExisting: exit !== 0 && before !== 0 });
@@ -3293,17 +3338,20 @@ async function assess({ root, handoff, agentsText, baseline, planText, id, e2eOn
   // The commands of the bucket's "Verify by" line (the rest of that line is the reviewer's checklist). A command the script
   // already ran as a check, or runs below as the e2e test, is not run twice.
   const e2eRuns = e2eOn && bucketE2e(planText, id);
-  const already = new Set([...CHECKS.map((name) => projectCommands(agentsText)[name]), e2eRuns ? e2eCommand(agentsText) : null].filter(Boolean).map((command) => command.trim()));
-  for (const command of verifyBy(planExcerpt(planText, id)).commands) {
+  // `pnpm build` in the plan is the same command as the check's `pnpm run build`.
+  const sameForm = (command) => command.trim().replace(/^(npm|pnpm|yarn|bun) run /, '$1 ');
+  const already = new Set([...checks.map((item) => item.command), e2eRuns ? e2eCommand(agentsText) : null].filter(Boolean).map(sameForm));
+  const planCommands = verifyCommands ?? verifyBy(planExcerpt(planText, id)).commands;
+  for (const command of planCommands) {
     if (failing.length) break;
-    if (already.has(command)) continue;
+    if (already.has(sameForm(command))) continue;
     const { exit, output, note, log } = await check(`verify-${ran.length}`, command);
     ran.push({ name: `verify by: ${command}`, command, exit, tail: tailOf(output), preExisting: false });
     if (exit !== 0) failing.push({ command: `${command} (from "Verify by")`, exit, output, note, log });
   }
   for (const command of layoutCommands(planText)) {
     if (failing.length) break;
-    if (already.has(command) || verifyBy(planExcerpt(planText, id)).commands.includes(command)) continue;
+    if (already.has(sameForm(command)) || planCommands.includes(command)) continue;
     const { exit, output, note, log } = await check(`layout-${ran.length}`, command);
     const preExisting = exit !== 0 && layoutFailsAtStart.includes(command);
     ran.push({ name: `layout check: ${command}`, command, exit, tail: tailOf(output), preExisting });
