@@ -62,6 +62,9 @@ import { borrowLocalFiles, budgetProblem, budgetWarning, buildReport, bucketE2e,
 import { loadWorkflowConfig } from './workflow-config.mjs';
 import { copiedScreenshots, dedupeShots, designPairs, designWarnings, filesRead, listImages, onlyFilter, parseDesignLine, parseScreenshotsLine, sameInBothThemes, shotHash, verifyReview } from './design-guard.mjs';
 import { SPEC_FILE, connectSources, exportDesignReferences, extraNodesFor, missingDesignNodes, parseImagesLine, parseNodesLine, parseSourcesLine, readSavedSpec, saveSpec, scopeSpec, specSummary, whyNotCovered } from './figma-spec.mjs';
+import { completePlan } from './plan-complete.mjs';
+import { parseBucketMap as bucketRows, serviceCommands } from './factory-guard.mjs';
+import { readdirSync as listEntries, renameSync as moveEntry } from 'node:fs';
 import { REPORT_FILE as AUDIT_FILE, auditPlan, runPlanAudit } from './plan-audit.mjs';
 import { coverage, formatSweep, withSweepSection } from './final-sweep.mjs';
 import { planPatch, restoreOutside, snapshotTree } from './supervisor-guard.mjs';
@@ -1216,6 +1219,25 @@ function writeState(root, state) {
   writeFileSync(statePath(root), `${JSON.stringify(state, null, 2)}\n`);
 }
 
+/**
+ * A new PLAN.md in a folder that already ran another one: the saved progress is the old plan's, and its "bucket 1 is done"
+ * would skip the new bucket 1. When no saved bucket is in the plan (same number and name), everything saved is moved to
+ * `.claude/factory/archive/<time>/` and the run starts clean. Returns that folder, or null.
+ */
+function setOldPlanAside(root) {
+  const saved = Object.entries(readState(root).buckets);
+  const planFile = join(root, 'PLAN.md');
+  const rows = existsSync(planFile) ? bucketRows(readFileSync(planFile, 'utf8')) : [];
+  if (!saved.length || !rows.length) return null;
+  if (saved.some(([id, bucket]) => rows.some((row) => row.id === id && (!bucket.name || row.name === bucket.name)))) return null;
+  const archive = join(FACTORY_DIR, 'archive', new Date().toISOString().replace(/[:.]/g, '-'));
+  mkdirSync(join(root, archive), { recursive: true });
+  for (const name of listEntries(join(root, FACTORY_DIR))) {
+    if (name !== 'archive' && name !== 'run.lock') moveEntry(join(root, FACTORY_DIR, name), join(root, archive, name));
+  }
+  return archive;
+}
+
 /** The instructions of an agent file (`factory-builder`, `reviewer`) without its front matter, or null. */
 function agentInstructions(root, name) {
   for (const relative of [join('.claude', 'agents', `${name}.md`), join('.claude', 'workspace-kit', 'templates', 'agents', `${name}.md`)]) {
@@ -1724,12 +1746,14 @@ export async function runFactory({ root, env = process.env, out: print = console
   };
   // One run at a time: two drivers in one folder share the branches, the state file and the supervisor (in a local run an
   // agent started the script twice more while the first was still working).
+  const died = deadRun(root);
   const holder = takeRunLock(root);
   if (holder) {
     const problem = `another factory run is already working in this folder (process ${holder.pid}, started ${holder.startedAt}). Wait for it, or stop it first. If no such run exists, delete ${RUN_LOCK.replaceAll('\\', '/')}.`;
     print(`problem: ${problem}`);
     return { status: 'not-ready', problems: [problem] };
   }
+  if (died) out(`note: the earlier run (process ${died.pid}, started ${died.startedAt}) ended without finishing${died.lastLine ? `; the last thing it logged was: ${died.lastLine}` : ''}. This run continues where it stopped.`);
   reportPlanChanges(root, out);
   try {
     // A red CI run sends the bucket back through fix, checks, review and commit (status `ci-fix`), then the run goes on.
@@ -1776,6 +1800,54 @@ const processAlive = (pid) => {
     return error.code === 'EPERM';
   }
 };
+
+/** The lock a run left behind because it never got to its end, with the last line it logged; null otherwise. */
+function deadRun(root) {
+  try {
+    const lock = JSON.parse(readFileSync(join(root, RUN_LOCK), 'utf8'));
+    if (!lock.pid || lock.pid === process.pid || processAlive(lock.pid)) return null;
+    let lastLine = '';
+    try {
+      lastLine = readFileSync(join(root, FACTORY_DIR, 'run-log.txt'), 'utf8').trim().split(/\r?\n/).at(-1);
+    } catch {
+      // It died before it logged anything.
+    }
+    return { ...lock, lastLine };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * A run that dies says why in run-log.txt: closed window, Ctrl+C, a stop signal, a crash, or the script simply ending
+ * with work still open (a real run went quiet with nothing to read). A forced kill cannot be caught; the next start
+ * reports that one from the lock it left.
+ */
+export function watchForDeath(root, proc = process) {
+  let said = false;
+  const say = (why) => {
+    if (said) return;
+    said = true;
+    try {
+      // Only while this process holds the run: a finished run has already removed its lock.
+      if (JSON.parse(readFileSync(join(root, RUN_LOCK), 'utf8')).pid !== proc.pid) return;
+      appendFileSync(join(root, FACTORY_DIR, 'run-log.txt'), `[${new Date().toTimeString().slice(0, 8)}] The factory stopped before it finished: ${why}. Start it again to continue.\n`);
+    } catch {
+      // No lock, no run to report.
+    }
+  };
+  for (const [signal, why] of [['SIGINT', 'it was interrupted (Ctrl+C)'], ['SIGTERM', 'it was told to stop (SIGTERM)'], ['SIGHUP', 'its window or session was closed'], ['SIGBREAK', 'it was interrupted (Ctrl+Break)']]) {
+    proc.on(signal, () => {
+      say(why);
+      proc.exit(1);
+    });
+  }
+  proc.on('uncaughtException', (error) => {
+    say(`an unexpected error: ${error?.stack ?? error}`);
+    proc.exit(1);
+  });
+  proc.on('exit', (code) => say(`the script ended with exit code ${code}`));
+}
 
 /** Takes the folder for this run. Returns the other run's { pid, startedAt } when one is alive; a dead one is replaced. */
 function takeRunLock(root) {
@@ -1880,12 +1952,14 @@ async function run({ root, env, out, pushApproved, sourcesOnly = false, ghComman
       const added = ensureExcluded(root, patterns);
       if (added.length) out(`Design inputs are kept out of git (${added.join(', ')} added to .git/info/exclude): the workers read them from disk and they are not part of the product. Set "commitDesignSources": true in .claude/orchestrator.json to commit them.`);
     };
+  const archived = setOldPlanAside(root);
+  if (archived) out(`PLAN.md is a new plan: the saved progress of the earlier one was moved to ${archived.replaceAll('\\', '/')}.`);
   const state = readState(root);
   // The host CLI (gh) is a command list so tests can put a stand-in in its place; everything else runs as it is.
   const host = (args, timeout) => spawnSync(ghCommand[0], [...ghCommand.slice(1), ...args], { cwd: root, encoding: 'utf8', env: { ...process.env, ...env }, ...(timeout ? { timeout } : {}) });
   const hostRunner = (command, args) => (command === 'gh' ? host(args) : spawnSync(command, args, { cwd: root, encoding: 'utf8' }));
   if (orchestrator.carryLocalFiles) for (const item of borrowLocalFiles(root)) out(`Carried ${item.file} over from ${item.from} (a git-ignored local file this worktree did not have; the preflight reads it).`);
-  const pre = preflight(root, { env, run: hostRunner });
+  const pre = preflight(root, { env, run: hostRunner, complete: (text, options) => completePlan(text, options).planText });
   const inProgress = Object.entries(state.buckets).filter(([, bucket]) => bucket.step && bucket.step !== 'done');
   // Finished buckets whose PR text is missing (a stop after the commit, or a run from before PR texts existed).
   const withoutText = Object.entries(state.buckets).filter(([, bucket]) => bucket.step === 'done' && !bucket.prText);
@@ -1938,7 +2012,7 @@ async function run({ root, env, out, pushApproved, sourcesOnly = false, ghComman
   const todo = [...pre.buckets];
   for (const [id, bucket] of inProgress) if (!todo.some((item) => item.id === id)) todo.unshift({ id, name: bucket.name });
   for (const [id, bucket] of withoutText.reverse()) if (!todo.some((item) => item.id === id)) todo.unshift({ id, name: bucket.name });
-  const planText = readFileSync(join(root, 'PLAN.md'), 'utf8');
+  let planText = readFileSync(join(root, 'PLAN.md'), 'utf8');
   const planName = slug(planText.match(/^#\s+(?:Plan:\s*)?(.+)$/m)?.[1] ?? 'plan');
   const layout = control('factory.prLayout');
   const untrusted = control('factory.untrustedText');
@@ -1946,11 +2020,25 @@ async function run({ root, env, out, pushApproved, sourcesOnly = false, ghComman
   const e2eOn = control('tests.e2e') !== 'off';
   // The preflight's notes (what will not happen, what is assumed), once per run.
   for (const note of pre.notes ?? []) out(`note: ${note}`);
+  // What the tests need running (a database, say) is started before the first check, on every start.
+  for (const command of serviceCommands(agentsText)) {
+    out(`Starting what the tests need: \`${command}\``);
+    const started = spawnSync(command, { cwd: root, shell: true, encoding: 'utf8', timeout: 600000, env: { ...process.env, ...env } });
+    if (started.status !== 0) {
+      const tail = `${started.stdout ?? ''}${started.stderr ?? ''}`.trim().split(/\r?\n/).slice(-5).join('\n');
+      const problem = `\`${command}\` (marked "# services" in AGENTS.md) failed, so the tests cannot run. Is what it needs running, for example Docker Desktop?\n${tail}`;
+      out(`problem: ${problem}`);
+      return { status: 'not-ready', problems: [problem] };
+    }
+  }
   if (!existsSync(statePath(root))) {
     // The branch the run starts on is the base of the first pull request.
     state.startBranch = pre.branch;
     state.startCommit = git(root, ['rev-parse', 'HEAD']).stdout.trim();
     recordBaseline(root);
+    for (const item of Object.values(savedBaseline(root).commands ?? {}).filter((check) => check.exit !== 0 && !check.cannotRun)) {
+      out(`note: \`${item.command}\` already fails before anything is built, so its failure will not count against a bucket. Fix it first if it should pass.`);
+    }
     // Files the baseline checks left untracked (build output, caches) are not any bucket's: never staged, named at the end.
     state.untrackedAtStart = git(root, ['ls-files', '--others', '--exclude-standard']).stdout.split(/\r?\n/).filter(Boolean);
     // As with the other checks, what already fails before the run is not any bucket's fault.
@@ -2198,14 +2286,11 @@ async function run({ root, env, out, pushApproved, sourcesOnly = false, ghComman
     }
   }
 
-  // The "Design images:" line of every pending bucket is checked now, not when the bucket's turn comes: a sentence in place of
-  // `<node id> = <image name>` stopped bucket 3 hours into a run, and bucket 7 had the same fault (the Qwen4 run).
-  {
-    const faults = todo.flatMap((item) => (parseImagesLine(planExcerpt(planText, item.id))?.problems ?? []).map((problem) => ({ id: item.id, problem })));
-    if (faults.length) {
-      return stop(`Bucket ${faults[0].id}: Design images: ${faults[0].problem}.`, `The "Design images:" line of every pending bucket was checked before the first bucket was built:\n${faults.map((fault) => `- Bucket ${fault.id}: ${fault.problem}`).join('\n')}`, 'What to do next: correct these lines of PLAN.md (<node id> = <device>-<width>-<theme>, for example 28:11 = mobile-360-dark), all of them, then start `node scripts/factory-run.mjs` again.');
-    }
-  }
+  // The plan says what to build and links its design; the technical lines are filled in here, now that the design is saved,
+  // so a missing or badly written one never stops the run.
+  const completed = completePlan(planText, { spec: readSavedSpec(root), canCompare: e2eOn && Boolean(e2eCommand(agentsText)), hasImages: (folder) => listImages(join(root, folder)).length > 0 });
+  planText = completed.planText;
+  for (const note of completed.notes) out(`note: ${note}`);
 
   const built = [];
   const announced = new Set(); // the roles whose clean start has been announced: once per run each
@@ -3513,7 +3598,9 @@ export function parseArgs(argv, env = process.env) {
 }
 
 async function main(argv) {
-  const result = await runFactory(parseArgs(argv));
+  const options = parseArgs(argv);
+  watchForDeath(options.root);
+  const result = await runFactory(options);
   return result.status === 'done' ? 0 : 1;
 }
 

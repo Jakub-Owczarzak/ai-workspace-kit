@@ -22,6 +22,7 @@
 ```
 <install>       # install dependencies
 <run>           # start the project
+<services>      # services (only if the tests need something running, e.g. a database; the factory runs this first)
 <lint>          # lint
 <typecheck>     # type check (if any)
 <test>          # tests

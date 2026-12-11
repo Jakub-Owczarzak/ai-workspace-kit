@@ -51,6 +51,10 @@ A run takes minutes per bucket, often longer than one shell call may last. If yo
 background and tell you when it ends (Claude Code: `run_in_background`), do that and wait for the notice; do not poll
 and do not sleep. Otherwise use the longest time limit it allows.
 
+**Whether a run is already going is the script's decision: just start it.** It refuses with "another factory run is
+already working in this folder" only when one is, and takes over what a dead one left. Do not look through the process
+list and never stop another process: a `factory-run.mjs` you see there may be another project's run.
+
 Running it again after a stop continues where it stopped; it never redoes a committed bucket. Do not start it a second
 time on your own, with one exception:
 
@@ -100,10 +104,18 @@ After a finished run, `.claude/factory/summary.md` holds the script's own summar
   report's "What to do next". It is the one stop a run makes before its first bucket. Do not read the design yourself or
   copy numbers from it: the script saves them unchanged under `design/` and the workers take every number from there.
 
+## When the user asks to fix the leftover items
+
+The open rows of `.claude/factory/ledger.md` are fixed the way everything is: as a bucket. Add one to `PLAN.md`: a row
+in the bucket map with the next number and status `todo`, and a block `**Bucket <number>: Fix leftover items**` with
+`- Goal:`, numbered `- Steps:` (one per item the user wants fixed, with the item's id and its suggested fix) and
+`- Done when:` (each is fixed and has a test). Leave out an item that needs a decision from the user, and ask for it.
+Show the block, and on the user's yes start the script. Do not fix the code yourself.
+
 ## Never
 
-- Never build, fix, review, stage or commit anything yourself, and never edit `PLAN.md`: the script does that, and it
-  judges the work by the project's checks, not by what anyone says.
+- Never build, fix, review, stage or commit anything yourself: the script does that, and it judges the work by the
+  project's checks, not by what anyone says. Never edit `PLAN.md`, except to add the bucket above.
 - Never push, open a pull request, merge, deploy, switch branches or reset anything yourself. Never add
   `--push-approved` without the user's clear yes in this conversation.
 - Never change `.claude/orchestrator.json`, `.claude/workflow.json` or a worker's budget to make a run go through.

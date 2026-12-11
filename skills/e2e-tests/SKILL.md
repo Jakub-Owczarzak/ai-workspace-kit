@@ -26,8 +26,9 @@ A change needs it when it makes something different for the person using the app
 component, a dialog, a text, colour or layout change, a changed flow. It does not need it for logic, data, config,
 refactors or anything a user cannot see (the same line `ui-change-flagging` draws).
 
-In a plan, a bucket says so with an `E2E: yes` line next to its `TDD:` line. Without the line the answer is no.
-If a UI change has no such line, say so and ask whether to add e2e coverage; do not decide alone.
+A plan does not have to say so: the factory treats a bucket that links a design as one. An `E2E: yes` or `E2E: no`
+line, when a plan has one, wins. Outside the factory, if a UI change says neither, ask whether to add e2e coverage;
+do not decide alone.
 
 ## 2. Setup, once per project
 

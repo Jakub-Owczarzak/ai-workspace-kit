@@ -29,10 +29,26 @@ const round = (value, places = 3) => {
   return Math.round(value * scale) / scale;
 };
 
-/** The plan's `- Sources: figma <fileKey> nodes <id>, <id>` line, or null when the plan has none. */
+// A link to a frame as Figma's "Copy link" gives it: figma.com/design/<file key>/<name>?node-id=28-11.
+const FIGMA_LINK = /figma\.com\/(?:design|file)\/([0-9A-Za-z]{22,128})[^\s)>\]]*?[?&]node-id=(\d+(?:-|:|%3A)\d+)/gi;
+
+/** Every Figma frame the text links to, as `[{ fileKey, node }]`. */
+export function figmaLinks(text) {
+  return [...String(text ?? '').matchAll(FIGMA_LINK)].map(([, fileKey, node]) => ({ fileKey, node: node.replace(/%3A|-/i, ':') }));
+}
+
+/**
+ * Where the design is: the plan's `- Sources: figma <fileKey> nodes <id>, <id>` line, or else the Figma links anywhere in
+ * the plan (the frames of the first file linked). Null when the plan has neither.
+ */
 export function parseSourcesLine(planText) {
   const line = String(planText ?? '').split(/\r?\n/).find((text) => /^\s*-\s*Sources:\s*figma\b/i.test(text));
-  if (!line) return null;
+  if (!line) {
+    const links = figmaLinks(planText);
+    if (!links.length) return null;
+    const nodes = links.filter((link) => link.fileKey === links[0].fileKey).map((link) => link.node);
+    return { fileKey: links[0].fileKey, nodes: [...new Set(nodes)], line: 'the Figma links of the plan' };
+  }
   const found = line.match(/figma\s+([0-9A-Za-z]{22,128})(?:\s+nodes?\s+(.+))?\s*$/i);
   if (!found) return { fileKey: '', nodes: [], line: line.trim() };
   const nodes = (found[2] ?? '')
@@ -425,7 +441,9 @@ export async function connectSources({ planText, env = process.env, fetchImpl, a
  * line (`57:15730 = free-phone-360-dark`). A "Design nodes: all" line names none. Colon form, in order, without repeats.
  */
 export function planDesignNodes(planText) {
-  const ids = [];
+  // A frame linked in a bucket is needed too, in the file the plan reads its design from.
+  const fileKey = parseSourcesLine(planText)?.fileKey;
+  const ids = figmaLinks(planText).filter((link) => link.fileKey === fileKey).map((link) => link.node);
   for (const line of String(planText ?? '').split(/\r?\n/)) {
     if (/^\s*-\s*Design nodes:/i.test(line)) {
       if (/^\W*all\b/i.test(line.replace(/^\s*-\s*Design nodes:/i, ''))) continue;

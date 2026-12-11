@@ -71,9 +71,21 @@ stops without changing anything (a dirty tree, a bucket without "Done when", an 
 
 The full table, with the other controls, is in `docs/workflow-profiles.md`.
 
-## Checking a design (`Design:`)
+## Checking a design
 
-A bucket that implements a design says where the design is, with a line in its plan block:
+A bucket that implements a design links it, and that is all the plan has to say:
+
+```
+- Figma: https://www.figma.com/design/<file>/App?node-id=28-11
+```
+
+Before the first bucket the script reads the linked frames (it needs `FIGMA_TOKEN`) and fills in the rest in memory
+(`scripts/plan-complete.mjs`; `PLAN.md` is not edited): the folder `design/<bucket name>`, one reference picture per
+screen, named by its width and theme (a frame or section with "dark" in its name is the dark theme), and `E2E: yes`.
+With end-to-end tests off, or no `# e2e` command in AGENTS.md, the bucket is built without the comparison and a note
+says so. A badly written technical line is a note too, never a stop.
+
+The lines can still be written by hand, and then they win:
 
 ```
 - Design: design/home (screenshots: home-*, hero-*)
@@ -126,8 +138,8 @@ bucket whose e2e test also runs at web width is not stopped by the web shots), a
    answers with an error (HTTP 5xx, a dropped connection) is asked again, twice at most.
    `limits.maxBucketSteps` (unset: 8 for a local builder, none for a paid one) is the most numbered steps plus design nodes a
    pending bucket may have before the pre-run check warns that the builder will compact its context; above twice that number
-   the run does not start until the bucket is split (or the limit raised), because such a bucket filled the context for
-   hours in a measured run. The planner sizes buckets by it.
+   it warns that the bucket will probably fill the context and run out of time (it did, for hours, in a measured run).
+   The planner sizes buckets by it.
 3. **No false "there is no light reference".** A review that claims a reference does not exist while one does is sent back.
 4. **Written rules are checked against the references.** A line such as "the phones always use the dark palette" while
    light references exist is shown to the reviewer and in the output as a `design warning:`.
@@ -135,7 +147,7 @@ bucket whose e2e test also runs at web width is not stopped by the web shots), a
    conflict` and the reviewer reports a blocking finding tagged `[spec-conflict]`; the run stops and asks you, and no fixer
    sees it.
 
-A plan that names design images without a `Design:` line, or has one without `E2E: yes`, is refused at preflight. The old
+The old
 manager skill runs the same checks by hand: `node scripts/design-guard.mjs pairs ...` before the review and
 `node scripts/design-guard.mjs verify --review <file> ...` after it (see `skills/run-factory/SKILL.md`).
 
@@ -259,8 +271,7 @@ neither starts while a worker is paid, unless `"allowPaidWorkers"` in `.claude/o
 builds, reviews and supervises is set with `node scripts/factory-workers.mjs`, which setup runs from your answers
 (Claude Code or OpenCode; other tools are written by hand and are untested). A local OpenCode builder or fixer gets no
 subagents unless its worker says `"subagents": true`: the subagents of one worker share the model server's one memory pool,
-and several at once made it drop requests and read the whole prompt again. Every pending bucket's `Design images:` line is
-checked when the run starts, so a mistake in a late bucket stops the run before the first one is built.
+and several at once made it drop requests and read the whole prompt again.
 Notes from the measured local runs (a 35B model on one 32 GB GPU):
 - **Give the server enough context.** Start it with at least 131072 tokens (`--max-seq-length`). At 65536 a builder filled the
   window, kept cutting its own history and re-reading the task, and the bucket ran out of time. The run asks the server at its

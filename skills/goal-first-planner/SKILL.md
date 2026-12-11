@@ -116,13 +116,8 @@ For the current bucket, present a plan **before doing it**:
 - Steps: <numbered, concrete; in code: files to touch>
 - Output: <what the user will be able to see/run>
 - Done when: <acceptance criteria>
-- Verify by: <test, command, demo, or review method>
-- TDD: <yes | no — yes when the acceptance criteria are fixed here and a mistake is costly; see the test-discipline rule when the project has it>
-- E2E: <yes | no — yes when the bucket changes what a user sees or does and the project uses end-to-end tests (`tests.e2e` is not off); see the e2e-tests skill when the project has it>
-- Journeys: <when E2E is yes — the clicks a user makes from the Entry point to what this bucket builds, one journey per line, e.g. `open / -> tap Strategies tab -> sort by Price`. E2E tests start at the entry point and follow them; opening the new screen by its URL does not prove a user can reach it. Ask the user how they would get there, and if nothing links to the screen, add that link to a bucket>
-- Design: <optional — the folder of the reference images when the bucket implements a design: one image per viewport and theme, named like `web-1440-light.png` and `phone-360-dark.png`; needs E2E: yes. The factory pairs each e2e screenshot with the reference of its own viewport and theme, and the review must compare every pair. A bucket that checks the screens of earlier ones may name several folders, separated by commas, each holding references. End the line with `(screenshots: <prefix>*)` so only this bucket's screenshots are paired, not every screenshot of the app>
-- Design images: <optional — when the plan has a `Sources:` line: `<node id> = <image name>, ...`, for example `28:11 = mobile-360-dark, 30:275 = mobile-360-light`. The factory exports each node from Figma as a PNG into the `Design:` folder before the bucket starts (needs `FIGMA_TOKEN`), so nobody exports the reference images by hand. Names are `<device>-<width>-<theme>` with an optional prefix; an image already in the folder is kept>
-- Design nodes: <optional — when the plan has a `Sources:` line: the Figma node ids this bucket builds, separated by commas, so the factory gives its workers only that part of the saved design (a hero bucket does not carry the pricing section). Leave it out, or write `all`, for the whole design; list a shared node in every bucket that uses it>
+- Journeys: <optional, for screens — how a user gets there, the clicks from the Entry point, e.g. "open the app, tap Strategies, sort by price". Ask the user; if nothing links to the screen, add that link to a bucket>
+- Figma: <optional — the links of the screens this bucket builds, as "Copy link to selection" gives them, one per screen size and theme>
 - Review focus: <optional — failure modes this plan implies that no step tests>
 - Consumes / Produces: <optional — what this bucket needs from earlier ones and hands to later ones>
 - Risks / open questions: <bullets>
@@ -131,24 +126,14 @@ For the current bucket, present a plan **before doing it**:
 
 Replace `1` with the bucket's number from the map.
 
-**When a bucket implements a design, the images are the design.** Put the reference images in one folder, one per viewport
-and theme, and name that folder on the bucket's `Design:` line. Before writing any rule about the design in the plan or a
-README ("the phones are always dark"), open the image of every theme and viewport and check the rule against each one; a
-rule that holds in one image and not in another is a spec conflict to settle with the user now, not a sentence to write.
-The factory stops on a rule that contradicts a reference.
+**The plan says what to build, not how the factory checks it.** Do not write commands, test settings, folder names, image
+names or node ids: the factory finds the project's checks itself and reads everything about a design from its Figma links.
 
-**When the design lives in a tool the factory can read (Figma, through its API or an MCP server), do not copy its numbers
-into the plan.** Record where they are, not what they are. A number that passed through someone's words is how a percent was
-read as pixels and a column width as the width of the phone inside it. In the plan's Intent Anchor add
-`- Sources: figma <fileKey> nodes <ids>` (the script reads them with the `FIGMA_TOKEN` environment variable and saves
-`design/figma-spec.json`), or list an MCP server and the exact calls to make in `.claude/sources.json` (`get_metadata` for
-sizes and positions, `get_design_context` for the computed font size and letter spacing of each section, `get_variable_defs`
-for the tokens; the unit of a variable can differ from the unit it renders in). The script makes the calls before the first
-bucket and saves what the server returned, unchanged, under `design/sources/`. From then on the builders and reviewers take every
-number from those files; the order is saved values, then the reference images, then written text. Never write a width, a size
-or a spacing from memory or from a README into the plan. While you plan, check that the connection is possible (the token is
-set, or the server is logged in for the worker tool) and say in the plan if it is not: a missing login is the one thing that
-stops a run before it starts.
+**Link the design, do not describe it.** A number that passed through someone's words is how a percent was read as pixels
+and a column width as the width of the phone inside it. Never write a width, a size or a spacing into the plan. Before
+writing any rule about the design ("the phones are always dark"), check it against every theme and screen size; the factory
+stops on a rule that contradicts the design. While you plan, check that the `FIGMA_TOKEN` environment variable is set, and
+tell the user when it is not: a missing login stops a run before it starts.
 
 **When the workers run on a local model** (`node scripts/factory-workers.mjs` set local workers, or `.claude/orchestrator.json`
 has `"side": "local"` ones), the context window is the scarce thing, and the plan has to fit it:
@@ -161,10 +146,6 @@ has `"side": "local"` ones), the context window is the scarce thing, and the pla
   `.claude/orchestrator.json`; when it is not set, a local builder (`workers.builder.side` is `local`, about 128K of context)
   gets at most 8 numbered steps plus design nodes in one bucket, and a paid builder is not limited by the script. The run
   warns about a pending bucket above that number (a local builder compacted its context four times on a bucket of that size).
-- Write every technical line in its exact form. `Design images:` holds `<node id> = <name>` pairs and nothing else, never a
-  sentence; the factory checks the line of every bucket when it starts, and a sentence there stops the run. A bucket that
-  exports nothing of its own (a sweep that pairs the images other buckets exported) leaves the line out, or writes
-  `Design images: none`; put the explanation in another line, such as `Goal:`.
 
 Check the plan twice before presenting it: could an engineer who has never seen this conversation implement the change from the plan alone? And, for a plan of code work, is it shorter than the code it describes? (A plan longer than the code has written the code.)
 

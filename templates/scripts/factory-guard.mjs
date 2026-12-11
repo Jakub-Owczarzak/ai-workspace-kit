@@ -263,7 +263,6 @@ export function bucketPlanProblems(planText, buckets =parseBucketMap(planText).f
       if (!/done when/i.test(text)) problems.push(`${label} has a plan in PLAN.md but no "Done when" line. Add the acceptance criteria before a factory run.`);
       // A bucket that implements a design must say where the design is, so every screenshot can be compared with it.
       const design = parseDesignLine(text);
-      if (!design && /[\w./\\-]*design[\w./\\-]*\.(?:png|jpe?g|webp)/i.test(text)) problems.push(`${label} names design images but has no "Design: <folder>" line, so the factory cannot check the build against all of the design. Add "- Design: <folder of the reference images>" (screenshots and references are paired by viewport and theme, e.g. home-web-1440-light.png with web-1440-light.png).`);
       if (design && !/^\s*-\s*E2E:\s*yes\b/im.test(text)) problems.push(`${label} has a "Design:" line but is not marked "E2E: yes", so it would produce no screenshots to compare with the design. Mark it "- E2E: yes".`);
     }
   }
@@ -354,6 +353,14 @@ const KNOWN_COMMANDS = [
  * code block that end with a comment naming the command (`npm run lint   # lint`). Unfilled `<placeholder>` lines are
  * skipped. Returns `{ lint, typecheck, test, build }` with only the ones found.
  */
+export function serviceCommands(agentsText) {
+  // The lines of the fenced blocks marked "# services": what has to be running before the tests (a database, a queue).
+  const fenced = String(agentsText ?? '').split(/^\s*```.*$/m).filter((part, index) => index % 2 === 1);
+  return fenced.flatMap((block) => block.split(/\r?\n/))
+    .map((line) => line.match(/^\s*([^<\s].*?)\s+#\s*services?\b/i)?.[1])
+    .filter(Boolean);
+}
+
 export function projectCommands(agentsText) {
   const found = {};
   let inFence = false;
@@ -366,6 +373,7 @@ export function projectCommands(agentsText) {
     const match = line.match(/^\s*(\S.*?)(?:\s+#\s*(.+?))?\s*$/);
     if (!match || match[1].startsWith('<')) continue;
     const [, command, label = ''] = match;
+    if (/^services?\b/i.test(label)) continue; // started before the checks, not one of them
     // The comment names the command (`npm run lint   # lint`); without a helpful comment the script name does
     // (`npm run typecheck`, `npm test`), which is how most projects write the block, or the tool's usual command.
     const byLabel = COMMAND_LABELS.find(([, pattern]) => pattern.test(label));
@@ -766,7 +774,7 @@ export function e2eBucketNote(root, planText, buckets) {
  * What the e2e settings mean for this run. A bucket marked `E2E: yes` needs `tests.e2e` on and an e2e command in
  * AGENTS.md; otherwise it is a problem (tests.e2e on) or a note that nothing will run (tests.e2e off).
  */
-function checkE2e(root, result) {
+function checkE2e(root, result, complete) {
   const { problems, notes } = result;
   let agentsText = '';
   try {
@@ -777,7 +785,7 @@ function checkE2e(root, result) {
   result.e2eCommand = e2eCommand(agentsText);
   let planText = '';
   try {
-    planText = readFileSync(join(root, 'PLAN.md'), 'utf8');
+    planText = complete(readFileSync(join(root, 'PLAN.md'), 'utf8'), { canCompare: result.e2e !== 'off' && Boolean(result.e2eCommand) });
   } catch {
     // No plan: reported by the caller.
   }
@@ -818,7 +826,7 @@ function checkAgents(root, result) {
  * e2e, branch, defaultBranch, buckets }`, where `buckets` are the ones still to build. `run(command, args)` returns
  * `{ status, stdout }`; tests pass a fake. Never throws.
  */
-export function preflight(root, { env = process.env, run } = {}) {
+export function preflight(root, { env = process.env, run, complete = (text) => text } = {}) {
   const runner = run ?? realRunner(root);
   const ask = (command, args) => {
     try {
@@ -866,7 +874,9 @@ export function preflight(root, { env = process.env, run } = {}) {
   } else {
     let planText = '';
     try {
-      planText = readFileSync(planPath, 'utf8');
+      const agentsPath = join(root, 'AGENTS.md');
+      const canCompare = result.e2e !== 'off' && existsSync(agentsPath) && Boolean(e2eCommand(readFileSync(agentsPath, 'utf8')));
+      planText = complete(readFileSync(planPath, 'utf8'), { canCompare });
     } catch {
       problems.push('PLAN.md could not be read.');
     }
@@ -878,7 +888,8 @@ export function preflight(root, { env = process.env, run } = {}) {
       problems.push(...bucketPlanProblems(planText, result.buckets));
       if (result.e2e !== 'off') notes.push(...journeyNotes(planText, result.buckets));
       const maxSize = bucketSizeLimit(root);
-      problems.push(...sizeProblems(planText, undefined, { maxSize }));
+      // A large bucket is a warning, never a stop: how the plan is cut is the planner's call.
+      notes.push(...sizeProblems(planText, undefined, { maxSize }));
       notes.push(...conventionsNotes(planText), ...sizeNotes(planText, undefined, { maxSize }));
       const tracked = ask('git', ['ls-files', '-z']);
       const files = tracked.status === 0 ? tracked.stdout.split('\0').filter(Boolean) : [];
@@ -980,7 +991,7 @@ export function preflight(root, { env = process.env, run } = {}) {
     }
   }
 
-  checkE2e(root, result);
+  checkE2e(root, result, complete);
   checkAgents(root, result);
   return finish();
 }
