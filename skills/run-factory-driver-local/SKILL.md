@@ -51,6 +51,10 @@ A run takes minutes per bucket, often longer than one shell call may last. If yo
 background and tell you when it ends (Claude Code: `run_in_background`), do that and wait for the notice; do not poll
 and do not sleep. Otherwise use the longest time limit it allows.
 
+**Whether a run is already going is the script's decision: just start it.** It refuses with "another factory run is
+already working in this folder" only when one is, and takes over what a dead one left. Do not look through the process
+list and never stop another process: a `factory-run.mjs` you see there may be another project's run.
+
 Running it again after a stop continues where it stopped; it never redoes a committed bucket. Do not start it a second
 time on your own, with one exception:
 

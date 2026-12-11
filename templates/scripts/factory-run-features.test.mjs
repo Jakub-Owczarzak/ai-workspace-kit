@@ -58,20 +58,17 @@ describe('the carry-forward ledger in the factory run', () => {
   });
 });
 
-describe('the plan lines are checked before the first bucket is built', () => {
-  it('stops at the start on a "Design images:" sentence in a later bucket, names every faulty bucket and builds nothing', async () => {
+describe('a badly written technical line in the plan', () => {
+  it('does not stop the run: each faulty "Design images:" sentence is named and every bucket is built', async () => {
     const project = makeProject({ names: ['Alpha', 'Beta', 'Gamma'] });
     const file = join(project.root, 'PLAN.md');
     const after = (text, number, name, line) => text.replace(`- Done when: file ${number}.txt exists (${name}).`, `- Done when: file ${number}.txt exists (${name}).\n${line}`);
     writeFileSync(file, after(after(readFileSync(file, 'utf8'), 2, 'Beta', '- Design images: (none)'), 3, 'Gamma', '- Design images: (exported by the earlier buckets)'));
     git(project.root, 'commit', '-q', '-a', '-m', 'plan');
     const result = await project.run();
-    assert.equal(result.status, 'stopped', project.output.join('\n'));
-    assert.match(result.reason, /^Bucket 2: Design images: "\(none\)" is not "<node id> = <image name>"/);
-    assert.equal(project.allCalls().length, 0, 'no worker was started');
-    const report = readFileSync(join(project.root, '.claude', 'factory', 'report.md'), 'utf8');
-    assert.match(report, /- Bucket 2: .*\n- Bucket 3: /);
-    assert.equal(git(project.root, 'log', '--format=%s', '-1'), 'plan', 'nothing was built');
+    assert.equal(result.status, 'done', project.output.join('\n'));
+    assert.match(project.output.join('\n'), /note: Bucket 2: .*"\(none\)" is not "<node id> = <image name>"/);
+    assert.match(project.output.join('\n'), /note: Bucket 3: /);
   });
 });
 

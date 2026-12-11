@@ -672,13 +672,13 @@ describe('the design guard in the review loop (scripts/design-guard.mjs)', () =>
       assert.equal(project.calls().length, 0);
       assert.equal(existsSync(join(project.root, 'design', 'home', 'web-1440-dark.png')), false);
     });
-    it('stops on a bad Design images line without calling Figma', async () => {
+    it('builds without the comparison, and says so, when the Design images line is bad and there are no images', async () => {
       const project = designProject({ refs: false });
       withImageLine(project, '- Design images: 1:1 = landscape-740-dark');
       const result = await project.run({ env: { ...ENV_DESIGN, FIGMA_TOKEN: 'test-token' } });
-      assert.equal(result.status, 'stopped');
-      assert.match(result.reason, /Design images: "landscape-740-dark" does not end in <device>-<width>-<theme>/);
-      assert.equal(project.calls().length, 0);
+      assert.doesNotMatch(String(result.reason ?? ''), /Design images|reference images/);
+      assert.match(project.output.join('\n'), /note: Bucket 1: .*"landscape-740-dark" does not end in <device>-<width>-<theme>/);
+      assert.ok(project.calls().length > 0, 'the builder was started');
     });
     it('does not ask Figma again when the images are in the folder, and keeps them', async () => {
       const stand = await imageServer();
@@ -706,20 +706,19 @@ describe('the design guard in the review loop (scripts/design-guard.mjs)', () =>
     assert.equal(reviewerCalls(noShots).length, 0);
   });
 
-  it('refuses at preflight a plan whose Design bucket is not marked E2E: yes, and one that names design images without a Design line', async () => {
+  it('starts a plan whose Design bucket has no E2E line, and one that names design images without a Design line', async () => {
     const noE2e = designProject({ e2e: false });
     const first = await noE2e.run({ env: ENV_DESIGN });
-    assert.equal(first.status, 'not-ready', JSON.stringify(first));
-    assert.match(JSON.stringify(first), /has a \\"Design:\\" line but is not marked \\"E2E: yes\\"/);
-    assert.equal(noE2e.calls().length, 0, 'no worker was started');
+    assert.notEqual(first.status, 'not-ready', JSON.stringify(first));
+    assert.ok(noE2e.calls().length > 0, 'the builder was started');
     const unnamed = makeProject({ names: ['Alpha'], review: {} });
-    const plan = readFileSync(join(unnamed.root, 'PLAN.md'), 'utf8').replace('- Done when: file 1.txt exists (Alpha).', '- Done when: file 1.txt exists (Alpha).\n- Verify by: the page matches `design/home/web-1440-light.png`.\n- E2E: yes');
+    const plan = readFileSync(join(unnamed.root, 'PLAN.md'), 'utf8').replace('- Done when: file 1.txt exists (Alpha).', '- Done when: file 1.txt exists (Alpha).\n- Verify by: the page matches `design/home/web-1440-light.png`.');
     writeFileSync(join(unnamed.root, 'PLAN.md'), plan);
     git(unnamed.root, 'add', '-A');
     git(unnamed.root, 'commit', '-q', '--amend', '--no-edit');
     const second = await unnamed.run({ env: ENV_DESIGN });
-    assert.equal(second.status, 'not-ready', JSON.stringify(second));
-    assert.match(JSON.stringify(second), /names design images but has no \\"Design: <folder>\\" line/);
+    assert.notEqual(second.status, 'not-ready', JSON.stringify(second));
+    assert.match(unnamed.output.join('\n'), /note: Bucket 1: it names design images but no "Design: <folder>" line/);
   });
 
   it('rejects a review whose text lists every pair but whose Claude Code log shows a reference was never opened', async () => {
