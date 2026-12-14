@@ -61,7 +61,8 @@ One headless Claude Code session for `/wk-run-factory`:
 - **A usage limit of the account** is not a failure of the work. After one the launcher waits for the reset (the time is read from the
   limit's own words, plus a minute) and runs the manager again, up to 3 times and never for a reset more than 6 hours away (a weekly
   limit is days away: it says when to start again). `--no-wait`, `--max-waits` and `--max-wait-hours` change that. The script driver
-  reports a worker cut off by a limit as a limit, does not try the same call a second time, and keeps its state. (The first reports
+  reports a worker cut off by a limit as a limit, does not try the same call a second time and keeps its state; when the reset is
+  at most 6 hours away it waits for it and goes on by itself, up to 3 times. (The first reports
   of a limit blamed the design server's login, and spent the second try on the same limit.)
 - **Exit code:** 0 finished, 2 the usage limit of the account was reached (start the script again after the reset; the state is on
   disk), 1 anything else.
@@ -95,7 +96,9 @@ command working. It may not change product code, tests, the plan, the design fil
 change to a test, a screenshot or code (which the supervisor may not make) when the plan's Decision policy already settles what the
 change is: the instruction is saved as `.claude/factory/supervisor/fixer-note.json`, the run starts again, and the driver gives it to
 the fixer first (once, for that bucket), then runs the bucket's checks and review again. If the plan does not settle it, the
-supervisor says `needs the owner`. Each call is capped at 1.5 dollars and counted in the run's cost. The number of calls is not
+supervisor says `needs the owner`. A stop after the fix rounds are used up (the review still finds problems, the checks still
+fail, or a fix left the failure as it was) goes to the supervisor too: there a defect in the bucket's code or tests needs no
+rule of the Decision policy. Each call is capped at 1.5 dollars and counted in the run's cost. The number of calls is not
 limited unless `factory.supervisorCalls` sets one; the counts are kept with the saved run, so a restart does not reset them, and
 the same blocker is never handed to it more than twice. It is on unless `"supervisor": false` is set.
 
@@ -115,7 +118,8 @@ how many. A branch the run pushes is a bucket branch only, never a protected one
 
 **Findings that are not blocking do not end a run.** After the 3 fix rounds, a review that reports `Blocking: 0` and leaves only `[bug]`
 findings no longer stops the bucket: it is committed, and those findings are listed under Known gaps of its pull request ("Left after 3
-fix rounds (not blocking, not fixed)") for the owner to read at the merge. A blocking finding after 3 rounds still stops the run.
+fix rounds (not blocking, not fixed)") for the owner to read at the merge. A blocking finding after 3 rounds still stops the run,
+after the supervisor has had its turn.
 
 Four repairs at most in one run. When a repair fails, or the same stop comes back after its repair, the run stops with the reason
 it stopped for the first time. A question about what to build ("which colour", "modal or page") is never answered here: it needs a

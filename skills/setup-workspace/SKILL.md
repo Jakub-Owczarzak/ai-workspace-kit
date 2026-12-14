@@ -69,7 +69,8 @@ for the chosen profile.
    `factory.pushConfirm` (ask before every push, or auto); leave the other factory controls at their defaults and
    say they can be changed in Round 2. After `local` or `pr`, ask one more question about the **supervisor** (read the `what` and
    `impact` of `control.factory.supervisor`): when a run hits a blocker no known repair covers and that is not the user's to
-   decide, a short supervisor worker may find the cause and fix the environment or tooling, instead of the run stopping; it costs
+   decide, a short supervisor worker may find the cause and fix the environment or tooling (or tell the fixer what to change in
+   the code), instead of the run stopping; it costs
    money on every call. Ask: "Keep the supervisor on with its defaults (2 calls per run, 1.5 dollars per call), change its limits,
    or turn it off?" Four answers: **Keep the defaults** (recommended), **More calls** (ask for the number), **No limit** (sets
    `factory.supervisorCalls` to 0 and, with it, `factory.supervisorBudgetUsd` stays at its value unless the user also wants no cap

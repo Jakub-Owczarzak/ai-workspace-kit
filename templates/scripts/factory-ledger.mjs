@@ -13,6 +13,20 @@ const plain = (line) => line.replace(ITEM, '').replace(/^\[[\w-]+\]\s*/, '').tri
 const keyOf = (text) => text.toLowerCase().replace(/(\.\w+):\d+(?:-\d+)?/g, '$1').replace(/\s+/g, ' ').replace(/\.+$/, '').trim();
 const heading = (line) => line.replace(/^\s*#+/, '').replace(/[*_]/g, '').trim();
 
+// A reviewer words one finding anew each time. It is the same one when it has the same kind, names the same files and the same
+// code (in backticks), and most of its other words are shared. Without a file named, only the same text counts.
+const FILE_NAMED = /[\w/-]+(?:\.[\w-]+)*\.[a-z]{1,5}\b/g;
+const named = (text, pattern) => [...new Set(text.match(pattern) ?? [])].sort().join(' ');
+const words = (text) => new Set(text.replace(FILE_NAMED, ' ').match(/[\p{L}\p{N}]{3,}/gu) ?? []);
+function sameItem(a, b) {
+  const [first, second] = [keyOf(a.text), keyOf(b.text)];
+  if (first === second) return true;
+  if (a.kind !== b.kind || !named(first, FILE_NAMED) || named(first, FILE_NAMED) !== named(second, FILE_NAMED) || named(first, /`[^`]+`/g) !== named(second, /`[^`]+`/g)) return false;
+  const [mine, theirs] = [words(first), words(second)];
+  const shared = [...mine].filter((word) => theirs.has(word)).length;
+  return shared / (mine.size + theirs.size - shared) >= 0.75;
+}
+
 /** Every "Not checked" line of a review, each part of a split one included, and nothing of what follows them. */
 export function notChecked(reviewText) {
   const items = [];
@@ -82,8 +96,7 @@ export function updateLedger(state, { bucket, reviewText = '', leftBugs, preExis
   }
   const added = [];
   for (const found of collectItems(reviewText, { leftBugs, preExisting })) {
-    const key = keyOf(found.text);
-    if (ledger.items.some((item) => keyOf(item.text) === key && (item.status !== 'closed' || item.bucket === id))) continue;
+    if (ledger.items.some((item) => sameItem(item, found) && (item.status !== 'closed' || item.bucket === id))) continue;
     const item = { id: `L${ledger.items.length + 1}`, bucket: id, ...found, status: 'open' };
     ledger.items.push(item);
     added.push(item);
