@@ -1355,6 +1355,14 @@ describe('preflight', () => {
     }, { files: { '.claude/factory/driver-state.json': state } });
   });
 
+  it('on a resume, a file made since the run started is the bucket\'s own, not a stray', () => {
+    const state = JSON.stringify({ untrackedAtStart: ['notes.txt'], buckets: { 2: { step: 'build', branch: 'factory/2-b' } } });
+    withProject((root) => {
+      const run = fakeRun({ ...GOOD_GIT, ...GOOD_GH, 'git branch --show-current': { status: 0, stdout: 'factory/2-b\n' }, 'git status --porcelain': { status: 0, stdout: ' M src/a.js\n?? src/new.js\n?? notes.txt\n' } });
+      assert.deepEqual(preflight(root, { env: pr, run }).strays, ['notes.txt']);
+    }, { files: { '.claude/factory/driver-state.json': state } });
+  });
+
   it('has no strays field to read when the tree is clean', () => {
     withProject((root) => {
       const result = preflight(root, { env: pr, run: fakeRun({ ...GOOD_GIT, ...GOOD_GH }) });

@@ -81,7 +81,7 @@ when `AGENTS.md` does not exist. Details and the safety rules: [section 8](insta
       |                     you approve  --> saved in PLAN.md
    P3 BUCKET MAP .......... 3-8 small buckets, each with something visible or testable; you approve
       |
-   P4 PER-BUCKET PLAN ..... steps, output, done when, verify by, TDD yes/no, review focus, risks
+   P4 PER-BUCKET PLAN ..... steps, output, done when, journeys, Figma link, review focus, risks
       |                     you approve  --> copied into PLAN.md "Current bucket"
       v
    build the bucket
@@ -147,7 +147,7 @@ A bug fix has its own path, because the test is the proof:
    done
 ```
 
-New logic is test-first when `tests.tdd` is `on`, or when the plan marks the bucket `TDD: yes`.
+New logic is test-first when `tests.tdd` is `on`, or when the bucket has a hand-written `TDD: yes` line.
 
 ### Step 3: verify
 
@@ -285,7 +285,7 @@ changes how strictly the workflow uses them.
 |---|---|---|---|---|---|
 | `setup-workspace` | by hand | Once per project, to install the kit | asks for the profile | the installed pieces, `.claude/workflow.json` | installs all the others |
 | `workspace-router` | by Claude | Start of work, to pick the skill or document for a task | `planning.gates` (in its standing rules) | a decision about which skill to read | routes to every skill below |
-| `goal-first-planner` | by Claude | Starting a feature or project | `planning.gates` (it writes a `TDD: yes or no` line; the test-discipline rule reads that line together with `tests.tdd`) | `PLAN.md` | the `reviewer` reads `PLAN.md` |
+| `goal-first-planner` | by Claude | Starting a feature or project | `planning.gates` (it writes no TDD line; a hand-written `TDD: yes` is read together with `tests.tdd`) | `PLAN.md` | the `reviewer` reads `PLAN.md` |
 | `write-project-overview` | by Claude | No `AGENTS.md` yet, or a stale one | none | `AGENTS.md` (create) or approved line edits (refresh) | runs `overview-check.mjs`; feeds `docs-fresh` |
 | `changelog-bump` | by Claude | A commit needs a changelog entry, or a release bumps the version | none | `CHANGELOG.md`, version files | called by the commit hook and the release workflow |
 | `code-rules` | by Claude | Setting up or refreshing the project's code rules for the versions it uses, in any language | none | `.claude/rules/code-rules.md` and one line in `AGENTS.md`, after you approve the draft | runs its `stack-versions.mjs`; checks the official docs on the web; changes no code |

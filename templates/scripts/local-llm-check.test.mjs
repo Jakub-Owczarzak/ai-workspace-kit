@@ -158,6 +158,14 @@ describe('local-llm-check', () => {
     const allowed = await checkLocalLlm({ root, timeoutSeconds: 5 });
     assert.equal(allowed.ok, true, JSON.stringify(allowed));
     assert.match(allowed.notes.join('\n'), /reviewer \(claude\) worker is paid/);
+    // What the local driver skill runs: the paid reviewer gives way to the local model, and the file stays as written.
+    const written = JSON.stringify({ ...config, allowPaidWorkers: ['reviewer'] });
+    const local = await checkLocalLlm({ root, timeoutSeconds: 5, allLocal: true });
+    assert.equal(local.ok, true, JSON.stringify(local));
+    assert.match(local.notes.join('\n'), /all local: reviewer uses the local model/);
+    assert.doesNotMatch(local.notes.join('\n'), /is paid/);
+    assert.ok(local.servers[0].workers.includes('reviewer'));
+    assert.equal(readFileSync(file, 'utf8'), written);
   });
 
   it('reads the OpenCode settings of the shell for a worker that has none of its own', async () => {

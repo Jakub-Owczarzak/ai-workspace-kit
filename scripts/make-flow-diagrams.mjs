@@ -239,7 +239,7 @@ const SOLO = {
   entry: 'you ask',
   stages: [
     { title: 'Plan', sub: 'Intent Anchor', actors: ['AI', 'YOU'], note: 'you approve the anchor, the bucket map and each bucket plan. Routine work is exempt' },
-    { title: 'Test first', sub: 'bug fixes, TDD buckets', actors: ['AI'], conditional: true, note: 'a bug fix starts with a failing test, shown failing. New logic only if the bucket says TDD: yes' },
+    { title: 'Test first', sub: 'bug fixes, TDD buckets', actors: ['AI'], conditional: true, note: 'a bug fix starts with a failing test, shown failing. New logic only if you wrote TDD: yes' },
     { title: 'Build', sub: 'makes the test pass', actors: ['AI'], note: 'router and always-on rules. Change the code, never the test. Test guard is off' },
     VERIFY,
     { title: 'Review', sub: 'advisory', actors: ['AI'], note: 'reviewer subagent on the staged change. You read the diff too' },
@@ -310,7 +310,7 @@ const TDD = {
     y: 410,
     title: 'What each profile changes',
     rows: [
-      { label: 'SOLO', text: 'tests.tdd = bugs: a bug fix always starts with a failing test. New logic is test-first only in a bucket the plan marks TDD: yes. The guard is off: the rule says never weaken a test, but nothing blocks it.' },
+      { label: 'SOLO', text: 'tests.tdd = bugs: a bug fix always starts with a failing test. New logic is test-first only in a bucket with a hand-written TDD: yes. The guard is off: the rule says never weaken a test, but nothing blocks it.' },
       { label: 'TEAM', text: 'tests.tdd = on: bug fixes and all new logic start with a failing test. The guard is on: in fix mode the hook refuses edits to existing test files (HARD).' },
       { label: 'ORG', text: 'Same test-first rules as team. What org adds is around it: success measurements in the plan, a docs check that blocks the commit, and a review record the push hook requires.' },
       { label: 'OFF', text: 'tests.tdd = off (an override, no profile uses it): no test-first rule, so the Test first stage is skipped. Tests are NOT gone from the flow: the assistant still runs the whole suite in Verify, the commit gate says never to commit with a failing test, and the pre-commit hook runs the tests.' },
@@ -400,7 +400,7 @@ const E2E = {
   subtitle: 'Set tests.e2e to browser or native. It works with the factory on or off. Only buckets marked "E2E: yes" run it.',
   height: 720,
   stages: [
-    { title: 'Mark', sub: 'E2E: yes in the plan', actors: ['YOU', 'AI'], note: 'the plan marks the buckets that change what a user sees. The preflight reads the mark' },
+    { title: 'Mark', sub: 'E2E: yes bucket', actors: ['YOU', 'AI'], note: 'a Figma link makes the factory mark the bucket; a line you write wins. The preflight reads it' },
     { title: 'Write', sub: 'tests with the bucket', actors: ['AI'], note: 'the builder gets the project e2e command and writes the e2e tests together with the code' },
     { title: 'Run', sub: 'by the orchestrator', actors: ['AI', 'RUN'], hard: true, note: 'old PNGs deleted first, then the real command. No browser or device: stop and say what is missing' },
     { title: 'Look', sub: 'open one or two PNGs', actors: ['AI'], note: 'check the screenshot shows what the bucket promised, not only that the command passed' },

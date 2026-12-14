@@ -36,7 +36,8 @@ if (step.spawnChild) {
   const { spawn } = await import('node:child_process');
   const script = path.join(dir, 'child.cjs');
   fs.writeFileSync(script, "require('node:fs').writeFileSync(require('node:path').join(__dirname, 'child.pid'), String(process.pid)); setTimeout(() => {}, 30000);");
-  spawn('"' + process.execPath + '" "' + script + '"', { shell: true, stdio: 'inherit' });
+  const child = spawn('"' + process.execPath + '" "' + script + '"', { shell: true, stdio: 'inherit' });
+  if (step.leaveRunning) child.unref(); // the worker ends; its child keeps the output open
 }
 // A server left behind: a middle process starts it and ends, so no process tree leads from the worker to it any more.
 if (step.orphanServer) {
@@ -65,6 +66,7 @@ if (kind !== 'none') {
   fs.mkdirSync(path.dirname(handoff), { recursive: true });
   fs.writeFileSync(handoff, lines.join('\\n') + '\\n');
 }
+if (step.sleepAfter) await new Promise((resolve) => setTimeout(resolve, step.sleepAfter));
 if (step.say !== undefined || role === 'reviewer') console.log(step.say ?? 'Plan used: yes\\n\\nBlocking: 0');
 `;
 

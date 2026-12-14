@@ -1,9 +1,11 @@
 // The carry-forward ledger of the factory driver: what a review left open stays listed, with the bucket it came from, until a
-// later reviewer closes it or the owner answers it. An item older than one bucket and still open holds the next commit.
+// later reviewer closes it or the owner answers it. A bug or an old-code finding older than one bucket and still open holds the
+// next commit; what nobody could check is only listed.
 // The ledger lives in the driver state (`state.ledger`); `.claude/factory/ledger.md` is its readable copy.
 
 const HEADING = /^(?:(?:Blocking findings|Other findings|Earlier findings|Compared|Ledger|Part \d+)\b|Blocking:)/i;
-const NOTHING = /^(?:none|nothing|n\/a|-)?\.?$/i;
+// "nothing further for these pairs" is a part of a split review saying it has nothing to add.
+const NOTHING = /^(?:(?:none|nothing|n\/a|-)?|(?:none|nothing) (?:further|else|more)\b.*?)\.?$/i;
 const ITEM = /^\s*(?:\d+\.|[-*])\s*/;
 
 const plain = (line) => line.replace(ITEM, '').replace(/^\[[\w-]+\]\s*/, '').trim();
@@ -11,7 +13,8 @@ const plain = (line) => line.replace(ITEM, '').replace(/^\[[\w-]+\]\s*/, '').tri
 const keyOf = (text) => text.toLowerCase().replace(/(\.\w+):\d+(?:-\d+)?/g, '$1').replace(/\s+/g, ' ').replace(/\.+$/, '').trim();
 const heading = (line) => line.replace(/^\s*#+/, '').replace(/[*_]/g, '').trim();
 
-function notChecked(reviewText) {
+/** Every "Not checked" line of a review, each part of a split one included, and nothing of what follows them. */
+export function notChecked(reviewText) {
   const items = [];
   let inside = false;
   for (const line of String(reviewText).split(/\r?\n/)) {
@@ -61,10 +64,13 @@ export function ownerLines(text) {
 /**
  * Brings the ledger up to date before `bucket` is committed: the reviewer's and the owner's answers, then what this review
  * leaves open. `overdue` holds the items that stop the commit. Safe to call again for the same bucket.
- * With `autonomy: 'full'` only a bug left in the code stops the commit: an old item of any other kind (a check nobody ran, a
- * doubt, a finding in code the bucket did not touch) is kept open by the autonomy rule, stays listed for the owner and is returned
- * in `autoKept`, so an unattended run does not wait for an answer that changes nothing it builds.
+ * What nobody could check (a doubt, a "Not checked" line) never stops a commit: an answer to it changes nothing that is built, so
+ * it only stays listed, in the report and the pull request.
+ * With `autonomy: 'full'` only a bug left in the code stops the commit: any other old item (a finding in code the bucket did not
+ * touch) is kept open by the autonomy rule, stays listed for the owner and is returned in `autoKept`.
  */
+const UNCHECKED = new Set(['unverified', 'cannot verify', 'not checked']);
+
 export function updateLedger(state, { bucket, reviewText = '', leftBugs, preExisting, ownerText = [], autonomy = 'off' }) {
   const ledger = (state.ledger ??= { items: [], buckets: [] });
   const id = String(bucket);
@@ -89,7 +95,7 @@ export function updateLedger(state, { bucket, reviewText = '', leftBugs, preExis
     if (answer === 'accepted') Object.assign(item, { status: 'accepted', acceptedBy: 'file' });
     else Object.assign(item, { kept: true, keptBy: 'file' });
   }
-  const overdue = ledger.items.filter((item) => item.status === 'open' && !item.kept && turn - ledger.buckets.indexOf(item.bucket) >= 2);
+  const overdue = ledger.items.filter((item) => item.status === 'open' && !item.kept && !UNCHECKED.has(item.kind) && turn - ledger.buckets.indexOf(item.bucket) >= 2);
   if (autonomy !== 'full') return { added, overdue, autoKept: [] };
   const autoKept = overdue.filter((item) => item.kind !== 'bug');
   for (const item of autoKept) Object.assign(item, { kept: true, keptBy: 'autonomy' });

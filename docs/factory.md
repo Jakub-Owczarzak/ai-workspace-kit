@@ -42,8 +42,8 @@ stops without changing anything (a dirty tree, a bucket without "Done when", an 
    inside its run). It edits files and runs commands; it never commits, pushes or switches branches. It writes its
    full report to a **handoff file** (`.claude/factory/handoff/<bucket>.md`, git-ignored) and replies with a few lines
    and a status line, so the orchestrator does not carry the report in its own context.
-3. The orchestrator verifies by itself, once per bucket (lint, types, tests, the bucket's "Verify by", in one batched
-   call) and does not trust the builder's report. `factory-guard.mjs handoff-check` confirms the handoff is
+3. The orchestrator verifies by itself, once per bucket (lint, types, tests, and any command on the bucket's "Verify by"
+   line, in one batched call) and does not trust the builder's report. `factory-guard.mjs handoff-check` confirms the handoff is
    complete. For a bucket marked `E2E: yes` it also runs the end-to-end command.
 4. A fresh `reviewer` subagent reads the staged change and the handoff. Every blocking finding and every finding tagged
    `[bug]` (wrong behaviour: a race, a missed case, a broken test) goes back to a builder and is verified and re-reviewed
@@ -97,7 +97,7 @@ publishes only its own: the prefixes in `(screenshots: ...)`, or on a line of th
 that names none keeps them all.
 
 Two more plan lines keep end-to-end tests honest. The Intent Anchor has an `Entry point` (the route a user opens first), and each
-`E2E: yes` bucket has a `Journeys:` line (the clicks from the entry point to what it builds, for example
+`E2E: yes` bucket should have a `Journeys:` line (optional; the clicks from the entry point to what it builds, for example
 `open / -> tap Strategies tab -> sort by Price`). The e2e tests start at the entry point and click through, so a screen that nothing
 links to fails its own test. The preflight notes a plan that has no entry point or a bucket without journeys; it does not stop the run.
 
@@ -202,23 +202,38 @@ marked `unverified` or `Cannot verify`, and each `Not checked` line. Each item g
 in `.claude/factory/ledger.md`. The next reviewer gets the open items and closes each one with what it checked, or lists it as open;
 an item it does not answer stays open. The pull request and the final report list what is still open.
 
-An item still open one bucket after the next holds that bucket's commit. Only you can answer it, with one
-line per item in `.claude/factory/answers/<bucket>.md`:
+A `[bug]` or a finding in old code still open one bucket after the next holds that bucket's commit. Only you can answer it:
+`accepted` closes the item for good, `keep open` lets commits go on and keeps listing it. What nobody could check (`unverified`,
+`Cannot verify`, `Not checked`, such as a real device) never holds a commit: it stays listed for you.
+
+You do not write any file. A stop with a question for you (an old ledger item, a blocked builder, a conflict between the written
+spec and the design) leaves it in `.claude/factory/question.json`; the assistant that started the run asks you in its chat and
+starts the script again with your reply:
 
 ```
-L1: accepted
-L2: keep open
+node scripts/factory-run.mjs --answer "L1: accepted" --answer "L2: keep open"
 ```
 
-`accepted` closes the item for good; `keep open` lets commits go on and keeps listing it. Then start the script again. Expect this
-for things no reviewer can check, such as a real device.
+The script saves the reply in `.claude/factory/answers/<bucket>.md`; the ledger marks it as given by "an answers file". It cannot
+tell who decided, so the driver skills forbid an assistant to pass anything you did not say.
 
-The script reads that file and cannot tell who wrote it, so write it yourself: an AI agent that runs the script must show the
-stop and wait (the driver skills forbid writing the file). The ledger marks such an answer as given by "an answers file".
+With `"autonomy": "full"` in `.claude/orchestrator.json` only a `[bug]` left in the code holds the commit. An older finding in
+code the bucket did not change is kept open by the autonomy rule instead: the run goes on, says so, and the ledger and the pull
+request's Known gaps list the item as yours to decide at the end.
 
-With `"autonomy": "full"` in `.claude/orchestrator.json` only a `[bug]` left in the code holds the commit. An older item of any
-other kind (a check nobody ran, a doubt, a finding in code the bucket did not change) is kept open by the autonomy rule instead:
-the run goes on, says so, and the ledger and the pull request's Known gaps list the item as yours to decide at the end.
+## Red check of a test-first bucket
+
+For a bucket marked `TDD: yes`, the script itself runs the bucket's new and changed tests against the code from before the
+bucket, in a temporary copy (`git worktree`) outside the project, with the dependencies restored from the lockfile. When the test
+command fails there, and passes there without those tests, the tests are proven to have failed before the change; the reviewer is
+told so and reads the output (`.claude/factory/logs/<bucket>-red-check.log`). When they pass on the old code, the reviewer is told
+to report it as a `[bug]`. End-to-end tests are not part of it.
+
+## What a worker leaves running
+
+A server or watcher that a worker or a check started and did not stop is ended when the call is over, and named in the run log
+(Docker, WSL and the model server are left alone). A worker that has written its handoff and then stays silent for
+`limits.handoffQuietSeconds` (default 300) is ended the same way, so the run does not wait for its time limit.
 
 ## Interaction crawl
 
@@ -239,10 +254,10 @@ leave more than a tenth of their frame empty or are cut off (`crawl.minFill`, 0.
   `maxControls` per screen (60), `timeBudgetSeconds` (1800).
 - Findings are hints, not proof: a change too small to see reads as "nothing happened".
 
-In a factory run the crawl follows the checks of every bucket with `E2E: yes` or a `Design:` line, when `tests.e2e`
+In a factory run the crawl follows the checks of every bucket with `E2E: yes`, a `Design:` line or a `Figma:` link, when `tests.e2e`
 is `browser` and the project has a `playwright.config`. One extra run before the first such bucket records what is
 already there. Findings that are new with the bucket go to one fixer round; the reviewer and the pull request get the
-list. Findings never stop the run. Each run takes as long as the crawl does: it probes every control (up to 60 per screen) of up to 20 routes at three widths, each control in two fresh browser contexts, so a small app took about 20 minutes with a busy machine (an estimate of about 9 minutes on a 48-screen app was not measured). The crawl's own time budget is `crawl.timeBudgetSeconds` (1800), the limit for the whole step is `limits.crawlTimeoutSeconds` (2700), and `"crawl": false` in `.claude/orchestrator.json` switches it off. While it runs, the log says every 5 minutes that it is still running and how long the limit is, and when it ends it says how long it took and where its report is.
+list. Findings never stop the run. A review fix round that is not the last one does not crawl; the crawl runs once the review is clean, or before the last review. Each run takes as long as the crawl does: it probes every control (up to 60 per screen) of up to 20 routes at three widths, each control in two fresh browser contexts, so a small app took about 20 minutes with a busy machine (an estimate of about 9 minutes on a 48-screen app was not measured). The crawl's own time budget is `crawl.timeBudgetSeconds` (1800), the limit for the whole step is `limits.crawlTimeoutSeconds` (2700), and `"crawl": false` in `.claude/orchestrator.json` switches it off. While it runs, the log says every 5 minutes that it is still running and how long the limit is, and when it ends it says how long it took and where its report is.
 
 ## Other AI tools
 
@@ -265,10 +280,12 @@ GitHub pull request per branch, each targeting the branch below it, then links t
 `gh stack link` when the extension is installed (see "Stacked pull requests" above); with
 `factory.pushConfirm` `ask` it first stops with the list, and `--push-approved` continues. `--local` forces a local run.
 For workers on a local model server, start it with `/wk-run-factory-driver-local` instead: it first runs
-`node scripts/local-llm-check.mjs`, which asks the server for its model list and stops with a plain message if the
-server does not answer or the model is not loaded, and then starts the same script with `--require-local-workers`:
-neither starts while a worker is paid, unless `"allowPaidWorkers"` in `.claude/orchestrator.json` names its role. Who
-builds, reviews and supervises is set with `node scripts/factory-workers.mjs`, which setup runs from your answers
+`node scripts/local-llm-check.mjs --all-local`, which asks the server for its model list and stops with a plain message if
+the server does not answer or the model is not loaded, and then starts the same script with `--all-local`: every step runs
+on the local model, so a paid worker in `.claude/orchestrator.json` (a Claude reviewer, say) is replaced by the local
+builder's for that run, and the file is not changed. To pay for some of the steps, use `/wk-run-factory-driver`, which
+follows the file as written. (`--require-local-workers` instead refuses to start while a worker is paid, unless
+`"allowPaidWorkers"` names its role.) Who builds, reviews and supervises is set with `node scripts/factory-workers.mjs`, which setup runs from your answers
 (Claude Code or OpenCode; other tools are written by hand and are untested). A local OpenCode builder or fixer gets no
 subagents unless its worker says `"subagents": true`: the subagents of one worker share the model server's one memory pool,
 and several at once made it drop requests and read the whole prompt again.
@@ -296,7 +313,7 @@ The checks of a bucket are the commands in the Commands block of AGENTS.md plus 
 type check, test or build script the block leaves out, and every `check:*` script (not one that fixes or watches).
 The plan does not have to name them. They run once before anything is built; a command that does not exist stops the run
 right there. Claude workers are allowed to run them, with any package manager. Commands in
-backticks on a bucket's "Verify by" line run like the checks, and the rest of that line is the reviewer's checklist;
+backticks on a bucket's "Verify by" line (optional) run like the checks, and the rest of that line is the reviewer's checklist;
 `PLAN.md` is read again before every check, so a command added during the run is run too. With
 `tests.e2e` on, an `E2E: yes` bucket gets the e2e command from AGENTS.md after the checks pass; its screenshots are kept in
 `.claude/factory/shots/<bucket>/` for the reviewer, and a missing browser, emulator or device stops the run with its name.
@@ -382,11 +399,11 @@ steps. What it knows by name:
   lockfiles, `uv.lock`, `poetry.lock`, `Pipfile.lock`, `packages.lock.json`, a `.sln` or `.csproj` (`dotnet restore`) and
   `go.sum`. A project with two stacks gets both. Nothing is installed from a `requirements.txt`, and lockfiles in
   subfolders are not looked for.
-- The screen checks (screenshots, design comparison, interaction crawl) apply only to a bucket with `E2E: yes` or a
-  `Design:` line. The crawl also needs `tests.e2e` set to `browser` and a `playwright.config`; when such a bucket gets no
+- The screen checks (screenshots, design comparison, interaction crawl) apply only to a bucket with `E2E: yes`, a
+  `Design:` line or a `Figma:` link. The crawl also needs `tests.e2e` set to `browser` and a `playwright.config`; when such a bucket gets no
   crawl, the run says why. A bucket without a design line that changed only backend files (tests and text aside) is not
   clicked through again. JavaScript, TypeScript and template files never count as backend only, so give a bucket that
-  changes a server-rendered page through code alone a `Design:` line if it should be crawled.
+  changes a server-rendered page through code alone a `Design:` line or a `Figma:` link if it should be crawled.
 
 ## The diagnoser (script-driven)
 

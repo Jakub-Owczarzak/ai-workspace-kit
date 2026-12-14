@@ -13,7 +13,7 @@ test-first policy (`tests.tdd`) and one hook that protects the proof while work 
 | `bugs` | A bug fix starts with a failing test; new logic may be tested together with the code | `solo` |
 | `on` | New logic is written test-first as well: acceptance criteria become tests before implementation | `team`, `org` |
 
-A single piece of work can opt in even under `bugs`: mark its bucket **`TDD: yes`** in the plan. Choose it
+A single piece of work can opt in even under `bugs`: add **`TDD: yes`** to its bucket in the plan by hand (the planner does not write it). Choose it
 when the acceptance criteria are fixed in the plan and mistakes are costly (an authentication or payment
 package, a library other projects will reuse, a parsing or pricing rule). For layout and exploratory work the
 shape is still unknown, so tests-with-code is the better fit.

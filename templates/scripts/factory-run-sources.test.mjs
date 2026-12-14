@@ -859,7 +859,7 @@ describe('autonomous mode: "autonomy": "full" in .claude/orchestrator.json', () 
     assert.equal(project.calls().filter((call) => call.role === 'builder').length, 2, 'one automatic answer, not more');
     const report = readFileSync(join(project.root, '.claude', 'factory', 'report.md'), 'utf8');
     assert.match(report, /which format do you want\?/);
-    assert.match(report, /\.claude[\\/]factory[\\/]answers[\\/]1\.md/);
+    assert.match(report, /--answer "<your answer>"/);
   });
   it('does not answer for the owner without the setting', async () => {
     const project = makeProject({ names: ['Alpha'], scenario: { '1:builder:1': { handoff: 'blocked' } } });

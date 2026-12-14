@@ -32,7 +32,7 @@ change itself from the diff and the files, not from the handoff's own claims.
 
 ## When the bucket implements a design
 
-If the bucket's plan has a `Design: <folder>` line, or the caller lists design images and screenshots, the images are the
+If the bucket has a `Design:` line or a `Figma:` link, or the caller lists design images and screenshots, the images are the
 design and the written spec (a README, the plan text, a code comment) is only a description of them.
 
 - **Open both images of every pair the caller lists** (the screenshot and the reference of the same viewport and the same

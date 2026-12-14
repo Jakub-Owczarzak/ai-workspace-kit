@@ -12,7 +12,7 @@ A project that declares no source is not affected.
 
 ### 1. A Figma file, read with a token (`scripts/figma-spec.mjs`)
 
-Add one line to the plan's Intent Anchor:
+A `Figma:` link in a bucket is enough. To name the nodes yourself, add one line to the plan's Intent Anchor:
 
 ```
 - Sources: figma <fileKey> nodes 89:23016, 0:1
@@ -81,8 +81,8 @@ cost. Not measured on a real run.
 
 **Only the design a bucket uses (`Design nodes:`).** By default every worker prompt of every bucket lists all of
 `design/figma-spec.json` (every text style) and every saved file. A bucket block can say which parts of the design it builds:
-`- Design nodes: <id>, <id>` (ids from the plan's `Sources:` line, or below them; the plan template and the planner skill have the
-line). That bucket's prompts then carry only the text styles used under those nodes (counted under them) and the saved files of
+`- Design nodes: <id>, <id>` (ids from the plan's `Sources:` line or Figma links, or below them; written by hand, the planner does not
+write it). That bucket's prompts then carry only the text styles used under those nodes (counted under them) and the saved files of
 those nodes, with the parts of a listed outline and the calls that name no node (variables). They also name the files left out and
 say they are on disk. Nothing is deleted, so `verify`, other buckets and reuse are not affected. A bucket without the line, or
 with `all`, gets everything, as before. A listed id the saved design does not hold is reported in the run output once per bucket;
@@ -92,7 +92,7 @@ when none of them is saved, the bucket gets everything. List a node that two buc
 folder, and the plan no longer has to bring them. A bucket line `- Design images: 28:11 = mobile-360-dark, 30:275 = mobile-360-light`
 makes the driver, before the bucket starts, export each node as a PNG (Figma's REST image export at scale 1, so the size of the
 frame; no model is involved) into the `Design:` folder under that name. It needs `FIGMA_TOKEN` and the file key of the plan's `Sources:`
-line. An image that is already in the folder is never overwritten, and only the missing ones are requested. Names follow the
+line or Figma links. An image that is already in the folder is never overwritten, and only the missing ones are requested. Names follow the
 design guard's rule (`<device>-<width>-<theme>`, device one of web, desktop, phone, mobile or tablet, with an optional prefix such
 as `sort-`); another name is refused, because the guard would silently ignore it. A node Figma cannot render, a missing token, a
 file key or a folder outside the project stops the run with the fix; the images that worked are saved. The exported files are new
