@@ -12,7 +12,7 @@ import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { isLocalWorker, localRunProblems } from './tool-adapters.mjs';
+import { isLocalWorker, localRunProblems, onLocalWorkers } from './tool-adapters.mjs';
 
 export const DEFAULT_TIMEOUT_SECONDS = 30;
 // The largest context a builder reached in a measured local run was about 204K tokens.
@@ -128,12 +128,14 @@ async function askServer({ baseURL, apiKey }, timeoutSeconds, fetchFn) {
  * The check itself: { ok, problems, notes, serverNotes, servers }. `serverNotes` are the notes about the running server (its
  * context, the free GPU memory): a run prints only these when it checks the server itself at its start.
  */
-export async function checkLocalLlm({ root, timeoutSeconds = DEFAULT_TIMEOUT_SECONDS, minContext = DEFAULT_MIN_CONTEXT, fetchFn = fetch, env = process.env, freeMemory = nvidiaFreeMemory } = {}) {
+export async function checkLocalLlm({ root, timeoutSeconds = DEFAULT_TIMEOUT_SECONDS, minContext = DEFAULT_MIN_CONTEXT, fetchFn = fetch, env = process.env, freeMemory = nvidiaFreeMemory, allLocal = false } = {}) {
   const servers = [];
   const serverNotes = [];
-  const config = readJson(join(root, '.claude', 'orchestrator.json'));
-  if (!config) return { ok: false, problems: ['.claude/orchestrator.json is missing or not valid JSON.'], notes: [], servers };
+  const written = readJson(join(root, '.claude', 'orchestrator.json'));
+  if (!written) return { ok: false, problems: ['.claude/orchestrator.json is missing or not valid JSON.'], notes: [], servers };
+  const { config, moved } = allLocal ? onLocalWorkers(written) : { config: written, moved: [] };
   const { problems, notes } = localRunProblems(config);
+  if (moved.length) notes.push(`This run is all local: ${moved.join(', ')} use${moved.length === 1 ? 's' : ''} the local model instead of the paid worker in .claude/orchestrator.json.`);
   const local = Object.entries(config.workers ?? {}).filter(([, worker]) => isLocalWorker(worker));
 
   const asked = new Map();
@@ -188,6 +190,7 @@ function parseArgs(argv) {
     else if (argv[index] === '--timeout') args.timeoutSeconds = Number(argv[(index += 1)]);
     else if (argv[index] === '--min-context') args.minContext = Number(argv[(index += 1)]);
     else if (argv[index] === '--json') args.json = true;
+    else if (argv[index] === '--all-local') args.allLocal = true;
   }
   return args;
 }

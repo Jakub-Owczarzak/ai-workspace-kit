@@ -19,6 +19,23 @@ export function isLocalWorker(worker) {
 }
 
 /**
+ * The config of a run that stays on this machine (`--all-local`, what the local driver skill starts): every paid worker takes
+ * the local builder's place (or another local worker's), and a paid escalation worker is left out. The file is not changed.
+ * Returns `{ config, moved }`; with no local worker the config stays as it is, and localRunProblems says so.
+ */
+export function onLocalWorkers(config) {
+  const workers = config?.workers ?? {};
+  const isWorker = (worker) => Boolean(worker?.command);
+  const local = [workers.builder, ...Object.values(workers)].find((worker) => isWorker(worker) && isLocalWorker(worker));
+  if (!local) return { config, moved: [] };
+  const moved = Object.keys(workers).filter((role) => isWorker(workers[role]) && !isLocalWorker(workers[role]));
+  const replaced = Object.entries(workers)
+    .filter(([role]) => !(role === 'escalation' && moved.includes(role)))
+    .map(([role, worker]) => [role, moved.includes(role) ? { ...local } : worker]);
+  return { config: { ...config, workers: Object.fromEntries(replaced) }, moved };
+}
+
+/**
  * What stands in the way of a run meant for local models, from `.claude/orchestrator.json`: `{ problems, notes }`. At least
  * one worker must be local, and each paid one is a problem unless its role is named in "allowPaidWorkers" there. A role
  * without a worker of its own uses another one's, so only the configured workers are looked at.

@@ -53,7 +53,7 @@ itself. The profile changes how much is blocked by a machine, not whether a pers
     |             (a tight, small, already-tested change is exempt; plan mode is not offered)
     v
  2 BUILD    AI    router picks the skill; the always-on rules shape the change                  soft
-    |             a bug fix starts with a failing test; new logic is test-first only when a bucket says TDD: yes
+    |             a bug fix starts with a failing test; new logic is test-first only when a bucket has a hand-written TDD: yes
     |       off   test-edit guard: nothing stops an edit to an existing test; the rule says never weaken one
     |       YOU   answer "proceed, adjust or stop?" after each bucket
     v
@@ -215,7 +215,7 @@ The controls, as a table:
 | Always-on rules (readable code, tidy repo, docs fresh, verification) | on | on | on |
 | Test-edit guard in fix mode (`tests.guard`) | off | on | on |
 | Bug fix starts with a failing test | rule | rule | rule |
-| New logic test-first (`tests.tdd`) | `bugs`: only when a bucket says `TDD: yes` | `on`: rule | `on`: rule |
+| New logic test-first (`tests.tdd`) | `bugs`: only when a bucket has a hand-written `TDD: yes` | `on`: rule | `on`: rule |
 | Reviewer before a commit (`review.mode`) | `advisory` | `advisory` | `required` |
 | Push blocked without a clean review record | no (reminder) | no (reminder) | yes |
 | Docs-fresh check at commit (`docs.check`) | `warn` | `warn` | `strict` (blocks) |
@@ -283,7 +283,7 @@ re-read every turn, so even a small change costs real tokens; the measurements a
 
 `tests.e2e` is an option for **every profile, with the factory on or off**: `browser` (Playwright in a headless
 browser) or `native` (**experimental**: Maestro against a simulator or device you supply). It is `off` by default because it needs a
-tool installed in your project; the kit never turns it on. Only buckets the plan marks `E2E: yes` run it. In the
+tool installed in your project; the kit never turns it on. Only buckets marked `E2E: yes` run it (the factory marks one that has a Figma link; a hand-written line wins). In the
 factory, the screenshots go to a separate `factory-screenshots` branch and appear in the PR body under Verification,
 with a plain statement that the images were published, not seen in a browser. Browser e2e is proven; native is
 written from the tool's documentation and **not verified on a device**.
@@ -301,7 +301,7 @@ setup (and you can run the setup again). Each row says what the flow looks like 
 | **Plan mode default**: not chosen at setup (solo) | The terminal session cannot edit until you accept a plan; the only hard stop on planning | Planning is a soft rule the assistant follows. Not read by the VS Code extension in any case | You accept less, the assistant is trusted more |
 | **Router**: `workspace-router` not installed | The assistant reads the skill that fits before it starts | It may work from memory; a skill is used only when you call it or its description matches | You get less consistent use of the other skills |
 | **Test-edit guard**: `tests.guard = off` | During a bug fix an edit to an existing test file is refused | The rule still says never weaken a test, but nothing stops it; you would notice in the diff | Review carries the load |
-| **Test-first**: `tests.tdd` = `off` / `bugs` / `on` | `on`: new logic too is test-first | `bugs`: only bug fixes, and buckets marked `TDD: yes`. `off`: no rule | You decide what counts as proof |
+| **Test-first**: `tests.tdd` = `off` / `bugs` / `on` | `on`: new logic too is test-first | `bugs`: only bug fixes, and buckets with a hand-written `TDD: yes`. `off`: no rule | You decide what counts as proof |
 | **Reviewer and review gate**: `review.mode` | `advisory`: the assistant reviews before every commit; the push hook only reminds. `required`: the push hook refuses without a clean record | `off`: a review happens only when you ask, and the push hook says nothing. **Not installed at all**: no reviewer, no `REVIEW.md`, no record; step 4 disappears and you are the only reader | You |
 | **Commit hook**: not installed | Lint, types and tests run on every commit and block it when they fail | Nothing stops a commit with failing checks; the commit-gate rule tells the assistant to run them (soft). No docs check, no changelog prompt | You |
 | **Docs-fresh check**: `docs.check` = `off` / `warn` / `strict` | `strict` blocks a commit that changes source without the overview; `warn` prints a message | `off`: silent. The docs-fresh rule still asks the assistant to update the overview | You |

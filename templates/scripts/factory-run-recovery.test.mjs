@@ -257,7 +257,7 @@ describe('limits, retries and escalation', () => {
     const write = (data) => writeFileSync(join(base, '.claude', 'orchestrator.json'), JSON.stringify(data));
     const workers = { builder: { command: ['x'], side: 'local' } };
     write({ workers });
-    const defaults = { maxPromptTokens: null, maxAttempts: 2, maxOutputChars: 200000, checkTimeoutSeconds: 600, e2eTimeoutSeconds: 1200, reviewPairsPerCall: null, maxBucketSteps: null, crawlTimeoutSeconds: 2700, e2eWorkers: 2 };
+    const defaults = { maxPromptTokens: null, maxAttempts: 2, maxOutputChars: 200000, checkTimeoutSeconds: 600, e2eTimeoutSeconds: 1200, reviewPairsPerCall: null, maxBucketSteps: null, crawlTimeoutSeconds: 2700, e2eWorkers: 2, handoffQuietSeconds: 300 };
     assert.deepEqual(loadOrchestratorConfig(base).limits, defaults);
     assert.equal(reviewPairsPerCall({ limits: defaults, workers: { reviewer: { side: 'local' } } }), 3);
     assert.equal(reviewPairsPerCall({ limits: defaults, workers: { reviewer: { side: 'paid' } } }), 6);
@@ -330,15 +330,15 @@ describe('recovery: a second run after each kind of stop', () => {
     assert.equal(commits(project).length, 1);
   });
 
-  it('a builder that is blocked: the report says where to write the answer, and a second run gives the answer to the worker', async () => {
+  it('a builder that is blocked: the question is left for the assistant, and the reply reaches the worker', async () => {
     const project = makeProject({ names: ['Alpha'], scenario: { '1:builder:1': { handoff: 'blocked' } } });
     assert.equal((await project.run()).status, 'stopped');
     const report = readFileSync(join(project.root, '.claude', 'factory', 'report.md'), 'utf8');
     assert.match(report, /which format do you want\?/);
-    assert.match(report, /\.claude[\\/]factory[\\/]answers[\\/]1\.md/);
-    mkdirSync(join(project.root, '.claude', 'factory', 'answers'), { recursive: true });
-    writeFileSync(join(project.root, '.claude', 'factory', 'answers', '1.md'), 'Use the JSON format, one file per bucket.\n');
-    const second = await project.run();
+    assert.match(report, /--answer "<your answer>"/);
+    const question = JSON.parse(readFileSync(join(project.root, '.claude', 'factory', 'question.json'), 'utf8'));
+    assert.match(question.questions[0].text, /which format do you want\?/);
+    const second = await project.run({ answers: ['Use the JSON format, one file per bucket.'] });
     assert.equal(second.status, 'done', JSON.stringify(second));
     const prompts = project.calls().filter((call) => call.role === 'builder').map((call) => call.prompt);
     assert.equal(prompts.length, 2);

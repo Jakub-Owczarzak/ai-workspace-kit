@@ -38,6 +38,7 @@ describe('what goes into the carry-forward ledger', () => {
   it('reads the "Not checked" list of each part of a split review, and stops at the next heading', () => {
     const joined = '## Part 1 of 2\n\nNot checked:\n- sound\n\n## Part 2 of 2\n\nCompared:\n- a.png <-> b.png: same\nNot checked: print layout\nLedger:\n- L1: open: still there\nBlocking: 0';
     assert.deepEqual(texts(collectItems(joined)), ['not checked: sound', 'not checked: print layout']);
+    assert.deepEqual(texts(collectItems('Not checked: nothing further for these three pairs.\n\nBlocking: 0')), []);
   });
 });
 
@@ -79,21 +80,23 @@ describe('the ledger over several buckets', () => {
 
   it('with full autonomy keeps old items that are not bugs open by the autonomy rule, and still holds the commit for a bug', () => {
     const state = {};
-    updateLedger(state, { bucket: '1', reviewText: REVIEW, leftBugs: [bug], autonomy: 'full' });
+    updateLedger(state, { bucket: '1', reviewText: REVIEW, leftBugs: [bug], preExisting: ['[pre-existing] `src/old.ts:2` leaks'], autonomy: 'full' });
     updateLedger(state, { bucket: '2', reviewText: quiet, autonomy: 'full' });
     const third = updateLedger(state, { bucket: '3', reviewText: quiet, autonomy: 'full' });
     assert.deepEqual(third.overdue.map((item) => item.kind), ['bug']);
-    assert.ok(third.autoKept.length >= 3, 'the doubts and the "not checked" lines');
+    assert.deepEqual(third.autoKept.map((item) => item.kind), ['pre-existing'], 'doubts and "not checked" lines never hold, so there is nothing to keep');
     assert.ok(third.autoKept.every((item) => item.kind !== 'bug' && item.keptBy === 'autonomy' && item.status === 'open'));
     assert.deepEqual(updateLedger(state, { bucket: '3', reviewText: quiet, autonomy: 'full' }).autoKept, [], 'asked again, nothing is kept twice');
     assert.match(renderLedger(state.ledger), /open \(kept by the autonomy rule: yours to decide at the end\)/);
     assert.ok(carriedLines(state.ledger, ['4']).some((line) => /kept open by the autonomy rule, not answered by anyone/.test(line)));
-    // Without full autonomy all of them hold the commit, as before.
+    // Without full autonomy the old-code finding holds the commit too; what nobody could check never does.
     const off = {};
-    updateLedger(off, { bucket: '1', reviewText: REVIEW, leftBugs: [bug] });
+    updateLedger(off, { bucket: '1', reviewText: REVIEW, leftBugs: [bug], preExisting: ['[pre-existing] `src/old.ts:2` leaks'] });
     updateLedger(off, { bucket: '2', reviewText: quiet });
     const held = updateLedger(off, { bucket: '3', reviewText: quiet });
-    assert.ok(held.overdue.length > 1 && held.autoKept.length === 0);
+    assert.deepEqual(held.overdue.map((item) => item.kind), ['bug', 'pre-existing']);
+    assert.equal(held.autoKept.length, 0);
+    assert.equal(off.ledger.items.filter((item) => item.status === 'open').length, 6, 'the doubts stay listed');
     // The owner can still answer the bug.
     assert.deepEqual(updateLedger(state, { bucket: '3', reviewText: quiet, ownerText: ['L1: accepted'], autonomy: 'full' }).overdue, []);
   });

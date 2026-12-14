@@ -59,8 +59,8 @@
 <text x="741.8" y="397" font-size="12.5" fill="#f0883e">STILL FAILING: keep changing the code, not the test</text>
 <text x="37" y="410" font-size="15" font-weight="700" fill="#e6edf3">What each profile changes</text>
 <rect x="37" y="428" width="38" height="17" rx="8.5" fill="#6e7681"/><text x="56" y="440.2" text-anchor="middle" font-size="10.5" font-weight="700" fill="#ffffff">SOLO</text>
-<text x="87" y="441" font-size="12.5" fill="#9da7b3">tests.tdd = bugs: a bug fix always starts with a failing test. New logic is test-first only in a bucket the plan marks TDD: yes. The guard is</text>
-<text x="87" y="457" font-size="12.5" fill="#9da7b3">off: the rule says never weaken a test, but nothing blocks it.</text>
+<text x="87" y="441" font-size="12.5" fill="#9da7b3">tests.tdd = bugs: a bug fix always starts with a failing test. New logic is test-first only in a bucket with a hand-written TDD: yes. The</text>
+<text x="87" y="457" font-size="12.5" fill="#9da7b3">guard is off: the rule says never weaken a test, but nothing blocks it.</text>
 <rect x="37" y="472" width="38" height="17" rx="8.5" fill="#a371f7"/><text x="56" y="484.2" text-anchor="middle" font-size="10.5" font-weight="700" fill="#ffffff">TEAM</text>
 <text x="87" y="485" font-size="12.5" fill="#9da7b3">tests.tdd = on: bug fixes and all new logic start with a failing test. The guard is on: in fix mode the hook refuses edits to existing test</text>
 <text x="87" y="501" font-size="12.5" fill="#9da7b3">files (HARD).</text>

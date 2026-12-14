@@ -13,45 +13,57 @@ import { ENV, git, makeProject } from '../../test-support/factory-run-fixtures.m
 // The design values the plan names are read from Figma once, before any bucket (scripts/figma-spec.mjs).
 describe('the carry-forward ledger in the factory run', () => {
   const read = (project, ...path) => readFileSync(join(project.root, ...path), 'utf8');
-  const OPEN = { say: 'Not checked: the app on a real phone\n\nBlocking: 0' };
+  const OPEN = { say: 'Other findings\n1. [pre-existing] `check.mjs:1` the app on a real phone\n\nBlocking: 0' };
+  const UNCHECKED = { say: 'Not checked: the app on a real phone\n\nBlocking: 0' };
   const env = { ...ENV, REVIEW_MODE: 'advisory' };
+
+  it('never holds a commit for what nobody could check: it stays listed', async () => {
+    const project = makeProject({ names: ['Alpha', 'Beta', 'Gamma'], review: {}, scenario: { '1:reviewer': UNCHECKED }, settings: { autonomy: 'off' } });
+    const result = await project.run({ env });
+    assert.equal(result.status, 'done', project.output.join('\n'));
+    assert.match(read(project, '.claude', 'factory', 'ledger.md'), /\| L1 \| 1 \| not checked \| open \|/);
+    assert.match(read(project, '.claude', 'factory', 'pr-3.md'), /Carried forward L1 \(bucket 1, not checked\)/);
+  });
 
   it('gives an open item to the next reviewer, and holds the third bucket until the owner answers it', async () => {
     const project = makeProject({ names: ['Alpha', 'Beta', 'Gamma'], review: {}, scenario: { '1:reviewer': OPEN }, settings: { autonomy: 'off' } });
     const held = await project.run({ env });
     assert.equal(held.status, 'stopped', project.output.join('\n'));
     assert.match(held.reason, /^Bucket 3: .*older than one bucket.*only you/);
-    assert.match(read(project, '.claude', 'factory', 'report.md'), /If you are an AI agent .*Do not write the answers file/s);
+    assert.match(read(project, '.claude', 'factory', 'report.md'), /If you are an AI agent .*ask the user now .*Never choose for them/s);
+    const question = JSON.parse(read(project, '.claude', 'factory', 'question.json'));
+    assert.deepEqual(question.questions.map((one) => one.options), [['L1: keep open', 'L1: accepted']]);
     const prompt = project.calls().find((call) => call.role === 'reviewer' && String(call.bucket) === '2').prompt;
-    assert.match(prompt, /L1 \(bucket 1, not checked\): the app on a real phone/);
-    assert.match(read(project, '.claude', 'factory', 'pr-2.md'), /Carried forward L1 \(bucket 1, not checked\)/);
-    assert.match(read(project, '.claude', 'factory', 'ledger.md'), /\| L1 \| 1 \| not checked \| open \|/);
+    assert.match(prompt, /L1 \(bucket 1, pre-existing\): .*the app on a real phone/);
+    assert.match(read(project, '.claude', 'factory', 'pr-2.md'), /Carried forward L1 \(bucket 1, pre-existing\)/);
+    assert.match(read(project, '.claude', 'factory', 'ledger.md'), /\| L1 \| 1 \| pre-existing \| open \|/);
     const report = read(project, '.claude', 'factory', 'report.md');
     assert.match(report, /L1: accepted/);
-    assert.match(report, /answers\/3\.md/);
+    assert.match(report, /--answer "L1: keep open"/);
     assert.match(report, /Open ledger items/);
     assert.equal(git(project.root, 'log', '--format=%s', '-1'), 'Beta (factory bucket 2)', 'the third bucket was not committed');
 
-    mkdirSync(join(project.root, '.claude', 'factory', 'answers'), { recursive: true });
-    writeFileSync(join(project.root, '.claude', 'factory', 'answers', '3.md'), 'L1: accepted\n');
-    const done = await project.run({ env });
+    // The reply given in the assistant's chat comes back as --answer: nobody writes a file by hand.
+    const done = await project.run({ env, answers: ['L1: accepted'] });
     assert.equal(done.status, 'done', project.output.join('\n'));
+    assert.equal(read(project, '.claude', 'factory', 'answers', '3.md'), 'L1: accepted\n');
+    assert.equal(existsSync(join(project.root, '.claude', 'factory', 'question.json')), false);
     assert.equal(git(project.root, 'log', '--format=%s', '-1'), 'Gamma (factory bucket 3)');
-    assert.match(read(project, '.claude', 'factory', 'ledger.md'), /\| L1 \| 1 \| not checked \| accepted \(by an answers file\) \|/);
+    assert.match(read(project, '.claude', 'factory', 'ledger.md'), /\| L1 \| 1 \| pre-existing \| accepted \(by an answers file\) \|/);
   });
 
-  it('with full autonomy keeps an old "not checked" item open and lists it, instead of waiting for an answer', async () => {
+  it('with full autonomy keeps an old finding in old code open and lists it, instead of waiting for an answer', async () => {
     const project = makeProject({ names: ['Alpha', 'Beta', 'Gamma'], review: {}, scenario: { '1:reviewer': OPEN }, settings: { autonomy: 'full' } });
     const result = await project.run({ env });
     assert.equal(result.status, 'done', project.output.join('\n'));
     assert.equal(git(project.root, 'log', '--format=%s', '-1'), 'Gamma (factory bucket 3)');
     assert.match(project.output.join('\n'), /Bucket 3: 1 older open item\(s\) are kept open by the autonomy rule, not answered by anyone/);
-    assert.match(read(project, '.claude', 'factory', 'ledger.md'), /\| L1 \| 1 \| not checked \| open \(kept by the autonomy rule: yours to decide at the end\) \|/);
+    assert.match(read(project, '.claude', 'factory', 'ledger.md'), /\| L1 \| 1 \| pre-existing \| open \(kept by the autonomy rule: yours to decide at the end\) \|/);
     assert.match(read(project, '.claude', 'factory', 'pr-3.md'), /Carried forward L1 .*kept open by the autonomy rule/);
   });
 
   it('lets the run go on when the next reviewer closes the item', async () => {
-    const project = makeProject({ names: ['Alpha', 'Beta', 'Gamma'], review: {}, scenario: { '1:reviewer': OPEN, '2:reviewer': { say: 'Ledger\n- L1: closed: checked on the phone\n\nBlocking: 0' } } });
+    const project = makeProject({ names: ['Alpha', 'Beta', 'Gamma'], review: {}, scenario: { '1:reviewer': UNCHECKED, '2:reviewer': { say: 'Ledger\n- L1: closed: checked on the phone\n\nBlocking: 0' } } });
     const result = await project.run({ env });
     assert.equal(result.status, 'done', project.output.join('\n'));
     assert.match(read(project, '.claude', 'factory', 'ledger.md'), /\| L1 \| 1 \| not checked \| closed in bucket 2 \|/);
@@ -383,8 +395,8 @@ process.exit(fs.existsSync('.claude/factory/CRAWL_FAILS') ? 1 : 0);
 `;
   const ENVIRONMENT = { ...ENV, TEST_E2E: 'browser', REVIEW_MODE: 'advisory' };
 
-  function crawlProject({ names = ['Alpha'], e2e = true, settings = {} } = {}) {
-    const project = makeProject({ names, review: {}, settings });
+  function crawlProject({ names = ['Alpha'], e2e = true, settings = {}, scenario = {} } = {}) {
+    const project = makeProject({ names, review: {}, settings, scenario });
     const write = (path, text) => {
       mkdirSync(join(project.root, path, '..'), { recursive: true });
       writeFileSync(join(project.root, path), text);
@@ -421,6 +433,18 @@ process.exit(fs.existsSync('.claude/factory/CRAWL_FAILS') ? 1 : 0);
     assert.match(reviewer.prompt, /New with this bucket:[\s\S]*"Fresh"[\s\S]*Already there before it:[\s\S]*"Old"/);
     assert.match(project.prText(1), /Interaction crawl[\s\S]*"Fresh"/);
     assert.equal(existsSync(join(project.root, '.factory-crawl')), false);
+  });
+
+  it('does not crawl on a review fix round, and crawls once the review is clean', async () => {
+    const blocking = { say: 'Plan used: yes\n\n1. [bug] something is wrong\n\nBlocking: 1' };
+    const project = crawlProject({ scenario: { '1:reviewer:1': blocking, '1:reviewer:2': blocking } });
+    const result = await project.run({ env: ENVIRONMENT });
+    assert.equal(result.status, 'done', JSON.stringify(result));
+    assert.equal(project.runs(), 4, 'before the bucket, after it, after the crawl fix, and after the clean review');
+    const reviews = of(project, 'reviewer');
+    assert.equal(reviews.length, 3);
+    assert.doesNotMatch(reviews[2].prompt, /New with this bucket/);
+    assert.match(project.output.join('\n'), /the interaction crawl waits until the review is clean/);
   });
 
   it('does not send a finding of an earlier bucket to a later one again', async () => {

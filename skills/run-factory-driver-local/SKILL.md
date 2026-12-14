@@ -12,7 +12,8 @@ server is up. The script builds each pending bucket with a worker it starts in a
 checks, has a reviewer worker look at the staged change, sends findings to a fixer, commits, writes the pull request
 text, and in `pr` mode pushes and opens the pull requests. Your job is small: check that it can start, start it, wait,
 pass on the one question it may ask (a yes to push), and tell the user plainly what happened. Keep your own context
-small; do not read the plan, the code or the workers' prompts.
+small; do not read the plan, the code or the workers' prompts. Besides the push, a stop may leave a question for the
+user (section 2): you ask it in the chat.
 
 The user started this by hand, and that is the approval to run the plan in `PLAN.md`. Do not ask again, except for a
 push when the script asks for it.
@@ -29,23 +30,25 @@ say so.**
    - `local`: the branches are built and committed here; nothing is pushed.
    - `pr`: after the builds the script pushes the branches and opens one pull request per branch on GitHub (GitLab is
      not supported by the script yet). It never merges. If the user asked for a local run, add `--local`.
-3. **Check the workers and the model server:** run `node scripts/local-llm-check.mjs`.
+3. **Check the workers and the model server:** run `node scripts/local-llm-check.mjs --all-local`. This run is all
+   local: a paid worker in the config is replaced by the local model for this run only, so nothing costs money and there
+   is nothing to ask about it.
    - Exit 0 and a line "The local model server is ready.": go on. Show the user any `note:` lines word for word.
    - Exit 1: show the `problem:` lines word for word and stop. Say plainly what the user must do (start the server,
      load the model, fix the address, or set local workers with `node scripts/factory-workers.mjs`), and that you start
      the run once they say it is ready. Do not start or load the server yourself, and do not change the config.
-   - "no worker is local" or "worker is paid" means this run would cost money. It is a problem, never a detail to go
-     past: do not start the run, and do not add "allowPaidWorkers" yourself.
+   - "no worker ... is local" means there is no local model to run on: do not start the run. If the user wants a mix of
+     local and paid workers, that is `/wk-run-factory-driver`, which follows the config as written.
 
 ## 2. Start it and wait
 
 Run, from the project root (create `.claude/factory/` first if it does not exist):
 
 ```
-node scripts/factory-run.mjs --require-local-workers > .claude/factory/driver-output.txt 2>&1
+node scripts/factory-run.mjs --all-local > .claude/factory/driver-output.txt 2>&1
 ```
 
-Keep `--require-local-workers` on every start of this run: the script then refuses to start while a worker is paid.
+Keep `--all-local` on every start of this run: without it the script follows the config, paid workers included.
 
 A run takes minutes per bucket, often longer than one shell call may last. If your tool can run a command in the
 background and tell you when it ends (Claude Code: `run_in_background`), do that and wait for the notice; do not poll
@@ -56,7 +59,15 @@ already working in this folder" only when one is, and takes over what a dead one
 list and never stop another process: a `factory-run.mjs` you see there may be another project's run.
 
 Running it again after a stop continues where it stopped; it never redoes a committed bucket. Do not start it a second
-time on your own, with one exception:
+time on your own, with two exceptions:
+
+**A question for the user.** When the run stops and `.claude/factory/question.json` exists, ask the user each of its
+questions now, in the chat, with your question tool; where you have none, write the question and its choices and wait
+for the reply. Say in plain words what each one is about (the item's text, what each choice does, which you would pick
+and why); never tell the user to create or edit a file. Then start the script again (keeping
+`--all-local`) with one `--answer "<reply>"` for each question they answered: where a question lists
+`options`, pass the option they chose as written; otherwise pass their words. Pass nothing they did not say. With no
+reply, do not start it.
 
 **The yes to push.** When the run stops with "Waiting for your yes to push" (`factory.pushConfirm` is `ask`), show the
 user the list of branches from `.claude/factory/report.md` and ask plainly whether to push them (and open the pull
@@ -119,9 +130,9 @@ Show the block, and on the user's yes start the script. Do not fix the code your
 - Never push, open a pull request, merge, deploy, switch branches or reset anything yourself. Never add
   `--push-approved` without the user's clear yes in this conversation.
 - Never change `.claude/orchestrator.json`, `.claude/workflow.json` or a worker's budget to make a run go through.
-- Never write a file in `.claude/factory/answers/`, and never answer a ledger item, a design question or any other stop
-  that says only the owner can go on. The script cannot tell who wrote the file, so an answer written by an agent
-  looks like the owner's. On such a stop show the user its lines word for word and wait for their reply in this
-  conversation; do not start the script again before it, not even in a scheduled check.
+- Never answer a ledger item, a builder's question, a design question or any other stop that says only the owner can go
+  on, and never write a file in `.claude/factory/answers/` yourself. The script cannot tell who decided, so an answer
+  of yours looks like the owner's. `--answer` carries only what the user replied to that question in this conversation;
+  before their reply do not start the script again, not even in a scheduled check.
 - Never start or load the model server yourself, and never start `/wk-run-factory` or `/wk-run-factory-driver` on your
   own after this run.

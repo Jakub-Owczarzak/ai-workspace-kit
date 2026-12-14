@@ -62,7 +62,7 @@ import { copyFileSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync,
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { loadWorkflowConfig } from './workflow-config.mjs';
-import { copiedScreenshots, parseDesignLine } from './design-guard.mjs';
+import { copiedScreenshots, listImages, parseDesignLine } from './design-guard.mjs';
 
 const FACTORY_DIR = join('.claude', 'factory');
 
@@ -673,6 +673,15 @@ export function readState(root) {
   }
 }
 
+/** The files that were untracked when the driver's run started, or null when the state does not say. */
+function untrackedAtStart(root) {
+  try {
+    return JSON.parse(readFileSync(join(root, FACTORY_DIR, 'driver-state.json'), 'utf8'))?.untrackedAtStart ?? null;
+  } catch {
+    return null;
+  }
+}
+
 /** The branches of buckets the driver started and did not finish: branch -> bucket id. A missing or broken driver state means none. */
 export function unfinishedBranches(root) {
   const found = new Map();
@@ -922,10 +931,15 @@ export function preflight(root, { env = process.env, run, complete = (text) => t
   const local = outside.filter((line) => line.startsWith(' ') && ignoredTracked.has(line.slice(3).trim()));
   const foreign = outside.filter((line) => !line.startsWith('??') && !local.includes(line)).map((line) => line.slice(3).trim());
   if (local.length) notes.push(`Changed files that git tracks although .gitignore lists them: ${local.map((line) => line.slice(3).trim()).join(', ')}. They are not committed.`);
-  const strays = outside.filter((line) => line.startsWith('??')).map((line) => line.slice(3).trim());
   // A run that stopped inside a bucket leaves that bucket's files in the tree (staged or not); on that bucket's own branch they are
   // its work, and the run resumes it. Without this, every restart in the middle of a bucket stopped here (run 13, bucket 5).
   const resuming = result.branch ? unfinishedBranches(root).get(result.branch) : null;
+  // On a resume, only what was untracked when the run started is a stray: a file made since is the bucket's and is committed.
+  const atStart = resuming ? untrackedAtStart(root) : null;
+  const strays = outside
+    .filter((line) => line.startsWith('??'))
+    .map((line) => line.slice(3).trim())
+    .filter((path) => !atStart || atStart.some((file) => file === path || (path.endsWith('/') && file.startsWith(path))));
   if (foreign.length && resuming) {
     notes.push(`Bucket ${resuming} stopped before it was committed: its ${foreign.length} uncommitted file${foreign.length === 1 ? '' : 's'} on ${result.branch} are kept and the run resumes it.`);
   } else if (foreign.length) {
@@ -1610,7 +1624,8 @@ export function linkAndVerify({ host, start, branches, numbers }) {
     const outside = numbers.filter((number, index) => stacks[index] === null || stacks[index] !== stacks.find((value) => value !== null));
     why = link.status === 0
       ? `GitHub does not show them in one stack after gh stack link (${outside.map((number) => `#${number}`).join(', ')})`
-      : `gh stack link failed (${`${link.stderr ?? ''}${link.stdout ?? ''}`.trim().split(/\r?\n/)[0] || `exit ${link.status}`})`;
+      // gh says what it is doing first and why it failed last, so the first line alone explains nothing.
+      : `gh stack link failed (${`${link.stderr ?? ''}${link.stdout ?? ''}`.trim().split(/\r?\n/).filter(Boolean).slice(-4).join(' | ').slice(0, 500) || `exit ${link.status}`})`;
   }
   return { linked: false, why };
 }
@@ -1652,12 +1667,45 @@ export function stackLink({ start, branches = [], host, writeBody }) {
   return { linked: false, layers: shown, notes, byHand };
 }
 
-function main(argv) {
+/**
+ * The technical lines of a plain plan, filled in as the driver does, for a run that calls these commands itself
+ * (/wk-run-factory). Only the script-driven package installs plan-complete.mjs; without it the plan stays as written.
+ * Loaded when asked: both files import this one.
+ */
+async function planCompleter(root) {
+  let completePlan;
+  let readSavedSpec;
+  try {
+    ({ completePlan } = await import('./plan-complete.mjs'));
+    ({ readSavedSpec } = await import('./figma-spec.mjs'));
+  } catch {
+    return { complete: (text) => text, notes: [] };
+  }
+  const notes = [];
+  const canCompare = () => {
+    try {
+      return loadWorkflowConfig(root).controls['tests.e2e'].value !== 'off' && Boolean(e2eCommand(readFileSync(join(root, 'AGENTS.md'), 'utf8')));
+    } catch {
+      return false; // No AGENTS.md: no e2e command.
+    }
+  };
+  // The preflight completes the plan twice; each note is said once.
+  const complete = (text, options = {}) => {
+    const completed = completePlan(text, { spec: readSavedSpec(root), canCompare: options.canCompare ?? canCompare(), hasImages: (folder) => listImages(join(root, folder)).length > 0 });
+    for (const note of completed.notes) if (!notes.includes(note)) notes.push(note);
+    return completed.planText;
+  };
+  return { complete, notes };
+}
+
+async function main(argv) {
   const options = parseArguments(argv);
   options.root = canonicalRoot(options.root);
   switch (options.command) {
     case 'preflight': {
-      const result = preflight(options.root);
+      const { complete, notes } = await planCompleter(options.root);
+      const result = preflight(options.root, { complete });
+      result.notes.push(...notes);
       console.log(options.json ? JSON.stringify(result, null, 2) : explainPreflight(result));
       return result.ok ? 0 : 1;
     }
@@ -1822,7 +1870,7 @@ function main(argv) {
         console.error('cannot read PLAN.md');
         return 1;
       }
-      console.log(planExcerpt(plan, options.bucket ?? null));
+      console.log(planExcerpt((await planCompleter(options.root)).complete(plan), options.bucket ?? null));
       return 0;
     }
     case 'handoff-check': {
@@ -1928,5 +1976,7 @@ function startedDirectly() {
 if (process.argv[1] && startedDirectly()) {
   // Not process.exit(): straight after a large console.log (plan-excerpt prints a whole plan) it can drop the part of the
   // output still queued when stdout is a pipe, as seen on macOS. Nothing keeps the process alive, so it ends by itself.
-  process.exitCode = main(process.argv.slice(2));
+  main(process.argv.slice(2)).then((code) => {
+    process.exitCode = code;
+  });
 }

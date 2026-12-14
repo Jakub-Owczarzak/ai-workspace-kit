@@ -9,7 +9,7 @@ import { dirname, join } from 'node:path';
 import { describe, it } from 'node:test';
 import {
   intentAnchorText, prFacts, changelogBump, cleanStartFor, handoffSection, loadOrchestratorConfig, missingPlatform,
-  parseArgs, verifyBy, blockerKey, supervisorSettings, takeSupervisorNote,
+  parseArgs, verifyBy, blockerKey, supervisorSettings, takeSupervisorNote, redCheck,
 } from './factory-run.mjs';
 import { canonicalRoot } from './factory-guard.mjs';
 import { ENV, roots, git, makeProject } from '../../test-support/factory-run-fixtures.mjs';
@@ -149,6 +149,35 @@ describe('a worker time-out ends the whole process tree', () => {
     }
   });
 
+  it('goes on when a worker ends but its background process still holds the output, and ends that process', async () => {
+    const project = makeProject({ names: ['Alpha'], scenario: { '1:builder': { spawnChild: true, leaveRunning: true, sleepMs: 6000 } }, worker: { timeoutSeconds: 120 }, settings: { limits: { handoffQuietSeconds: 6 } } });
+    const started = Date.now();
+    const result = await project.run();
+    const child = pidIn(project, 'child.pid');
+    try {
+      assert.equal(result.status, 'done', project.output.join('\n'));
+      assert.ok(await gone(child), 'what the worker left running is gone');
+      assert.ok(Date.now() - started < 25000, 'the run did not wait for it');
+      assert.match(project.output.join('\n'), /ended what the builder worker left running: .*node/i);
+    } finally {
+      stopProcess(child);
+    }
+  });
+
+  it('ends a worker that wrote its handoff and then stays silent without ending', async () => {
+    const project = makeProject({ names: ['Alpha'], scenario: { '1:builder': { spawnChild: true, sleepAfter: 90000 } }, worker: { timeoutSeconds: 120 }, settings: { limits: { handoffQuietSeconds: 3 } } });
+    const started = Date.now();
+    const result = await project.run();
+    const child = pidIn(project, 'child.pid');
+    try {
+      assert.equal(result.status, 'done', project.output.join('\n'));
+      assert.ok(await gone(child), 'what the worker left running is gone');
+      assert.ok(Date.now() - started < 60000, 'the run did not wait for the time limit');
+    } finally {
+      stopProcess(child);
+    }
+  });
+
   it('frees a listed port from a process left behind by the worker', async () => {
     const port = await freePort();
     const project = makeProject({ names: ['Alpha'], scenario: { '1:builder': { orphanServer: port, sleepMs: 60000 } }, worker: { timeoutSeconds: 6 }, settings: { ports: [port] } });
@@ -181,6 +210,36 @@ describe('a worker time-out ends the whole process tree', () => {
   it('refuses a port list that is not a list of port numbers', () => {
     const project = makeProject({ settings: { ports: ['4174'] } });
     assert.match(loadOrchestratorConfig(project.root).problems.join('\n'), /"ports" must be/);
+  });
+});
+
+describe('the red check of a test-first bucket', () => {
+  // The "test command" here passes on a project without the test, and runs the test when there is one.
+  const RUN = "const fs = require('node:fs'); if (fs.existsSync('tests/wanted.txt') && !fs.existsSync(fs.readFileSync('tests/wanted.txt', 'utf8').trim())) process.exit(1);";
+  const check = async (wanted, command = 'node run.cjs') => {
+    const project = makeProject({ names: ['Alpha'] });
+    writeFileSync(join(project.root, 'run.cjs'), RUN);
+    git(project.root, 'add', '-A');
+    git(project.root, 'commit', '-q', '-m', 'runner');
+    mkdirSync(join(project.root, 'tests'), { recursive: true });
+    writeFileSync(join(project.root, 'tests', 'wanted.txt'), wanted);
+    writeFileSync(join(project.root, 'new.txt'), 'the change');
+    const result = await redCheck({ root: project.root, base: git(project.root, 'rev-parse', 'HEAD'), files: ['tests/wanted.txt'], command, timeoutSeconds: 30 });
+    assert.equal(git(project.root, 'worktree', 'list').split('\n').length, 1, 'the copy is gone');
+    assert.ok(existsSync(join(project.root, 'new.txt')), 'the working tree is not touched');
+    return result;
+  };
+
+  it('is red when the new test fails on the old code', async () => {
+    assert.equal((await check('new.txt')).state, 'red');
+  });
+
+  it('is green when the new test passes on the old code too', async () => {
+    assert.equal((await check('check.mjs')).state, 'green');
+  });
+
+  it('claims nothing when the old code fails without the new test', async () => {
+    assert.equal((await check('new.txt', 'node missing.cjs')).state, 'unknown');
   });
 });
 
@@ -503,6 +562,10 @@ describe('a run with fake workers', () => {
     assert.ok(facts.gaps.some((line) => /did not touch \(not fixed\): \[bug\] `old\.js:2`/.test(line)));
     assert.ok(facts.gaps.includes('`npm run build` already failed before this change (exit 1): Error: no dist.'));
     assert.ok(facts.verification.some((line) => /Reviewed by a separate claude worker/.test(line)));
+    // A review in two parts: the second part is not one long "Not checked" list.
+    writeFileSync(findings, '## Part 1 of 2\n\nNot checked:\n- the phone\n\n## Part 2 of 2\n\nBlocking findings\nNone.\n\nCompared:\n- a.png <-> b.png: same\n\nBlocking: 0\n');
+    const split = prFacts({ root, state, ids: ['1'], baseline: { commands: {} } }).gaps.filter((line) => line.startsWith('Not checked'));
+    assert.deepEqual(split, ['Not checked by the reviewer: the phone']);
   });
 });
 

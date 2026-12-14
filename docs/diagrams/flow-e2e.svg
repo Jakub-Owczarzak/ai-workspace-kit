@@ -4,13 +4,13 @@
 <rect x="1" y="1" width="1198" height="718" rx="16" fill="#0d1117" stroke="#3d444d" stroke-width="2"/>
 <text x="37" y="48" font-size="24" font-weight="700" fill="#e6edf3">E2E tests and screenshots: an option for every profile</text>
 <text x="37" y="72" font-size="14" fill="#9da7b3">Set tests.e2e to browser or native. It works with the factory on or off. Only buckets marked "E2E: yes" run it.</text>
-<text x="137" y="125" text-anchor="middle" font-size="12" fill="#9da7b3">the plan marks the buckets</text>
-<text x="137" y="140" text-anchor="middle" font-size="12" fill="#9da7b3">that change what a user</text>
-<text x="137" y="155" text-anchor="middle" font-size="12" fill="#9da7b3">sees. The preflight reads</text>
-<text x="137" y="170" text-anchor="middle" font-size="12" fill="#9da7b3">the mark</text>
+<text x="137" y="125" text-anchor="middle" font-size="12" fill="#9da7b3">a Figma link makes the</text>
+<text x="137" y="140" text-anchor="middle" font-size="12" fill="#9da7b3">factory mark the bucket; a</text>
+<text x="137" y="155" text-anchor="middle" font-size="12" fill="#9da7b3">line you write wins. The</text>
+<text x="137" y="170" text-anchor="middle" font-size="12" fill="#9da7b3">preflight reads it</text>
 <rect x="62" y="196" width="150" height="84" rx="12" fill="#161b22" stroke="#3d444d" stroke-width="1.4"/>
 <text x="137" y="234" text-anchor="middle" font-size="16" font-weight="700" fill="#e6edf3">Mark</text>
-<text x="137" y="252" text-anchor="middle" font-size="12" fill="#9da7b3">E2E: yes in the plan</text>
+<text x="137" y="252" text-anchor="middle" font-size="12" fill="#9da7b3">E2E: yes bucket</text>
 <rect x="70" y="187" width="32" height="17" rx="8.5" fill="#e3b341"/><text x="86" y="199.2" text-anchor="middle" font-size="10.5" font-weight="700" fill="#0d1117">YOU</text>
 <rect x="107" y="187" width="25" height="17" rx="8.5" fill="#58a6ff"/><text x="119.5" y="199.2" text-anchor="middle" font-size="10.5" font-weight="700" fill="#0d1117">AI</text>
 <line x1="215" y1="238" x2="247.6" y2="238" stroke="#9da7b3" stroke-width="1.6" marker-end="url(#arrow)"/>

@@ -94,6 +94,11 @@ function completeBlock(block, { spec, canCompare, hasImages }, notes) {
   if (!design && (images.length || exported.length)) added.push(`- Design: design/${slug(name || `bucket-${id}`)}`);
   if (exported.length) added.push(`- Design images: ${exported.map((image) => `${image.node} = ${image.name}`).join(', ')}`);
   if (!design && !added.length) {
+    // Before the design is read (the preflight of a first start) its screens are still wanted; the images are named later.
+    if (!spec) {
+      say('the design is not saved yet, so its reference images are not named ("node scripts/factory-run.mjs --sources-only" saves it).');
+      return e2e ? lines : [lines[0], '- E2E: yes', ...lines.slice(1)];
+    }
     say('its Figma link points at nothing the size of a screen, so no reference image is made; the builder still gets the design values.');
     return lines;
   }

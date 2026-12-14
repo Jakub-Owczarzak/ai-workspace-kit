@@ -20,6 +20,9 @@ skill on their own from its description, and this one pushes code.
 
 A fresh worktree of the repository does not have the git-ignored `AGENTS.md` (the commands and the e2e line): run
 `node scripts/factory-guard.mjs borrow-local-files` first, it copies it from another worktree of the same repository.
+When a bucket in `PLAN.md` has a `Figma:` link and `scripts/factory-run.mjs` is installed, run
+`node scripts/factory-run.mjs --sources-only` first: it saves the design, and `preflight` and `plan-excerpt` then fill in
+the bucket's E2E and Design lines. If it stops, show why and stop.
 Then run `node scripts/factory-guard.mjs preflight --json` once, in the same turn as `plan-excerpt` and the reads below (do not
 run the plain form as well: the JSON holds the same `problems` and `notes`).
 
@@ -111,25 +114,25 @@ The preflight lists the buckets still to build. For each one:
    bucket marked `E2E: yes` when `tests.e2e` is not `off`). It runs the handoff check and the project's lint, type check,
    test and build commands of `AGENTS.md`, prints each exit code, and keeps what really ran in
    `.claude/factory/evidence/<id>.md`. Do not trust the builder's report and do not run those commands one by one yourself:
-   a result that is not in the evidence file was not verified. Run the bucket's "Verify by" too, when it names more. A command
+   a result that is not in the evidence file was not verified. Run the commands on the bucket's "Verify by" line too, when it has one. A command
    that failed at the baseline and fails again is shown as "as before the run" and does not fail the verification. If it
    exits 1, give the real failing output to a new builder run (same handoff path) and verify again, at most 3 times per
    bucket, then stop (section 4).
-   - **E2E, only for a bucket whose `e2e` flag is true** (marked `E2E: yes`) **and `tests.e2e` is not `off`.** The
+   - **E2E, only for a bucket whose `e2e` flag is true** (marked `E2E: yes`, by hand or by the scripts from a Figma link) **and `tests.e2e` is not `off`.** The
      builder was given the e2e command and wrote the e2e tests with the bucket. `verify --e2e` removes the old PNGs in
      `e2e-out/`, runs the `e2eCommand` from the project root, and after a passing run copies the new PNGs into
      `.claude/factory/shots/<id>/` (git-ignored), so a later bucket cannot overwrite them. When the screenshots matter, open
      one or two and check they show what the bucket promised. If it fails, handle it like any failure above (a new builder
      run, at most 3 times). If the platform is missing (no browser, no emulator, no device), stop (section 4) and name what
      is missing; never go on without it. A bucket that is not marked `E2E: yes` runs no e2e tests and takes no screenshots.
-   - **A bucket with a `Design: <folder>` line** implements a design. Every screenshot must be checked against the
+   - **A bucket with a `Design: <folder>` line** implements a design (`plan-excerpt` shows the line the scripts make from a bucket's `Figma:` link). Every screenshot must be checked against the
      reference of its own viewport and theme (`web-1440-light.png` with `home-web-1440-light.png`): see the design check
      in step 5. If the bucket has a `Design images: <node> = <name>, ...` line, run
      `node scripts/figma-spec.mjs design-images --bucket <id>` first, before you look at the folder: it exports the reference
      images from Figma with no model in the loop (needs `FIGMA_TOKEN`; an image already there is kept) and the pull request
      of the bucket carries them. If that command exits 1, or the folder has no reference images and the bucket has no such line,
      or the bucket made no screenshots, stop (section 4).
-   - **A plan with `- Sources: figma <fileKey> nodes <ids>`, or a project with `.claude/sources.json`,** names a design the
+   - **A plan with a `Figma:` link or a `- Sources: figma <fileKey> nodes <ids>` line, or a project with `.claude/sources.json`,** names a design the
      numbers of which must not pass through anyone's words, yours included. Before the first bucket run
      `node scripts/factory-run.mjs --sources-only`. It reads the sources with no model in the loop (the Figma REST API with
      the `FIGMA_TOKEN` environment variable, and the MCP calls of `.claude/sources.json` through a short worker of

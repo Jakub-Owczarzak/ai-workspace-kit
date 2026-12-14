@@ -20,8 +20,8 @@
 <text x="260.2857142857143" y="110" text-anchor="middle" font-size="12" fill="#9da7b3">a bug fix starts</text>
 <text x="260.2857142857143" y="125" text-anchor="middle" font-size="12" fill="#9da7b3">with a failing test,</text>
 <text x="260.2857142857143" y="140" text-anchor="middle" font-size="12" fill="#9da7b3">shown failing. New</text>
-<text x="260.2857142857143" y="155" text-anchor="middle" font-size="12" fill="#9da7b3">logic only if the</text>
-<text x="260.2857142857143" y="170" text-anchor="middle" font-size="12" fill="#9da7b3">bucket says TDD: yes</text>
+<text x="260.2857142857143" y="155" text-anchor="middle" font-size="12" fill="#9da7b3">logic only if you</text>
+<text x="260.2857142857143" y="170" text-anchor="middle" font-size="12" fill="#9da7b3">wrote TDD: yes</text>
 <rect x="202.28571428571428" y="196" width="116" height="84" rx="12" fill="#161b22" stroke="#3d444d" stroke-width="1.4" stroke-dasharray="6 4"/>
 <text x="260.2857142857143" y="234" text-anchor="middle" font-size="16" font-weight="700" fill="#e6edf3">Test first</text>
 <text x="260.2857142857143" y="252" text-anchor="middle" font-size="12" fill="#9da7b3">bug fixes, TDD</text>
