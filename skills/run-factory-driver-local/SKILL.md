@@ -42,17 +42,24 @@ say so.**
 
 ## 2. Start it and wait
 
-Run, from the project root (create `.claude/factory/` first if it does not exist):
+Run, from the project root, first the start and then the wait:
 
 ```
-node scripts/factory-run.mjs --all-local > .claude/factory/driver-output.txt 2>&1
+node scripts/factory-run.mjs --all-local --detach
+node scripts/factory-run.mjs --wait
 ```
 
 Keep `--all-local` on every start of this run: without it the script follows the config, paid workers included.
 
-A run takes minutes per bucket, often longer than one shell call may last. If your tool can run a command in the
-background and tell you when it ends (Claude Code: `run_in_background`), do that and wait for the notice; do not poll
-and do not sleep. Otherwise use the longest time limit it allows.
+`--detach` starts the run as a process of its own and returns at once, so the run goes on when your tool ends a long
+command or this session closes. Always start it this way. If it prints a `problem:` line, show it and do not wait.
+
+`--wait` blocks until the run ends, then prints its output. A run takes minutes per bucket, often longer than one shell
+call may last. If your tool can run a command in the background and tell you when it ends (Claude Code:
+`run_in_background`), do that with `--wait` and wait for the notice; do not poll and do not sleep. Otherwise use the
+longest time limit it allows. If the wait is ended or times out, the run is still going: run `--wait` again. Never start
+the run again because a wait ended. A run that meets a usage limit of the account waits for a reset up to 6 hours away
+by itself: that is not a stop.
 
 **Whether a run is already going is the script's decision: just start it.** It refuses with "another factory run is
 already working in this folder" only when one is, and takes over what a dead one left. Do not look through the process
@@ -79,8 +86,7 @@ stop: nothing was pushed. A yes covers that one push: after a CI fix the script 
 The exit code is 0 when every bucket is done and 1 when the run stopped or could not start, but a finished command
 proves nothing by itself. Check:
 
-- the last 30 lines of `.claude/factory/run-log.txt` (the script's own copy of its output, always UTF-8; the redirected
-  `driver-output.txt` can come out in another encoding on Windows): a line `Done: ...` means every bucket is done; a line
+- the last 30 lines of `.claude/factory/run-log.txt` (the script's own copy of its output): a line `Done: ...` means every bucket is done; a line
   starting with `problem:` means it did not start and changed nothing; `Report: ...` means it stopped;
 - `git log --oneline -5` and `git status --short`: one commit per finished bucket, and a clean tree;
 - on a stop, `.claude/factory/report.md`: why it stopped and what the user can do. If a worker call timed out or failed

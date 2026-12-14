@@ -214,7 +214,7 @@ const CODE_FILE = /^[\w@.()[\]/-]+\.(?:[cm]?[jt]sx?|json|py|go|rs|java|kt|swift|
 const CODE_FOLDER = /^[\w@.()[\]-]+(?:\/[\w@.()[\]-]+)*\/$/;
 // A call (`name()`), or a camelCase name: other words in backticks are too often not names in the code.
 const CODE_NAME = /^(?:[A-Za-z_$][\w$]*\(\)|[a-z]+[A-Z][\w$]*)$/;
-const MARKED_NEW = /\b(?:new|create[sd]?|adds?|added)\b/i;
+const MARKED_NEW = /\b(?:new|create[sd]?|creating|adds?|added|adding|writes?|introduces?|generates?|scaffolds?)\b/i;
 
 /**
  * Names in backticks in the "Steps" of a pending bucket that the project does not have and no step marks as new: a plan

@@ -2,8 +2,10 @@
 // Script-driven factory (experimental): a script, not a model, carries an approved PLAN.md through build, verify and
 // commit. Models are only short-lived workers that the script starts, each in a fresh process with a small prompt file.
 //
-//   node scripts/factory-run.mjs [--root <dir>] [--local] [--push-approved] [--sources-only]
+//   node scripts/factory-run.mjs [--root <dir>] [--local] [--push-approved] [--sources-only] [--detach | --wait]
 //
+// --detach starts the run as a process of its own and returns at once: ending the terminal or an assistant's task does not
+// end the run. --wait blocks until that run ends, prints its output and exits with its code; it can be started again.
 // --local runs in local mode this once even when factory.mode is pr. --push-approved is the user's yes to push when
 // factory.pushConfirm is ask (the run stops with the list of branches without it). --sources-only reads and saves the design
 // sources (the plan's Sources line, .claude/sources.json: docs/design-sources.md) and builds nothing: for a manager that is
@@ -55,7 +57,7 @@
 // output says a browser, emulator or device is missing, and copies the screenshots to .claude/factory/shots/<bucket>/ for the
 // reviewer to look at.
 import { execFile, spawn, spawnSync } from 'node:child_process';
-import { appendFileSync, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { appendFileSync, closeSync, copyFileSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { basename, delimiter, dirname, isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { borrowLocalFiles, budgetProblem, budgetWarning, buildReport, bucketE2e, canonicalRoot, cleanCiLog, e2eCommand, handoffPath, handoffProblems, isProtectedBranch, linkAndVerify, planExcerpt, preflight, projectChecks, recordBaseline, setStep, stackSection, whenText, withStackSection, writeEvidence, writeFactoryText, writeReport } from './factory-guard.mjs';
@@ -71,7 +73,7 @@ import { coverage, formatSweep, withSweepSection } from './final-sweep.mjs';
 import { planPatch, restoreOutside, snapshotTree } from './supervisor-guard.mjs';
 import { adapterFor, featureNotices, localRunProblems, onLocalWorkers, openCodeStart, parseOpenCodeEvents, toolKind } from './tool-adapters.mjs';
 import { carriedLines,describeItem, notChecked, openLines, renderLedger, reviewerLedgerText, updateLedger } from './factory-ledger.mjs';
-import { WORKER_DENY, deniedBy, makeAutonomous, usageLimitIn, usageLimitStop } from './autonomy.mjs';
+import { WORKER_DENY, deniedBy, makeAutonomous, resetInstant, usageLimitIn, usageLimitStop } from './autonomy.mjs';
 import { DIAGNOSER_RULES, diagnoserTask, diagnoserWorker, withDiagnosis } from './diagnoser.mjs';
 import { backendOnly, crawlApp, crawlGaps, crawlUnavailable,fixerText as crawlFixText, knownFrom, remember, reviewerText as crawlReviewText, sortFindings } from './factory-crawl.mjs';
 import { CAPTURE_DIR, MAX_DEPTH, MAX_FOLLOW_UPS, MAX_TRIES, SAVED_DIR, captureResult, childPlan, ensureExcluded, iconsInSources, iconsMissingFromPlan, isSparse, loadSources, publishCaptures, retrievalPrompt, reuseSources, validateCapture, writeCapture } from './mcp-capture.mjs';
@@ -199,7 +201,9 @@ export const RECOVERIES = [
 const SUPERVISOR_SAME_BLOCKER = 2;
 // What is the owner's, never the supervisor's: the budget, the default branch, merges, a login or credential, a question about what
 // to build (the builder's own question goes to the plan's Decision policy), and a conflict between the plan and the design.
-const OWNERS_STOP = /budget|protected branch|default branch|force-?push|merge|token|credential|log ?in\b|logged in|needs-auth|usage limit|the builder is blocked|still finds problems|still failing after|the fix did not change the failure|spec conflict|conflict between the written spec|only you|no Intent Anchor|has no plan|PLAN\.md/i;
+const OWNERS_STOP = /budget|protected branch|default branch|force-?push|merge|token|credential|log ?in\b|logged in|needs-auth|usage limit|the builder is blocked|spec conflict|conflict between the written spec|only you|no Intent Anchor|has no plan|PLAN\.md/i;
+// The fix rounds are used up: the supervisor looks why the fixes did not work (its own limits still hold).
+const FIXES_FAILED = /still finds problems|still failing after|the fix did not change the failure/i;
 
 /** Whether a stop is the owner's to decide: the supervisor leaves it alone. */
 export const isOwnersStop = (reason) => OWNERS_STOP.test(String(reason ?? ''));
@@ -277,6 +281,7 @@ export function supervisorPrompt({ reason, report, root }) {
     String(report ?? '').slice(0, 6000) || '(no report)',
     '',
     ...timeoutSection(root),
+    ...(FIXES_FAILED.test(String(reason ?? '')) ? ['## The fixes did not work', '', 'A fixer had its rounds and the checks or the review still fail. Read the last review (.claude/factory/review/) or the evidence of the failing check, and the code it names, and find why the fixes missed. A finding that something "could not be verified" is one you may check yourself. When the cause is a defect in the code or the tests of this bucket, end with `send to fixer` and name the file, the line and the change: a defect against the bucket\'s own "Done when" needs no rule of the Decision policy. A question about what to build stays `needs the owner`.', ''] : []),
     '## Where to look',
     '',
     `Project folder: ${root}`,
@@ -498,6 +503,18 @@ export async function recoverFromStop({ root, out, result, use, run = spawnSync 
   return true;
 }
 const MAX_FIX_ROUNDS = 3;
+// A usage limit of the account is waited out, this often and no longer than this: a weekly limit is days away.
+const MAX_USAGE_WAITS = 3;
+const MAX_USAGE_WAIT_HOURS = 6;
+
+/** How long to wait for the reset named in a usage-limit stop; null for any other stop, or a reset too far away or unreadable. */
+export function usageWait(reason, now = new Date()) {
+  const resets = /Usage limit: .*? limit of the account was reached \((resets .*)\)\. It is not a failure/.exec(String(reason ?? ''))?.[1];
+  const at = resets ? resetInstant(resets, now) : null;
+  if (!at) return null;
+  const ms = Math.max(at.getTime() - now.getTime() + 60_000, 0);
+  return ms > MAX_USAGE_WAIT_HOURS * 3_600_000 ? null : { at, ms };
+}
 // In autonomous mode a builder that reports `blocked` gets this many answers from the plan's Decision policy before the owner is asked.
 const MAX_AUTO_ANSWERS = 1;
 /** The answer given in the owner's place: the plan's Decision policy decides; a hard stop of the policy asks the owner. */
@@ -628,9 +645,18 @@ const WRITER_RULES = `You write the first part of a pull request description fro
 // Case matters: `Contests.cs` and `latest.py` are not tests.
 const TEST_FILE = /(?:^|\/)(?:__tests__|tests?|e2e)\/|(?:^|\/)[^/]*\.Tests?\/|\.(?:test|spec)\.[cm]?[jt]sx?$|(?:^|\/)test_[^/]*\.py$|_test\.(?:py|go|rb)$|_spec\.rb$|[a-z0-9]Tests?\.(?:cs|java|kt|php|swift)$/;
 
-/** A failure text without timings and spacing, so the same failure in two rounds compares equal. */
+// A line that says what failed, and one that only says how much passed: the second changes while the failure stays.
+const FAILURE_LINE = /\b(?:fail|failed|failing|failure|error|assert\w*|expected|received|actual)\b|\w+Error\b|\bnot ok\b|[✗✖×]/i;
+const PASS_COUNT = /(?:\b\d+\s+(?:passed|passing)\b|^\s*#\s*(?:tests|suites|pass|duration_ms)\b.*)/gim;
+
+/**
+ * The lines of a failure that name it, without timings and spacing, so the same failure in two rounds compares equal though
+ * passing tests, warnings or counts around it changed. A text with no such line is compared whole.
+ */
 export function failureFingerprint(text) {
-  return String(text ?? '').replace(/\b\d+(?:\.\d+)?\s*(?:ms|s|sec|seconds?)\b/gi, '#').replace(/\b\d{1,2}:\d{2}:\d{2}(?:\.\d+)?\b/g, '#').replace(/\s+/g, ' ').trim();
+  const all = String(text ?? '').split(/\r?\n/);
+  const failing = all.filter((line) => FAILURE_LINE.test(line));
+  return (failing.length ? failing : all).join('\n').replace(PASS_COUNT, '').replace(/\b\d+(?:\.\d+)?\s*(?:ms|s|sec|seconds?)\b/gi, '#').replace(/\b\d{1,2}:\d{2}:\d{2}(?:\.\d+)?\b/g, '#').replace(/\s+/g, ' ').trim();
 }
 // A backticked part of a "Verify by" line is run only when it starts like a command, so a file name in backticks is not run.
 const RUNNER = /^(?:npm|npx|pnpm|yarn|bun|node|deno|make|python3?|pytest|uv|poetry|pipenv|ruff|mypy|pyright|tox|go|cargo|dotnet|mvn|gradle|bundle|composer|php|swift|flutter|dart|mix)\s|^\.\//;
@@ -1238,8 +1264,10 @@ function setOldPlanAside(root) {
   if (saved.some(([id, bucket]) => rows.some((row) => row.id === id && (!bucket.name || row.name === bucket.name)))) return null;
   const archive = join(FACTORY_DIR, 'archive', new Date().toISOString().replace(/[:.]/g, '-'));
   mkdirSync(join(root, archive), { recursive: true });
+  // What belongs to the run that is working now stays: its lock, and the files --wait reads.
+  const stays = new Set(['archive', ...[RUN_LOCK, DETACHED_FILE, DETACHED_EXIT, DETACHED_OUTPUT].map((file) => basename(file))]);
   for (const name of listEntries(join(root, FACTORY_DIR))) {
-    if (name !== 'archive' && name !== 'run.lock') moveEntry(join(root, FACTORY_DIR, name), join(root, archive, name));
+    if (!stays.has(name)) moveEntry(join(root, FACTORY_DIR, name), join(root, archive, name));
   }
   return archive;
 }
@@ -1686,16 +1714,21 @@ function lastActions(output) {
 // shared with the user and the next step, so they stay.
 const KEEP_RUNNING = /docker|wsl|vmmem|llama-server/i;
 
-/** Every process of this machine as { pid, parent, born (ms), name }; empty when they cannot be listed. */
-function processTable() {
+/**
+ * Every process of this machine as { pid, parent, born (ms), name }; null when they cannot be listed, also on a second try
+ * (a loaded Windows machine can take longer than the limit to answer).
+ */
+export function processTable(exec = execFile, tries = 2) {
   const windows = process.platform === 'win32';
   const [program, args] = windows
     ? ['powershell.exe', ['-NoProfile', '-Command', 'Get-CimInstance Win32_Process | ForEach-Object { "{0}|{1}|{2}|{3}" -f $_.ProcessId, $_.ParentProcessId, ([DateTimeOffset]$_.CreationDate).ToUnixTimeMilliseconds(), $_.Name }']]
     : ['ps', ['-eo', 'pid=,ppid=,lstart=,comm=']];
   const row = windows ? /^(\d+)\|(\d+)\|(-?\d+)\|(.*)$/ : /^\s*(\d+)\s+(\d+)\s+(\S+\s+\S+\s+\d+\s+[\d:]+\s+\d{4})\s+(.*)$/;
   return new Promise((resolve) => {
-    execFile(program, args, { maxBuffer: 16 * 1024 * 1024, windowsHide: true, timeout: 30000 }, (error, stdout) => {
+    exec(program, args, { maxBuffer: 16 * 1024 * 1024, windowsHide: true, timeout: 30000 }, (error, stdout) => {
       const found = String(stdout ?? '').split(/\r?\n/).map((line) => row.exec(line.trimEnd())).filter(Boolean);
+      // A list cut off by the time limit is not the machine's processes: ask again.
+      if (error || !found.length) return resolve(tries > 1 ? processTable(exec, tries - 1) : null);
       resolve(found.map(([, pid, parent, born, name]) => ({ pid: Number(pid), parent: Number(parent), born: windows ? Number(born) : Date.parse(born), name })));
     });
   });
@@ -1757,15 +1790,17 @@ function runWorker({ root, args, timeoutSeconds, env = {}, maxOutputChars = DEFA
       clearInterval(watch);
       for (const [signal, forward] of forwards) process.removeListener(signal, forward);
       let ended = [];
+      let unlisted = false;
       if (child?.pid && (leftOpen || seen.size)) {
         const table = await processTable();
-        noteStarted(table, child.pid, seen, started);
-        ended = endStarted(table, seen);
+        unlisted = table === null;
+        noteStarted(table ?? [], child.pid, seen, started);
+        ended = endStarted(table ?? [], seen);
         // Outside Windows an orphan loses its parent link, but stays in the worker's process group.
         if (leftOpen && process.platform !== 'win32') killTree(child.pid);
       }
       liveWorkers.delete(child?.pid);
-      resolve({ exit, timedOut, ended, output: output + extra, seconds: Math.round((Date.now() - started) / 100) / 10, startTokens });
+      resolve({ exit, timedOut, ended, unlisted, output: output + extra, seconds: Math.round((Date.now() - started) / 100) / 10, startTokens });
     };
     const letGo = () => {
       child?.stdout?.destroy();
@@ -1840,10 +1875,10 @@ function runWorker({ root, args, timeoutSeconds, env = {}, maxOutputChars = DEFA
     watch = setInterval(async () => {
       if (looking || settled) return;
       looking = true;
-      noteStarted(await processTable(), child.pid, seen, started);
+      noteStarted((await processTable()) ?? [], child.pid, seen, started);
       looking = false;
       if (!settled && done?.() && Date.now() - lastOutput >= quietSeconds * 1000) {
-        const table = await processTable();
+        const table = (await processTable()) ?? [];
         noteStarted(table, child.pid, seen, started);
         killTree(child.pid);
         endStarted(table, seen);
@@ -1861,7 +1896,7 @@ function runWorker({ root, args, timeoutSeconds, env = {}, maxOutputChars = DEFA
  * Builds every pending bucket of PLAN.md in local mode. Returns `{ status, problems?, reason?, built? }` where status is
  * `done`, `stopped` (a report was written) or `not-ready` (nothing was changed). `out(line)` prints progress.
  */
-export async function runFactory({ root, env = process.env, out: print = console.log, pushApproved = false, sourcesOnly = false, ghCommand = ['gh'], ciWaitMs = 60000, ciTimeoutMs = 3600000, recoveryRun = spawnSync, budgetUsd, requireLocalWorkers = false, answers = [] }) {
+export async function runFactory({ root, env = process.env, out: print = console.log, pushApproved = false, sourcesOnly = false, ghCommand = ['gh'], ciWaitMs = 60000, ciTimeoutMs = 3600000, recoveryRun = spawnSync, budgetUsd, requireLocalWorkers = false, answers = [], now = () => new Date(), sleep = (ms) => new Promise((done) => setTimeout(done, ms)) }) {
   // Everything the run prints is also kept in .claude/factory/run-log.txt as UTF-8. A shell redirect of the output (PowerShell's
   // `>`) re-encodes it: the file comes out in UTF-16 or with broken dashes, and other tools cannot read it (the Qwen4 run).
   const logFile = join(root, FACTORY_DIR, 'run-log.txt');
@@ -1898,11 +1933,20 @@ export async function runFactory({ root, env = process.env, out: print = console
     const warned = new Set();
     // The owner's reply answers one question: the one the last run stopped on, never a later one of this process.
     let reply = answers;
+    let waits = 0;
     for (;;) {
       const result = await run({ root, env, out, pushApproved: approved, sourcesOnly, ghCommand, ciWaitMs, ciTimeoutMs, newStart, budgetUsd, warned, requireLocalWorkers, answers: reply });
       reply = [];
       newStart = false;
       if (result.status === 'stopped') {
+        const wait = waits < MAX_USAGE_WAITS ? usageWait(result.reason, now()) : null;
+        if (wait) {
+          waits += 1;
+          out(`Waiting for the usage limit to reset (${wait.at.toISOString()}, plus a minute), then the run continues from the saved state (wait ${waits} of ${MAX_USAGE_WAITS}).`);
+          await sleep(wait.ms);
+          moveStopReport(root);
+          continue;
+        }
         const use = loadCounts(root, recoveriesUsed);
         const again = await recoverFromStop({ root, out, result, use, run: recoveryRun }) || await superviseStop({ root, env, out, result, use, budgetUsd });
         saveCounts(root, use);
@@ -2795,6 +2839,7 @@ async function run({ root, env, out, pushApproved, sourcesOnly = false, ghComman
         clearInterval(stillWorking);
       }
   if (result.ended.length) out(`Bucket ${id}: ended what the ${role} worker left running: ${result.ended.join(', ')}.`);
+  if (result.unlisted) out(`Warning: the processes of this machine could not be listed, so what the ${role} worker of bucket ${id} left running was not ended.`);
   if (result.timedOut) for (const line of freePorts(orchestrator.ports ?? [], workerStarted)) out(line);
       const logFile = join(root, FACTORY_DIR, 'logs', `${String(id).replace(/[^\w.-]+/g, '-')}-${role}-${number}.log`);
       mkdirSync(dirname(logFile), { recursive: true });
@@ -2845,10 +2890,11 @@ async function run({ root, env, out, pushApproved, sourcesOnly = false, ghComman
     // A red CI run on this bucket's pull request: a fixer gets the cleaned log, then the usual checks, review and commit.
     // The supervisor found the remedy to be a change it may not make (a test, a screenshot, code) that the plan's Decision policy settles:
     // the fixer gets its instruction first, then the bucket goes through the checks and the review again.
-    const fixerNote = ['verify', 'review'].includes(entry.step) ? takeSupervisorNote(root, id) : null;
+    const fixerNote = ['verify', 'review'].includes(entry.step) || (entry.step === 'build' && entry.judged) ? takeSupervisorNote(root, id) : null;
+    delete entry.judged;
     if (fixerNote) {
       out(`Bucket ${id}: the supervisor sent this to the fixer: ${fixerNote.instruction}`);
-      const failure = await callFixer(`The supervisor looked into why the run stopped and says the remedy is a change you may make, and that the plan's Decision policy (PLAN.md) covers it. Do exactly this, and nothing else:\n\n${fixerNote.instruction}\n\nWrite what you changed, and the plan rule you applied, under Notes in your handoff as a \`Decision:\` line.`);
+      const failure = await callFixer(`The supervisor looked into why the run stopped and says the remedy is a change you may make. Do exactly this, and nothing else:\n\n${fixerNote.instruction}\n\nWrite what you changed, and the plan rule you applied, under Notes in your handoff as a \`Decision:\` line.`);
       if (failure) return stop(`Bucket ${id}: ${failure.reason}`, failure.details);
       Object.assign(entry, { step: 'verify', fixRounds: 0, reviewRounds: 0, lastReview: null, lastFailure: null });
       writeState(root, state);
@@ -2897,6 +2943,8 @@ async function run({ root, env, out, pushApproved, sourcesOnly = false, ghComman
     }
     // A stop in this loop means the last attempt cannot be judged again as it is: the next run builds the bucket afresh.
     const stopAndRestart = (reason, details, next) => {
+      // The work is there and was judged: the supervisor may send it to the fixer instead of having it built again.
+      entry.judged = entry.step !== 'build';
       entry.step = 'build';
       entry.fixRounds = 0;
       entry.reviewRounds = 0;
@@ -2937,6 +2985,14 @@ async function run({ root, env, out, pushApproved, sourcesOnly = false, ghComman
       return null;
     };
     entry.reviewRounds ??= 0;
+    // What the ledger is brought up to date with: this review and the answers files (not the autonomy rule's own).
+    const ledgerInput = (bucket, reviewText) => {
+      const answersDir = join(root, FACTORY_DIR, 'answers');
+      const ownerText = (existsSync(answersDir) ? readdirSync(answersDir).filter((file) => file.endsWith('.md')) : [])
+        .map((file) => readFileSync(join(answersDir, file), 'utf8').trim())
+        .filter((text) => !isAutoAnswer(text));
+      return { bucket: id, reviewText, leftBugs: bucket.leftBugs, preExisting: bucket.preExisting, ownerText, autonomy: orchestrator.autonomy };
+    };
     // Records a clean review of the staged content (the review gate ties a record to the staged tree).
     const recordReview = (review, suffix) => spawnSync('node', ['scripts/check-review-gate.mjs', 'record', '--blocking', '0', '--summary', `Reviewed by the ${review.tool} worker (script-driven factory)${suffix}`, '--findings-file', review.findings, ...(review.self ? ['--self-review'] : [])], { cwd: root, encoding: 'utf8' });
     // Click through the app. What this bucket brought goes to one fixer round; the rest is for the reviewer and the pull
@@ -3016,6 +3072,9 @@ async function run({ root, env, out, pushApproved, sourcesOnly = false, ghComman
         if (entry.fixRounds > 0 && entry.lastFailure === fingerprint) return stopAndRestart(`Bucket ${id}: the fix did not change the failure (${verdict.summary} failed the same way twice).`, verdict.text);
         entry.lastFailure = fingerprint;
         entry.fixRounds += 1;
+        // fixRounds counts the tries at this failure; `fixes` every fix of the bucket, those a review asked for included.
+        entry.fixes = (entry.fixes ?? 0) + 1;
+        out(`Bucket ${id}: ${verdict.summary}; check fix ${entry.fixRounds} of ${MAX_FIX_ROUNDS}.`);
         const failure = await callFixer(verdict.text);
         if (failure) return stopAndRestart(`Bucket ${id}: ${failure.reason}`, failure.details);
         continue;
@@ -3166,6 +3225,7 @@ async function run({ root, env, out, pushApproved, sourcesOnly = false, ghComman
           else entry.diagnosis = writeFactoryText(join(root, FACTORY_DIR, 'diagnosis', `${folderName}.md`), lastText);
           writeState(root, state);
         }
+        entry.fixes = (entry.fixes ?? 0) + 1;
         const fixed = await callFixer(withDiagnosis(`A reviewer read the staged change and found problems (blocking findings and [bug] findings must be fixed; [nit] ones may stay):\n\n${reviewText}`, savedDiagnosis(entry)));
         if (fixed) return stopAndRestart(`Bucket ${id}: ${fixed.reason}`, fixed.details);
         entry.step = 'verify';
@@ -3185,6 +3245,22 @@ async function run({ root, env, out, pushApproved, sourcesOnly = false, ghComman
           continue;
         }
       }
+      // With full autonomy a bug an earlier bucket left is fixed here instead of holding the commit: one try, on a copy of the
+      // ledger to see which would hold it. What is still open after its review is the owner's.
+      if (orchestrator.autonomy === 'full' && !entry.ledgerFix) {
+        const { overdue } = updateLedger(structuredClone(state), ledgerInput(entry, lastText));
+        if (overdue.length) {
+          entry.ledgerFix = true;
+          entry.fixes = (entry.fixes ?? 0) + 1;
+          out(`Bucket ${id}: earlier buckets left ${overdue.length} bug(s) open (${overdue.map((item) => item.id).join(', ')}); a fixer gets them now.`);
+          const fixed = await callFixer(`Earlier buckets left these bugs in the code and they are still open. Fix each one, with a test that fails without the fix, and change nothing else:\n\n${overdue.map((item) => `- ${describeItem(item)}`).join('\n')}`);
+          if (fixed) return stopAndRestart(`Bucket ${id}: ${fixed.reason}`, fixed.details);
+          delete entry.leftBugs;
+          Object.assign(entry, { step: 'verify', fixRounds: 0, lastFailure: null });
+          writeState(root, state);
+          continue;
+        }
+      }
       const self = JSON.stringify(workerFor(orchestrator.workers, 'reviewer').command) === JSON.stringify(orchestrator.workers.builder.command);
       entry.review ={ findings, self, tool: workerFor(orchestrator.workers, 'reviewer').tool, tree: git(root, ['write-tree']).stdout.trim() };
       const recorded = recordReview(entry.review, '');
@@ -3198,14 +3274,10 @@ async function run({ root, env, out, pushApproved, sourcesOnly = false, ghComman
     if (entry.step === 'commit') {
       // What this review and earlier ones left open goes into the carry-forward ledger. An item that is still open after one more
       // bucket holds the commit until the owner answers it: no worker and no unattended rule may.
-      const answersDir = join(root, FACTORY_DIR, 'answers');
-      const ownerText = (existsSync(answersDir) ? readdirSync(answersDir).filter((file) => file.endsWith('.md')) : [])
-        .map((file) => readFileSync(join(answersDir, file), 'utf8').trim())
-        .filter((text) => !isAutoAnswer(text));
       const reviewText = entry.review?.findings && existsSync(entry.review.findings) ? readFileSync(entry.review.findings, 'utf8') : '';
       // With full autonomy only a bug left in the code holds the commit; the other old items stay listed (ledger.md, the pull request's
       // Known gaps) and are the owner's to decide at the end.
-      const { overdue, autoKept } = updateLedger(state, { bucket: id, reviewText, leftBugs: entry.leftBugs, preExisting: entry.preExisting, ownerText, autonomy: orchestrator.autonomy });
+      const { overdue, autoKept } = updateLedger(state, ledgerInput(entry, reviewText));
       writeState(root, state);
       if (state.ledger.items.length) writeFactoryText(join(root, FACTORY_DIR, 'ledger.md'), renderLedger(state.ledger));
       if (autoKept.length) out(`Bucket ${id}: ${autoKept.length} older open item(s) are kept open by the autonomy rule, not answered by anyone, and listed for you: ${autoKept.map((item) => item.id).join(', ')} (.claude/factory/ledger.md).`);
@@ -3371,12 +3443,14 @@ export function pushAndOpen({ root, state, pre, control, pushApproved, host, out
   // Restack: every upper branch must contain the branch below it (after a CI fix on a lower layer). By merge, never by force.
   for (const item of plan.slice(1)) {
     if (git(root, ['merge-base', '--is-ancestor', item.base, item.branch]).status === 0) continue;
-    const back = git(root, ['branch', '--show-current']).stdout.trim();
+    // With no branch checked out (a detached HEAD) the way back is the commit.
+    const branch = git(root, ['branch', '--show-current']).stdout.trim();
+    const back = branch ? [branch] : ['--detach', git(root, ['rev-parse', 'HEAD']).stdout.trim()];
     git(root, ['switch', '--quiet', item.branch]);
     const merged = git(root, ['merge', '--no-edit', '--quiet', item.base]);
     if (merged.status !== 0) {
       git(root, ['merge', '--abort']);
-      git(root, ['switch', '--quiet', back]);
+      git(root, ['switch', '--quiet', ...back]);
       return { stop: { reason: `Restacking ${item.branch} on ${item.base} gives a merge conflict.`, details: `${merged.stdout}${merged.stderr}`, next: `What to do next: merge ${item.base} into ${item.branch} yourself, then start the script again.` } };
     }
     out(`${item.branch}: merged ${item.base} into it (restack by merge, no force-push).`);
@@ -3853,7 +3927,7 @@ export function recordShots(root, state, entry) {
  * `--local`: run in local mode this once, whatever factory.mode says
  * (the same as FACTORY_MODE=local, without setting a variable, which some permission setups refuse). `--sources-only` reads and
  * saves the design sources (the Sources line, .claude/sources.json) and builds nothing. `--require-local-workers` refuses to
- * start while a worker is paid (unless "allowPaidWorkers" names it).
+ * start while a worker is paid (unless "allowPaidWorkers" names it). `--detach` and `--wait` are read by main().
  */
 export function parseArgs(argv, env = process.env) {
   const at = argv.indexOf('--root');
@@ -3874,8 +3948,84 @@ export function parseArgs(argv, env = process.env) {
   };
 }
 
+// A run started as an assistant's background task is ended when the assistant ends that task, at times on its own after a
+// while. --detach starts a keeper process that is nobody's task: it starts the run, waits for it and records its exit code.
+// --wait only watches those files, so it can be ended and started again with no effect on the run.
+const DETACHED_FILE = join(FACTORY_DIR, 'driver.json');
+const DETACHED_EXIT = join(FACTORY_DIR, 'driver-exit.json');
+const DETACHED_OUTPUT = join(FACTORY_DIR, 'driver-output.txt');
+const WAIT_STEP_MS = 1000;
+
+const readJsonFile = (path) => {
+  try {
+    return JSON.parse(readFileSync(path, 'utf8'));
+  } catch {
+    return null;
+  }
+};
+
+/** The process id of a detached run that has not ended, or of any run that holds the lock; null when none works. */
+function liveRun(root) {
+  const detached = readJsonFile(join(root, DETACHED_FILE));
+  if (detached && !existsSync(join(root, DETACHED_EXIT)) && processAlive(detached.pid)) return detached.pid;
+  const lock = readJsonFile(join(root, RUN_LOCK));
+  return lock && processAlive(lock.pid) ? lock.pid : null;
+}
+
+function startDetached(root, args) {
+  const running = liveRun(root);
+  if (running) {
+    console.log(`problem: another factory run is already working (process ${running}). Do not start another: wait for it with --wait.`);
+    return 1;
+  }
+  mkdirSync(join(root, FACTORY_DIR), { recursive: true });
+  rmSync(join(root, DETACHED_EXIT), { force: true });
+  writeFileSync(join(root, DETACHED_OUTPUT), '');
+  const keeper = spawn(process.execPath, [fileURLToPath(import.meta.url), '--keeper', ...args], { detached: true, stdio: 'ignore', windowsHide: true });
+  keeper.unref();
+  writeFileSync(join(root, DETACHED_FILE), JSON.stringify({ pid: keeper.pid, startedAt: new Date().toISOString() }));
+  console.log(`Started the run on its own (process ${keeper.pid}). Its output: ${DETACHED_OUTPUT}. Wait for it with --wait.`);
+  return 0;
+}
+
+// The keeper has no console. The run is its ordinary child with a hidden one, which everything the run starts shares: started
+// detached itself, each of those would open a window of its own on Windows.
+function keep(root, args) {
+  const output = openSync(join(root, DETACHED_OUTPUT), 'a');
+  const run = spawn(process.execPath, [fileURLToPath(import.meta.url), ...args], { stdio: ['ignore', output, output], windowsHide: true });
+  return new Promise((done) => {
+    const end = (code) => {
+      closeSync(output);
+      writeFileSync(join(root, DETACHED_EXIT), JSON.stringify({ code }));
+      done(code);
+    };
+    run.on('error', () => end(1));
+    run.on('exit', (code) => end(code ?? 1));
+  });
+}
+
+async function waitForDetached(root) {
+  const detached = readJsonFile(join(root, DETACHED_FILE));
+  if (!detached) {
+    console.log('problem: no run was started with --detach here.');
+    return 1;
+  }
+  const ended = () => readJsonFile(join(root, DETACHED_EXIT));
+  while (!ended() && processAlive(detached.pid)) await new Promise((next) => setTimeout(next, WAIT_STEP_MS));
+  // The keeper writes the result just before it ends: a last read after it is gone.
+  const result = ended();
+  if (existsSync(join(root, DETACHED_OUTPUT))) process.stdout.write(readFileSync(join(root, DETACHED_OUTPUT), 'utf8'));
+  if (result) return result.code;
+  console.log('problem: the run ended without a result (it was ended from outside, or the computer stopped). See run-log.txt; start it again to continue.');
+  return 1;
+}
+
 async function main(argv) {
   const options = parseArgs(argv);
+  const rest = argv.filter((arg) => !['--detach', '--keeper', '--wait'].includes(arg));
+  if (argv.includes('--wait')) return waitForDetached(options.root);
+  if (argv.includes('--detach')) return startDetached(options.root, rest);
+  if (argv.includes('--keeper')) return keep(options.root, rest);
   watchForDeath(options.root);
   const result = await runFactory(options);
   return result.status === 'done' ? 0 : 1;

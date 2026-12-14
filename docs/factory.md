@@ -217,8 +217,9 @@ node scripts/factory-run.mjs --answer "L1: accepted" --answer "L2: keep open"
 The script saves the reply in `.claude/factory/answers/<bucket>.md`; the ledger marks it as given by "an answers file". It cannot
 tell who decided, so the driver skills forbid an assistant to pass anything you did not say.
 
-With `"autonomy": "full"` in `.claude/orchestrator.json` only a `[bug]` left in the code holds the commit. An older finding in
-code the bucket did not change is kept open by the autonomy rule instead: the run goes on, says so, and the ledger and the pull
+With `"autonomy": "full"` in `.claude/orchestrator.json` a `[bug]` that would hold the commit is first sent to the fixer, once,
+with the checks and the review run again; only a bug still open after that holds the commit. An older finding in code the
+bucket did not change is kept open by the autonomy rule instead: the run goes on, says so, and the ledger and the pull
 request's Known gaps list the item as yours to decide at the end.
 
 ## Red check of a test-first bucket
@@ -274,7 +275,9 @@ through build, checks, review and commit with no AI manager. It starts a worker 
 model) in a fresh process for each build, fix and review step, and judges the result by the handoff file and the
 project's checks. Its workers are listed in `.claude/orchestrator.json`, which the level installs with Claude Code
 workers that start clean, without your personal setup ([clean-start.md](clean-start.md)). Start it by hand with
-`/wk-run-factory-driver` (or `node scripts/factory-run.mjs`); the skill only starts the script, waits and reports. In
+`/wk-run-factory-driver` (or `node scripts/factory-run.mjs`); the skill only starts the script, waits and reports.
+`--detach` starts the run as a process of its own, so closing the terminal or an assistant ending its task does not end
+it; `--wait` blocks until that run ends and prints its output, and can be run again. In
 `local` mode (the level's default) nothing is pushed. With `factory.mode` `pr` it pushes the branches and opens one
 GitHub pull request per branch, each targeting the branch below it, then links them into a GitHub stack with
 `gh stack link` when the extension is installed (see "Stacked pull requests" above); with
@@ -362,7 +365,8 @@ A run can go from the approved plan to the pull requests without anyone answerin
 `Decision:` on a `Notes:` line, and the pull request lists those under Known gaps. `"autonomy": "full"` in
 `.claude/orchestrator.json` (the script driver) or `node scripts/factory-manager.mjs` (the AI manager, started clean and without
 permission prompts) lets the agents work with a short deny list that nothing switches off. A usage limit of the account is
-reported as one and the run continues from its saved state after the reset (the launcher can wait for it). It is off by default:
+reported as one and the run continues from its saved state after the reset (the launcher and the driver wait for a reset up
+to 6 hours away). It is off by default:
 [autonomous-mode.md](autonomous-mode.md) has the rules, the deny lists, what was checked and what was not, and
 [design-sources.md](design-sources.md) says how the exact numbers of a design are saved before the first bucket.
 
