@@ -11,11 +11,12 @@
 //
 // Usage: node scripts/figma-spec.mjs [project root]     (needs the FIGMA_TOKEN environment variable)
 //        node scripts/figma-spec.mjs design-images --bucket <id> [--root <dir>]   export the `Design images:` of a bucket
-import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
-import { dirname, join, resolve, sep } from 'node:path';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseDesignLine } from './design-guard.mjs';
-import { canonicalRoot, planExcerpt } from './factory-guard.mjs';
+import { EXPORTED_IMAGES, canonicalRoot, planExcerpt } from './factory-guard.mjs';
+import { ensureExcluded } from './mcp-capture.mjs';
 
 export const SPEC_FILE = join('design', 'figma-spec.json');
 export const RAW_FILE = join('.claude', 'factory', 'figma-raw.json');
@@ -346,6 +347,21 @@ export async function fetchReferenceImages({ fileKey, images, token, fetchImpl =
   return { files, failed };
 }
 
+// An exported image is a build input, like design/sources/: left visible to git it is committed with its bucket and stays on the
+// main branch for good. Only the exported files are excluded, so an image the owner puts in the same folder is still theirs to commit.
+function keepExportsOutOfGit(root, paths) {
+  if (!paths.length) return;
+  try {
+    if (JSON.parse(readFileSync(join(root, '.claude', 'orchestrator.json'), 'utf8')).commitDesignSources) return;
+  } catch {
+    // No orchestrator file, or one that does not parse: the default applies.
+  }
+  ensureExcluded(root, paths);
+  // The run deletes these when it is finished; the list is how it tells them from images the owner put in the folder.
+  mkdirSync(dirname(join(root, EXPORTED_IMAGES)), { recursive: true });
+  appendFileSync(join(root, EXPORTED_IMAGES), paths.map((path) => `${path}\n`).join(''));
+}
+
 /**
  * Creates the reference images of a bucket that are not in its `Design:` folder yet, from its `Design images:` line, so a plan that
  * starts from a Figma link needs no hand-made design pack. An image that is there is never overwritten. A bucket without the
@@ -375,6 +391,7 @@ export async function exportDesignReferences({ root, dir, dirs = [], blockText, 
   }
   mkdirSync(folder, { recursive: true });
   for (const file of result.files) writeFileSync(join(folder, `${file.name}.png`), file.bytes);
+  keepExportsOutOfGit(base, result.files.map((file) => relative(base, join(folder, `${file.name}.png`)).split(sep).join('/')));
   if (result.failed.length) return { ok: false, reason: `Design images: ${result.failed.map((item) => `${item.node}: ${item.reason}`).join('; ')}.`, next: 'Fix the node ids of the "Design images:" line (the ones that worked are saved), then start the script again.' };
   return { ok: true, created: result.files.map((file) => `${file.name}.png`) };
 }

@@ -66,7 +66,7 @@ import { copiedScreenshots, dedupeShots, designPairs, designWarnings, filesRead,
 import { SPEC_FILE, connectSources, exportDesignReferences, extraNodesFor, missingDesignNodes, parseImagesLine, parseNodesLine, parseSourcesLine, readSavedSpec, saveSpec, scopeSpec, specSummary, whyNotCovered } from './figma-spec.mjs';
 import { completePlan } from './plan-complete.mjs';
 import { freemem, tmpdir } from 'node:os';
-import { parseBucketMap as bucketRows, serviceCommands } from './factory-guard.mjs';
+import { cleanRunFiles, parseBucketMap as bucketRows, serviceCommands } from './factory-guard.mjs';
 import { readdirSync as listEntries, renameSync as moveEntry } from 'node:fs';
 import { REPORT_FILE as AUDIT_FILE, auditPlan, runPlanAudit } from './plan-audit.mjs';
 import { coverage, formatSweep, withSweepSection } from './final-sweep.mjs';
@@ -3402,6 +3402,11 @@ async function run({ root, env, out, pushApproved, sourcesOnly = false, ghComman
   const summary = finishSummary({ root, state });
   writeFactoryText(join(root, FACTORY_DIR, 'summary.md'), `${summary}\n`);
   out(`\n${summary}\n`);
+  // Only in pr mode: the screenshots are on the pull requests by now. In local mode these files are the only copy of the result.
+  if (pre.mode === 'pr') {
+    const cleaned = cleanRunFiles(root);
+    if (cleaned.removed) out(`Deleted ${cleaned.removed} file(s) the run had left on disk (reference images, saved design values, screenshots).`);
+  }
   out(`Done: ${built.map((item) => `${item.id} ${item.name}`).join(', ') || 'nothing new'}. ${pushedSentence(pushed, state)}`);
   return { status: 'done', built, pushed };
 }

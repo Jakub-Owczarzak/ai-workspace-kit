@@ -648,6 +648,29 @@ describe('the design guard in the review loop (scripts/design-guard.mjs)', () =>
         stand.close();
       }
     });
+    // Valuation app, December 2026: about 250 exported images were committed bucket by bucket and ended up on main.
+    for (const commitDesignSources of [false, true]) {
+      it(commitDesignSources ? 'commits the exported images with "commitDesignSources": true' : 'keeps the images it exported out of git, and not the ones the owner put beside them', async () => {
+        const stand = await imageServer();
+        try {
+          const project = designProject({ refs: false });
+          if (commitDesignSources) {
+            const file = join(project.root, '.claude', 'orchestrator.json');
+            writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, 'utf8')), commitDesignSources }));
+          }
+          withImageLine(project);
+          await project.run({ env: { ...ENV_DESIGN, FIGMA_TOKEN: 'test-token', FIGMA_API_BASE: stand.base } });
+          assert.ok(project.allCalls().some((call) => call.role === 'reviewer'), `the run staged the bucket and reached the review: ${project.output.join('\n')}`);
+          writeFileSync(join(project.root, 'design', 'home', 'owner-sketch.png'), 'mine');
+          const seen = [git(project.root, 'log', '--all', '--name-only', '--format=', '--', 'design/home'), git(project.root, 'diff', '--cached', '--name-only', '--', 'design/home')].join('\n');
+          const untracked = git(project.root, 'status', '--porcelain', '--untracked-files=all', '--', 'design/home');
+          for (const name of REF_NAMES) assert.equal(seen.includes(`design/home/${name}.png`), commitDesignSources, `${name}.png staged or committed: ${seen}`);
+          assert.match(untracked, /\?\? design\/home\/owner-sketch\.png/);
+        } finally {
+          stand.close();
+        }
+      });
+    }
     it('does not ask the builder to list the images the script itself exported', async () => {
       const stand = await imageServer();
       try {
