@@ -584,7 +584,8 @@ describe('MCP sources: raw results captured by the script before the first bucke
     const limitLine = JSON.stringify({ type: 'result', subtype: 'success', is_error: true, api_error_status: 429, terminal_reason: 'api_error', result: "You've hit your 5-hour limit · resets 8:10pm (Europe/Warsaw)" });
     const project = makeProject({ names: ['Alpha'], scenario: { 'sources:sources': { stdout: [limitLine] } } });
     withSources(project);
-    const result = await project.run();
+    // A fixed clock, well before the reset: close to it the driver waits for the reset and tries once more.
+    const result = await project.run({ now: () => new Date('2026-12-14T08:00:00Z') });
     assert.equal(result.status, 'stopped');
     assert.match(result.reason, /^Sources: Usage limit: the 5-hour limit of the account was reached \(resets 8:10pm \(Europe\/Warsaw\)\)\. It is not a failure of the work and nothing is lost\./);
     assert.equal(sourceCalls(project).length, 1, 'the same call into the same limit is not tried again');
@@ -740,7 +741,7 @@ describe('autonomous mode: "autonomy": "full" in .claude/orchestrator.json', () 
     const limitLine = JSON.stringify({ type: 'result', is_error: true, api_error_status: 429, result: "You've hit your 5-hour limit · resets 8:10pm (Europe/Warsaw)" });
     const project = makeProject({ names: ['Alpha'], scenario: { '1:builder': { stdout: [limitLine] } } });
     configure(project, (config) => { config.limits = { maxAttempts: 3 }; });
-    const result = await project.run();
+    const result = await project.run({ now: () => new Date('2026-12-14T08:00:00Z') });
     assert.equal(result.status, 'stopped');
     assert.match(result.reason, /Usage limit: the 5-hour limit of the account was reached.*The builder worker was cut off\. Start the script again after the reset/s);
     assert.equal(project.calls().filter((call) => call.role === 'builder').length, 1, 'three attempts were allowed and none was spent on the limit');

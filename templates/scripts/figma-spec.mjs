@@ -11,11 +11,11 @@
 //
 // Usage: node scripts/figma-spec.mjs [project root]     (needs the FIGMA_TOKEN environment variable)
 //        node scripts/figma-spec.mjs design-images --bucket <id> [--root <dir>]   export the `Design images:` of a bucket
-import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseDesignLine } from './design-guard.mjs';
-import { canonicalRoot, planExcerpt } from './factory-guard.mjs';
+import { EXPORTED_IMAGES, canonicalRoot, planExcerpt } from './factory-guard.mjs';
 import { ensureExcluded } from './mcp-capture.mjs';
 
 export const SPEC_FILE = join('design', 'figma-spec.json');
@@ -357,6 +357,9 @@ function keepExportsOutOfGit(root, paths) {
     // No orchestrator file, or one that does not parse: the default applies.
   }
   ensureExcluded(root, paths);
+  // The run deletes these when it is finished; the list is how it tells them from images the owner put in the folder.
+  mkdirSync(dirname(join(root, EXPORTED_IMAGES)), { recursive: true });
+  appendFileSync(join(root, EXPORTED_IMAGES), paths.map((path) => `${path}\n`).join(''));
 }
 
 /**

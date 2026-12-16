@@ -1396,6 +1396,44 @@ export function explainDesignFiles(list) {
   ].join('\n');
 }
 
+/** Where the exporter of reference images lists the files it created, one path per line, for cleanRunFiles. */
+export const EXPORTED_IMAGES = '.claude/factory/exported-images.txt';
+
+/**
+ * Deletes what a finished run left on disk: the reference images the kit exported, the saved design values and the run's
+ * screenshots. Only files git does not track are touched, and in a `Design:` folder only the images the kit exported itself, so
+ * an image the owner put there stays. A plan with a pending bucket is not finished, and keeps everything.
+ * Returns { kept: reason } or { removed: number of files }.
+ */
+export function cleanRunFiles(root, { run = spawnSync } = {}) {
+  if (/^\|.*\|[ \t]*pending\b[^|\n]*\|[ \t]*$/im.test(readSafe(join(root, 'PLAN.md')))) return { kept: 'the plan has buckets that are still pending' };
+  const listed = run('git', ['ls-files', '-z'], { cwd: root, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
+  if (listed.status !== 0) return { kept: 'git could not list the tracked files' };
+  const tracked = new Set(listed.stdout.split('\0').filter(Boolean));
+  const filesUnder = (path) => {
+    if (!existsSync(join(root, path))) return [];
+    if (!statSync(join(root, path)).isDirectory()) return [path];
+    return readdirSync(join(root, path)).flatMap((name) => filesUnder(`${path}/${name}`));
+  };
+  const exported = readSafe(join(root, EXPORTED_IMAGES)).split(/\r?\n/).filter((path) => path.startsWith('design/') && !path.split('/').includes('..'));
+  const candidates = new Set([...exported, ...['design/sources', 'design/figma-spec.json', '.claude/factory/shots', 'e2e-out'].flatMap(filesUnder)]);
+  let removed = 0;
+  const folders = new Set();
+  for (const path of candidates) {
+    if (tracked.has(path) || !existsSync(join(root, path))) continue;
+    rmSync(join(root, path), { force: true });
+    removed += 1;
+    for (let folder = dirname(path); folder !== '.'; folder = dirname(folder)) folders.add(folder);
+  }
+  // Deepest first, so a folder that only held emptied folders goes too.
+  for (const folder of [...folders].sort((a, b) => b.length - a.length)) {
+    const full = join(root, folder);
+    if (existsSync(full) && !readdirSync(full).length) rmSync(full, { recursive: true });
+  }
+  rmSync(join(root, EXPORTED_IMAGES), { force: true });
+  return { removed };
+}
+
 const safeId = (id) => String(id).replace(/[^\w.-]+/g, '-');
 
 /**
@@ -1708,6 +1746,11 @@ async function main(argv) {
       result.notes.push(...notes);
       console.log(options.json ? JSON.stringify(result, null, 2) : explainPreflight(result));
       return result.ok ? 0 : 1;
+    }
+    case 'clean-run': {
+      const result = cleanRunFiles(options.root);
+      console.log(result.kept ? `nothing was deleted: ${result.kept}.` : `deleted ${result.removed} file(s) the run had left on disk (reference images, saved design values, screenshots).`);
+      return 0;
     }
     case 'design-files': {
       const list = designFiles(options.root);
