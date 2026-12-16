@@ -95,8 +95,9 @@ frame; no model is involved) into the `Design:` folder under that name. It needs
 line or Figma links. An image that is already in the folder is never overwritten, and only the missing ones are requested. Names follow the
 design guard's rule (`<device>-<width>-<theme>`, device one of web, desktop, phone, mobile or tablet, with an optional prefix such
 as `sort-`); another name is refused, because the guard would silently ignore it. A node Figma cannot render, a missing token, a
-file key or a folder outside the project stops the run with the fix; the images that worked are saved. The exported files are new
-files of the bucket, so they are committed with it, like a hand-made design pack. Checked against the real Figma API for the
+file key or a folder outside the project stops the run with the fix; the images that worked are saved. The exported files are build
+inputs, like `design/sources/`: each one is added to `.git/info/exclude`, so no bucket commits it (`"commitDesignSources": true` turns
+that off). Checked against the real Figma API for the
 frame sizes (360x844, 740x360, 1440x1000); not yet used in a full run. A manager that does not run the driver's bucket loop (the
 `/wk-run-factory` skill) runs the same export with `node scripts/figma-spec.mjs design-images --bucket <id>`; the skill says to
 do that before it treats an empty `Design:` folder as a stop.
@@ -132,8 +133,9 @@ a megabyte, in the main branch of a product; with the project's own reference pi
 60% of that repository.
 
 `node scripts/factory-guard.mjs design-files` lists the design inputs git tracks (the saved sources, the folders of the plan's
-`Design:` lines) with their sizes, and says how to take them out of the repository; it changes nothing. The reference pictures in a
-`Design:` folder are put there by the project, not by the kit: the kit does not remove them, but the end of a run tells you about them.
+`Design:` lines) with their sizes, and says how to take them out of the repository; it changes nothing. Pictures you put in a
+`Design:` folder yourself are yours: the kit neither excludes nor removes them. Files that were committed before (by an older kit,
+for example) stay tracked until you delete or untrack them.
 
 ## What the workers are told
 

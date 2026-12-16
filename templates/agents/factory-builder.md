@@ -57,6 +57,8 @@ Run the project's commands from the project folder the caller names. A script th
   caller names a branch, run `git branch --show-current` before you edit anything and, if it differs, stop and report
   `blocked: on branch <x>, expected <y>` without changing a file. You may not run `git add`,
   `commit`, `checkout`, `switch`, `reset`, `stash`, `merge`, `rebase` or `push`, or create a branch.
+- **No changelog entry.** Do not edit `CHANGELOG.md` and do not run the changelog skill: the factory writes the entry
+  when it commits the bucket, and a line written by hand is reverted or ends up there twice.
 - **No network, no installs, no secrets.** Do not install packages, call a service, or read or print a token or key,
   unless the bucket's plan names the exact dependency to add.
 - **The exact numbers of a design come from the saved sources, never from prose.** When the project has

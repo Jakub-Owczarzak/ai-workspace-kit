@@ -16,6 +16,13 @@ approval again for anything the plan covers. Stop and ask only where this skill 
 **If the user did not ask you in this conversation to run the factory, do nothing and say so.** Some tools start a
 skill on their own from its description, and this one pushes code.
 
+**There are two factories, and their names are easy to mix up.** This one builds inside this session, with subagents.
+`/wk-run-factory-driver` hands the same plan to `scripts/factory-run.mjs`, which builds with its own workers, outlives this
+session and keeps a run log. When that skill is installed, this is a fresh start (no bucket of the plan is built yet) and
+the user's words do not already say which one, ask once before the preflight: "This builds in this session. Did you mean
+`/wk-run-factory-driver`, the script-driven factory?" If they did, tell them to type that command and stop; do not start
+it yourself. Never ask on a continuation or in a run with nobody to answer.
+
 ## 0. Preflight (always first)
 
 A fresh worktree of the repository does not have the git-ignored `AGENTS.md` (the commands and the e2e line): run
@@ -129,8 +136,8 @@ The preflight lists the buckets still to build. For each one:
      reference of its own viewport and theme (`web-1440-light.png` with `home-web-1440-light.png`): see the design check
      in step 5. If the bucket has a `Design images: <node> = <name>, ...` line, run
      `node scripts/figma-spec.mjs design-images --bucket <id>` first, before you look at the folder: it exports the reference
-     images from Figma with no model in the loop (needs `FIGMA_TOKEN`; an image already there is kept) and the pull request
-     of the bucket carries them. If that command exits 1, or the folder has no reference images and the bucket has no such line,
+     images from Figma with no model in the loop (needs `FIGMA_TOKEN`; an image already there is kept) and keeps them out of git
+     like the other saved design files: never stage or force-add them. If that command exits 1, or the folder has no reference images and the bucket has no such line,
      or the bucket made no screenshots, stop (section 4).
    - **A plan with a `Figma:` link or a `- Sources: figma <fileKey> nodes <ids>` line, or a project with `.claude/sources.json`,** names a design the
      numbers of which must not pass through anyone's words, yours included. Before the first bucket run
