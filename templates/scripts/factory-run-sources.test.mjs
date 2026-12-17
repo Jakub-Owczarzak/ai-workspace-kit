@@ -193,6 +193,17 @@ describe('MCP sources: raw results captured by the script before the first bucke
     assert.doesNotMatch(given, /hero-visual--72-18551\.txt \(\d+ characters\)[^\n]*ONLY AN OUTLINE/, 'a part that came back whole is not marked');
   });
 
+  it('publishes the sources again, with no new call, when the state says they are saved and the folder is gone', async () => {
+    const project = makeProject({ names: ['Alpha'], scenario: { 'sources:sources:1': { stdout: [event(TREE)] } } });
+    withSources(project);
+    assert.equal((await project.run({ sourcesOnly: true })).status, 'done', project.output.join('\n'));
+    const index = join(project.root, 'design', 'sources', 'figma', 'index.json');
+    rmSync(join(project.root, 'design', 'sources', 'figma'), { recursive: true });
+    assert.equal((await project.run({ sourcesOnly: true })).status, 'done', project.output.join('\n'));
+    assert.ok(existsSync(index));
+    assert.equal(sourceCalls(project).length, 1);
+  });
+
   describe('a sources.json that outlived its plan', () => {
     const saved = (project) => join(project.root, 'design', 'sources', 'figma');
     const projectFor = (nodes, state = {}) => {

@@ -2390,6 +2390,11 @@ async function run({ root, env, out, pushApproved, sourcesOnly = false, ghComman
     }
     out(`Sources: "${source.name}" in .claude/sources.json names no design node of this plan, so it is left over from another plan and is not used.${kept ? ` Its saved results were moved to ${kept.replaceAll('\\', '/')}.` : ''} Replace or delete the entry if this plan needs MCP sources.`);
   }
+  // The state says the sources were saved; only the files prove it. Captures already made are published again without a call.
+  if (state.mcpSources && declared.sources.some((source) => !existsSync(join(root, 'design', 'sources', source.name, 'index.json')))) {
+    delete state.mcpSources;
+    writeState(root, state);
+  }
   // `reuseSources` (on unless `"reuseSources": false`): a fresh worktree copies the saved sources of another worktree of the
   // repository instead of asking the design server again, when the Figma file is at the version they were captured at (the version
   // comes with the REST answer, so this needs FIGMA_TOKEN and the Sources line of the plan: without them nothing is copied). It

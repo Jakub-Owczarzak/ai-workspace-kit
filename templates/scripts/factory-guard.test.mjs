@@ -1564,6 +1564,19 @@ describe('command line', () => {
     });
   });
 
+  it('handoff-clear removes the handoff an earlier plan left under the bucket number, and no other', () => {
+    withProject((root) => {
+      const dir = join(root, '.claude', 'factory', 'handoff');
+      mkdirSync(dir, { recursive: true });
+      for (const id of ['2', '3']) writeFileSync(join(dir, `${id}.md`), 'Status: done\n');
+      assert.equal(run(['handoff-clear', '--bucket', '2'], root).status, 0);
+      assert.equal(existsSync(join(dir, '2.md')), false);
+      assert.equal(existsSync(join(dir, '3.md')), true);
+      assert.equal(run(['handoff-clear', '--bucket', '2'], root).status, 0, 'nothing to remove is fine');
+      assert.equal(run(['handoff-clear'], root).status, 2, 'needs --bucket');
+    });
+  });
+
   // Claude Code refuses a Write-tool call under `.claude/` in an unattended run, so the handoff and the pull request
   // text go through this script instead (a script is not subject to that check). The text arrives on stdin.
   const runWithInput = (args, root, input) => {

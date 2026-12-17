@@ -74,6 +74,19 @@ describe('design-images command (for a manager that is not the driver)', () => {
     assert.equal(code, 0);
     assert.equal(stand.asked[0].path, '/v1/images/FROMSTATE');
   });
+  it('exports for a plain plan, whose bucket has only a Figma link and no Design images line', async () => {
+    const stand = await figma();
+    const root = tempRoot(`- Figma: https://www.figma.com/design/${KEY}/App?node-id=1-1`);
+    writeFileSync(join(root, 'AGENTS.md'), '**Commands**\n```\nnpm run e2e       # e2e\n```\n');
+    mkdirSync(join(root, '.claude'), { recursive: true });
+    writeFileSync(join(root, '.claude', 'workflow.json'), JSON.stringify({ overrides: { 'tests.e2e': 'browser' } }));
+    mkdirSync(join(root, 'design'), { recursive: true });
+    writeFileSync(join(root, 'design', 'figma-spec.json'), JSON.stringify({ source: { fileKey: KEY }, textStyles: [], frames: [{ id: '1:1', name: 'Mobile 360 · Shell · Dark', type: 'FRAME', width: 360, height: 800, children: [] }] }));
+    const { code, said } = await quiet(() => designImagesCommand(['--bucket', '1', '--root', root], { FIGMA_TOKEN: 't', FIGMA_API_BASE: stand.base }));
+    assert.equal(code, 0, said);
+    assert.match(said, /Exported 1 reference image\(s\) from Figma into design\/shell/);
+    assert.equal(stand.asked[0].ids, '1:1');
+  });
   it('says nothing is to be done, and exits 0, for a bucket without the line or with the images in place', async () => {
     const stand = await figma();
     const none = tempRoot('- Design: design/x');

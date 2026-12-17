@@ -104,6 +104,9 @@ The preflight lists the buckets still to build. For each one:
      default branch (never the start branch: merged bottom up it would fold into that branch and nothing would reach main). The pull requests
      of one run are always one stack (the rule is at the top of `references/github.md`, with GitHub's links): never
      open independent PRs for the buckets of one run.
+   Before the **first** builder of a bucket, run `node scripts/factory-guard.mjs handoff-clear --bucket <id>`: handoff files
+   are named by bucket number, so one that is already there is an earlier plan's. Not when you resume the bucket or send
+   its builder back.
 2. **Build.** Start the `factory-builder` subagent with the bucket id, the project commands (and the e2e command for an
    `E2E: yes` bucket), the rules in force, the `factory.untrustedText` value, and the handoff path `.claude/factory/handoff/<id>.md`. It gets its own plan
    with `node scripts/factory-guard.mjs plan-excerpt --bucket <id>`: do not print that excerpt and paste it into the
