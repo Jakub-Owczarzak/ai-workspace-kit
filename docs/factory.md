@@ -37,7 +37,11 @@ stops without changing anything (a dirty tree, a bucket without "Done when", an 
 
 ## What it does, per bucket
 
-1. A branch `factory/<id>-<name>`.
+1. A branch `factory/<id>-<name>`. The first branch of a plan starts from the checkout, so the driver stops when the
+   checkout has commits and changes the default branch does not (they would end up in the plan's first pull request).
+   Switch to the default branch, or set `FACTORY_START_HERE=1` to build on them on purpose. What an earlier plan in the
+   same folder left behind is not used: its saved progress is archived, and a source in `.claude/sources.json` that names
+   no design node of the new plan is skipped, with its saved results moved to `.claude/factory/other-plan-sources/`.
 2. A fresh `factory-builder` subagent builds the bucket, runs the checks and fixes its own failures (at most 3 rounds
    inside its run). It edits files and runs commands; it never commits, pushes or switches branches. It writes its
    full report to a **handoff file** (`.claude/factory/handoff/<bucket>.md`, git-ignored) and replies with a few lines
@@ -157,7 +161,8 @@ Every bucket of a plan becomes one pull request, and **the pull requests of one 
 targets the default branch (`main`), each next one targets the branch of the layer below it, and a person merges them
 from the bottom up. The first layer targets the default branch, not the branch the run started on, because a stack whose
 first layer targets a side branch folds into that branch when it is merged and nothing reaches `main`; the commits of the
-start branch that `main` lacks (the kit and the run's settings) travel with the first layer. Delete each branch after its
+start branch that `main` lacks (the kit and the run's settings) travel with the first layer when the run was started with
+`FACTORY_START_HERE=1`; without it such a start stops. Delete each branch after its
 merge (see below): GitHub then retargets the next layer to `main`. Each layer contains the one below it, so merging in that order cannot conflict, whatever order the
 layers are reviewed in. Work that does not build on the plan's other buckets belongs in its own plan and run, which gets
 its own stack; the factory never opens independent pull requests for the buckets of one plan.

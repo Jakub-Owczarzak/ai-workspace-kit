@@ -1254,14 +1254,26 @@ function writeState(root, state) {
 /**
  * A new PLAN.md in a folder that already ran another one: the saved progress is the old plan's, and its "bucket 1 is done"
  * would skip the new bucket 1. When no saved bucket is in the plan (same number and name), everything saved is moved to
- * `.claude/factory/archive/<time>/` and the run starts clean. Returns that folder, or null.
+ * `.claude/factory/archive/<time>/` and the run starts clean. A start that saved no bucket yet (`--sources-only`) still saved the
+ * old plan's design sources and start point: there the plan's title, against the copy kept of the last start, tells the plans apart.
+ * Returns that folder, or null.
  */
 function setOldPlanAside(root) {
   const saved = Object.entries(readState(root).buckets);
   const planFile = join(root, 'PLAN.md');
-  const rows = existsSync(planFile) ? bucketRows(readFileSync(planFile, 'utf8')) : [];
-  if (!saved.length || !rows.length) return null;
-  if (saved.some(([id, bucket]) => rows.some((row) => row.id === id && (!bucket.name || row.name === bucket.name)))) return null;
+  if (!existsSync(planFile)) return null;
+  const planText = readFileSync(planFile, 'utf8');
+  const rows = bucketRows(planText);
+  if (!rows.length) return null;
+  if (saved.length) {
+    if (saved.some(([id, bucket]) => rows.some((row) => row.id === id && (!bucket.name || row.name === bucket.name)))) return null;
+  } else {
+    const title = (text) => text.match(/^#\s+(.+)$/m)?.[1].trim();
+    const last = join(root, PLAN_COPY);
+    if (!existsSync(statePath(root)) || !existsSync(last)) return null;
+    const before = title(readFileSync(last, 'utf8'));
+    if (!before || !title(planText) || before === title(planText)) return null;
+  }
   const archive = join(FACTORY_DIR, 'archive', new Date().toISOString().replace(/[:.]/g, '-'));
   mkdirSync(join(root, archive), { recursive: true });
   // What belongs to the run that is working now stays: its lock, and the files --wait reads.
@@ -1270,6 +1282,39 @@ function setOldPlanAside(root) {
     if (!stays.has(name)) moveEntry(join(root, FACTORY_DIR, name), join(root, archive, name));
   }
   return archive;
+}
+
+/**
+ * The declared sources that were written for another plan: every call of theirs that names a Figma node names one this plan
+ * does not have (not a node of its Sources line, not one it mentions, not inside or around them). A source with one call that
+ * fits, with no call that names a node, or in a plan whose nodes are not in the saved design, is not judged.
+ */
+function sourcesOfAnotherPlan(root, sources, planText) {
+  const line = parseSourcesLine(planText);
+  if (!line?.fileKey || !line.nodes.length) return [];
+  const parents = new Map();
+  const walk = (node, parent) => {
+    parents.set(node.id, parent);
+    for (const child of node.children ?? []) walk(child, node.id);
+  };
+  for (const node of readSavedSpec(root)?.frames ?? []) walk(node, null);
+  if (!line.nodes.some((id) => parents.has(id))) return [];
+  const within = (id, ids) => {
+    for (let at = id; at; at = parents.get(at)) if (ids.has(at)) return true;
+    return false;
+  };
+  const roots = new Set(line.nodes);
+  const mentioned = new Set([...planText.matchAll(/(?<![\d.])(\d+)(?::|-(?=\d))(\d+)(?!\d)/g)].map((match) => `${match[1]}:${match[2]}`));
+  const fits = ({ fileKey, nodeId }) => {
+    if (fileKey && fileKey !== line.fileKey) return false;
+    const id = String(nodeId).replace('-', ':');
+    // A page (0:1) is around everything, and the saved design does not hold pages.
+    return id.startsWith('0:') || mentioned.has(id) || within(id, roots) || line.nodes.some((root) => within(root, new Set([id])));
+  };
+  return sources.filter((source) => {
+    const named = source.calls.filter((call) => call.args?.nodeId);
+    return named.length > 0 && !named.some((call) => fits(call.args));
+  });
 }
 
 /** The instructions of an agent file (`factory-builder`, `reviewer`) without its front matter, or null. */
@@ -2324,6 +2369,27 @@ async function run({ root, env, out, pushApproved, sourcesOnly = false, ghComman
   // that fails twice stops the run once, before any bucket. A project without the file skips this.
   const declared = loadSources(root);
   if (declared.problems.length) return stop(`Sources: ${declared.problems[0]}`, declared.problems.join('\n'), 'What to do next: fix .claude/sources.json, then start the script again.');
+  // sources.json outlives its plan. Left in, its saved results are listed to the builders as this plan's design.
+  const otherPlan = sourcesOfAnotherPlan(root, declared.sources, planText);
+  if (otherPlan.length || state.otherPlanSources) {
+    state.otherPlanSources = otherPlan.map((source) => source.name);
+    writeState(root, state);
+  }
+  for (const source of otherPlan) {
+    declared.sources.splice(declared.sources.indexOf(source), 1);
+    const folder = join('design', 'sources', source.name);
+    let kept = '';
+    if (existsSync(join(root, folder)) && !git(root, ['ls-files', '--', folder.replaceAll('\\', '/')]).stdout.trim()) {
+      kept = join(FACTORY_DIR, 'other-plan-sources', `${source.name}-${new Date().toISOString().replace(/[:.]/g, '-')}`);
+      mkdirSync(dirname(join(root, kept)), { recursive: true });
+      moveEntry(join(root, folder), join(root, kept));
+    }
+    if (state.mcpSources) {
+      delete state.mcpSources;
+      writeState(root, state);
+    }
+    out(`Sources: "${source.name}" in .claude/sources.json names no design node of this plan, so it is left over from another plan and is not used.${kept ? ` Its saved results were moved to ${kept.replaceAll('\\', '/')}.` : ''} Replace or delete the entry if this plan needs MCP sources.`);
+  }
   // `reuseSources` (on unless `"reuseSources": false`): a fresh worktree copies the saved sources of another worktree of the
   // repository instead of asking the design server again, when the Figma file is at the version they were captured at (the version
   // comes with the REST answer, so this needs FIGMA_TOKEN and the Sources line of the plan: without them nothing is copied). It
@@ -2443,7 +2509,10 @@ async function run({ root, env, out, pushApproved, sourcesOnly = false, ghComman
         out(`Sources: ${source.name} ${call.tool} captured (${outcome.text.length} characters) as ${call.file}.`);
       }
     }
-    const published = publishCaptures(root, declared.sources, state.captures, { workerTool: worker.tool, figma: state.sources?.version ? { fileKey: state.sources.fileKey, version: state.sources.version, lastModified: state.sources.lastModified } : null });
+    // What an earlier list of calls left behind is not part of these sources (an outline of it would be reported as this run's).
+    const current = new Set(declared.sources.flatMap((source) => source.calls.map((call) => `${source.name}:${call.file}`)));
+    for (const key of Object.keys(state.captures)) if (!current.has(key)) delete state.captures[key];
+    const published = publishCaptures(root, declared.sources, state.captures,{ workerTool: worker.tool, figma: state.sources?.version ? { fileKey: state.sources.fileKey, version: state.sources.version, lastModified: state.sources.lastModified } : null });
     const outlines = Object.entries(state.captures).filter(([, record]) => record.sparse && !record.ownValuesSaved).map(([key]) => key.split(':').slice(1).join(':'));
     state.mcpSources = { dirs: published, at: new Date().toISOString(), outlines };
     writeState(root, state);
@@ -2523,10 +2592,13 @@ async function run({ root, env, out, pushApproved, sourcesOnly = false, ghComman
   };
   for (const item of todo) {
     const { id, name } = item;
+    const firstTime = !state.buckets[id];
     const entry = (state.buckets[id] ??= { name, step: 'build', calls: {}, fixRounds: 0 });
     entry.name = name;
     entry.branch ??= layout === 'single' ? `factory/${planName}` : `factory/${slug(id)}-${slug(name)}`;
     const handoff = handoffPath(root, id);
+    // Handoffs are named by bucket id alone, so one that is here already was written for an earlier plan.
+    if (firstTime) rmSync(handoff, { force: true });
     const handoffRelative = join(FACTORY_DIR, 'handoff', `${String(id).replace(/[^\w.-]+/g, '-')}.md`);
 
     // 1. The branch.
@@ -2534,6 +2606,19 @@ async function run({ root, env, out, pushApproved, sourcesOnly = false, ghComman
     if (git(root, ['branch', '--show-current']).stdout.trim() !== entry.branch) {
       const exists = git(root, ['rev-parse', '--verify', '--quiet', `refs/heads/${entry.branch}`]).status === 0;
       // The commit a new branch starts from is the base of its pull request text.
+      const current = git(root, ['branch', '--show-current']).stdout.trim();
+      const target = pre.defaultBranch || 'main';
+      const firstBranch = !exists && Object.values(state.buckets).every((other) => !other.baseCommit);
+      if (firstBranch && current !== target && env.FACTORY_START_HERE !== '1') {
+        const base = [`origin/${target}`, target].find((ref) => git(root, ['rev-parse', '--verify', '--quiet', ref]).status === 0);
+        const ahead = base ? Number(git(root, ['rev-list', '--count', `${base}..HEAD`]).stdout.trim()) : 0;
+        // A branch that was squash-merged has its own commits and nothing of its own in the files.
+        if (ahead > 0 && git(root, ['diff', '--quiet', base, 'HEAD']).status !== 0) {
+          delete state.buckets[id];
+          writeState(root, state);
+          return stop(`Bucket ${id}: the checkout is on ${current || 'a detached commit'}, which has ${ahead} commit${ahead === 1 ? '' : 's'} that ${base} does not. The first branch of this plan would start there and its pull request would carry that work.`, '', `What to do next: switch to ${target} and start the script again. To build on that work on purpose, start it with FACTORY_START_HERE=1.`);
+        }
+      }
       if (!exists) entry.baseCommit ??= git(root, ['rev-parse', 'HEAD']).stdout.trim();
       const switched = git(root, exists ? ['switch', '--quiet', entry.branch] : ['switch', '--quiet', '-c', entry.branch]);
       if (switched.status !== 0) return stop(`Bucket ${id}: could not switch to ${entry.branch}.`, switched.stderr);

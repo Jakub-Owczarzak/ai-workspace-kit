@@ -1127,7 +1127,15 @@ export function unsavedSources(root) {
   } catch {
     return [];
   }
+  // The driver sets aside a source written for another plan and records its name: that one is not missing.
+  let otherPlan = [];
+  try {
+    otherPlan = JSON.parse(readFileSync(join(root, '.claude', 'factory', 'driver-state.json'), 'utf8')).otherPlanSources ?? [];
+  } catch {
+    otherPlan = [];
+  }
   return names
+    .filter((name) => !otherPlan.includes(name))
     .filter((name) => !existsSync(join(root, 'design', 'sources', name, 'index.json')))
     .map((name) => `design source "${name}" is declared in .claude/sources.json but not saved under design/sources/${name}/: run node scripts/factory-run.mjs --sources-only, and if it stops, stop too. A bucket is never built or verified without the saved design values.`);
 }

@@ -12,7 +12,7 @@
 //       "calls": [ { "tool": "get_metadata", "args": { "fileKey": "...", "nodeId": "72:19984" }, "file": "mobile-light.txt" } ] } ] }
 //
 // Works with any worker that can use MCP: Claude Code (headless, stream-json) and OpenCode (run --format json).
-import { copyFileSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { copyFileSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { dirname, join, resolve } from 'node:path';
@@ -368,6 +368,11 @@ export function publishCaptures(root, sources, records, { workerTool = 'unknown'
   for (const source of sources) {
     const dir = join(root, SAVED_DIR, source.name);
     mkdirSync(dir, { recursive: true });
+    // A result of a call that is no longer declared would still be searched by the workers and scanned for icons.
+    const declaredFiles = new Set(source.calls.map((call) => call.file));
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      if (entry.isFile() && entry.name.endsWith('.txt') && !declaredFiles.has(entry.name)) rmSync(join(dir, entry.name));
+    }
     const entries = source.calls.map((call) => {
       const record = records[`${source.name}:${call.file}`];
       copyFileSync(join(root, CAPTURE_DIR, source.name, call.file), join(dir, call.file));

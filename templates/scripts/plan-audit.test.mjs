@@ -65,6 +65,14 @@ describe('the plan audit: frames and buckets', () => {
     }
   });
 
+  it('counts a frame a bucket names with a Figma link', () => {
+    const link = (id) => `[frame](https://www.figma.com/design/abc/App?node-id=${id}&m=dev)`;
+    const lines = [`- Done when: matches ${link('10-1')} at 1920 and ${link('10-3')} at 360`];
+    const result = auditPlan({ planText: plan({ buckets: [{ lines }] }), spec: SPEC });
+    assert.deepEqual(result.frames.map((entry) => [entry.id, entry.buckets]), [['10:1', ['1']], ['10:3', ['1']]]);
+    assert.deepEqual(of(result, 'frame-uncovered'), []);
+  });
+
   it('counts a bucket that names the whole section, and a bucket already done', () => {
     const result = auditPlan({ planText: plan({ buckets: [{ status: 'done', lines: ['- Design nodes: 1:1'] }] }), spec: SPEC });
     assert.deepEqual(of(result, 'frame-uncovered'), []);

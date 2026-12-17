@@ -2,11 +2,12 @@
 // The factory driver: design and MCP sources and autonomous mode.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, it } from 'node:test';
+import { unsavedSources } from './factory-guard.mjs';
 import { autoAnswerText, prFacts, loadOrchestratorConfig, parseArgs, savedSourcesText } from './factory-run.mjs';
 import { ENV, git, makeProject } from '../../test-support/factory-run-fixtures.mjs';
 
@@ -190,6 +191,48 @@ describe('MCP sources: raw results captured by the script before the first bucke
     assert.match(given, /hero-visual\.txt \(\d+ characters\): get_design_context .*ONLY AN OUTLINE/);
     assert.match(given, /values of its parts are in hero-visual--72-18551\.txt, hero-visual--72-18606\.txt/);
     assert.doesNotMatch(given, /hero-visual--72-18551\.txt \(\d+ characters\)[^\n]*ONLY AN OUTLINE/, 'a part that came back whole is not marked');
+  });
+
+  describe('a sources.json that outlived its plan', () => {
+    const saved = (project) => join(project.root, 'design', 'sources', 'figma');
+    const projectFor = (nodes, state = {}) => {
+      const project = makeProject({ names: ['Alpha'], scenario: { 'sources:sources:1': { stdout: [event(TREE)] } } });
+      const plan = join(project.root, 'PLAN.md');
+      const [first, ...rest] = readFileSync(plan, 'utf8').split('\n');
+      writeFileSync(plan, [first, `- Sources: figma n5iABADfx4c0Ju4OW6KcmE nodes ${nodes}`, ...rest].join('\n'));
+      withSources(project);
+      mkdirSync(join(project.root, 'design'), { recursive: true });
+      writeFileSync(join(project.root, 'design', 'figma-spec.json'), JSON.stringify({ source: { fileKey: 'n5iABADfx4c0Ju4OW6KcmE', fetchedAt: 'T' }, textStyles: [], frames: [{ id: nodes, name: 'Root', type: 'FRAME', children: [] }] }));
+      mkdirSync(join(project.root, '.claude', 'factory'), { recursive: true });
+      writeFileSync(join(project.root, '.claude', 'factory', 'driver-state.json'), JSON.stringify({ buckets: {}, sources: { fileKey: 'n5iABADfx4c0Ju4OW6KcmE' }, ...state }));
+      return project;
+    };
+
+    it('is not used by a plan for other nodes, its saved results are moved out of design/, and it is not called missing', async () => {
+      const project = projectFor('170:103', { mcpSources: { dirs: [], outlines: [] } });
+      mkdirSync(saved(project), { recursive: true });
+      writeFileSync(join(saved(project), 'mobile-light.txt'), TREE);
+      const result = await project.run({ sourcesOnly: true });
+      assert.equal(result.status, 'done', project.output.join('\n'));
+      assert.match(project.output.join('\n'), /"figma" in \.claude\/sources\.json names no design node of this plan/);
+      assert.equal(sourceCalls(project).length, 0);
+      assert.equal(existsSync(saved(project)), false);
+      const aside = join(project.root, '.claude', 'factory', 'other-plan-sources');
+      assert.equal(readFileSync(join(aside, readdirSync(aside)[0], 'mobile-light.txt'), 'utf8'), TREE);
+      assert.deepEqual(unsavedSources(project.root), []);
+    });
+
+    it('is used by the plan whose node it names, without what an earlier list of calls left behind', async () => {
+      const project = projectFor('72:19984', { captures: { 'figma:old.txt': { sparse: true } } });
+      mkdirSync(saved(project), { recursive: true });
+      writeFileSync(join(saved(project), 'old.txt'), 'of another list of calls');
+      const result = await project.run({ sourcesOnly: true });
+      assert.equal(result.status, 'done', project.output.join('\n'));
+      assert.equal(sourceCalls(project).length, 1);
+      assert.equal(readFileSync(join(saved(project), 'mobile-light.txt'), 'utf8'), TREE);
+      assert.equal(existsSync(join(saved(project), 'old.txt')), false);
+      assert.doesNotMatch(project.output.join('\n'), /came back as outlines/);
+    });
   });
 
   // sourcesVia "rest": the Figma REST spec (design/figma-spec.json) holds the own values of every node, so an outline of a node it

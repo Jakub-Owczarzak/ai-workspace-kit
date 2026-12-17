@@ -58,9 +58,10 @@ function drawnTexts(spec) {
   return texts.join('\n');
 }
 
-/** Node ids a plan text names; `Design nodes:` and `Design images:` lines may write them with a dash. */
+/** Node ids a plan text names. A Figma link, a `Design nodes:` line and a `Design images:` line write them with a dash. */
 function namedNodes(value) {
   const ids = new Set(nodeIds(value));
+  for (const match of String(value).matchAll(/[?&]node-id=(\d+)-(\d+)/g)) ids.add(`${match[1]}:${match[2]}`);
   for (const line of String(value).split('\n')) {
     if (!/^\s*-\s*Design (?:nodes|images):/i.test(line)) continue;
     for (const match of line.matchAll(/(?<![\w.])(\d+)-(\d+)(?=\s*(?:,|=|$))/g)) ids.add(`${match[1]}:${match[2]}`);
