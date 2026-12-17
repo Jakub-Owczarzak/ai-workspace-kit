@@ -290,7 +290,7 @@ process.exit(code);
     writeFileSync(join(project.root, 'kit-settings.txt'), 'x');
     git(project.root, 'add', '-A');
     git(project.root, 'commit', '-q', '-m', 'the run settings');
-    const result = await project.runPr();
+    const result = await project.runPr({}, { FACTORY_START_HERE: '1' });
     assert.equal(result.status, 'done', project.output.join('\n'));
     assert.match(project.output.join('\n'), /The first pull request targets main and also carries the 1 commit of feature\/start that main does not have/);
     assert.equal(project.gh().prs[0].base, 'main');

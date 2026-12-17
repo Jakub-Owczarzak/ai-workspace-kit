@@ -10,6 +10,7 @@
 //   node scripts/factory-guard.mjs plan-excerpt [--bucket <id>]   The Intent Anchor and the pending buckets' plans (or one
 //                                                         bucket's), so a run does not read the whole PLAN.md
 //   node scripts/factory-guard.mjs handoff-check --bucket <id>   Is .claude/factory/handoff/<id>.md complete and done? 0/1
+//   node scripts/factory-guard.mjs handoff-clear --bucket <id>   Before a bucket's first builder: remove the handoff an earlier plan left under this number
 //   node scripts/factory-guard.mjs handoff-write --bucket <id>   Store the handoff text read from standard input as
 //                                                         .claude/factory/handoff/<id>.md (use this, not a file-writing tool:
 //                                                         Claude Code refuses that tool under .claude/ in an unattended run)
@@ -1127,7 +1128,15 @@ export function unsavedSources(root) {
   } catch {
     return [];
   }
+  // The driver sets aside a source written for another plan and records its name: that one is not missing.
+  let otherPlan = [];
+  try {
+    otherPlan = JSON.parse(readFileSync(join(root, '.claude', 'factory', 'driver-state.json'), 'utf8')).otherPlanSources ?? [];
+  } catch {
+    otherPlan = [];
+  }
   return names
+    .filter((name) => !otherPlan.includes(name))
     .filter((name) => !existsSync(join(root, 'design', 'sources', name, 'index.json')))
     .map((name) => `design source "${name}" is declared in .claude/sources.json but not saved under design/sources/${name}/: run node scripts/factory-run.mjs --sources-only, and if it stops, stop too. A bucket is never built or verified without the saved design values.`);
 }
@@ -1710,7 +1719,7 @@ export function stackLink({ start, branches = [], host, writeBody }) {
  * (/wk-run-factory). Only the script-driven package installs plan-complete.mjs; without it the plan stays as written.
  * Loaded when asked: both files import this one.
  */
-async function planCompleter(root) {
+export async function planCompleter(root) {
   let completePlan;
   let readSavedSpec;
   try {
@@ -1935,6 +1944,17 @@ async function main(argv) {
         return 1;
       }
       console.log(`ok: handoff for bucket ${options.bucket} is complete (${path})`);
+      return 0;
+    }
+    case 'handoff-clear': {
+      if (!options.bucket) {
+        console.error('handoff-clear needs --bucket <id>');
+        return 2;
+      }
+      const path = handoffPath(options.root, options.bucket);
+      const there = existsSync(path);
+      rmSync(path, { force: true });
+      console.log(there ? `removed the handoff an earlier plan left for bucket ${options.bucket} (${path})` : `ok: no handoff for bucket ${options.bucket} yet`);
       return 0;
     }
     case 'handoff-write':

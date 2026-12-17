@@ -496,6 +496,15 @@ describe('a run with fake workers', () => {
     assert.ok(first.promptChars / 4 < 25000, `prompt of about ${Math.round(first.promptChars / 4)} tokens`);
   });
 
+  it('removes a handoff an earlier plan left under the same bucket number, before the builder runs', async () => {
+    const project = makeProject({ names: ['Alpha'], scenario: { '1:builder:1': { exit: 1 } } });
+    const handoff = join(project.root, '.claude', 'factory', 'handoff', '1.md');
+    mkdirSync(dirname(handoff), { recursive: true });
+    writeFileSync(handoff, 'Status: done\n\nRan: the work of another plan\n');
+    assert.equal((await project.run()).status, 'stopped');
+    assert.doesNotMatch(existsSync(handoff) ? readFileSync(handoff, 'utf8') : '', /another plan/);
+  });
+
   it('writes one usage record per worker call, tagged with the tool and the side (paid or local)', async () => {
     const project = makeProject();
     await project.run();

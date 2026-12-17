@@ -15,7 +15,7 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, writ
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseDesignLine } from './design-guard.mjs';
-import { EXPORTED_IMAGES, canonicalRoot, planExcerpt } from './factory-guard.mjs';
+import { EXPORTED_IMAGES, canonicalRoot, planCompleter, planExcerpt } from './factory-guard.mjs';
 import { ensureExcluded } from './mcp-capture.mjs';
 
 export const SPEC_FILE = join('design', 'figma-spec.json');
@@ -539,7 +539,8 @@ export async function designImagesCommand(argv, env = process.env) {
     console.error(`There is no PLAN.md in ${root}.`);
     return 1;
   }
-  const block = planExcerpt(planText, bucket);
+  // A plain plan has no `Design images:` line of its own: it is filled in, as for `plan-excerpt` and the driver.
+  const block = planExcerpt((await planCompleter(root)).complete(planText), bucket);
   let fileKey = parseSourcesLine(planText)?.fileKey;
   try {
     fileKey = JSON.parse(readFileSync(join(root, '.claude', 'factory', 'driver-state.json'), 'utf8')).sources?.fileKey ?? fileKey;
