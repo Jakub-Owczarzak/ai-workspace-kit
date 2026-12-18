@@ -1408,6 +1408,9 @@ export function explainDesignFiles(list) {
 /** Where the exporter of reference images lists the files it created, one path per line, for cleanRunFiles. */
 export const EXPORTED_IMAGES = '.claude/factory/exported-images.txt';
 
+/** The file name the exporter gives a reference image (<device>-<width>-<theme>.png, maybe with a state before it). */
+const EXPORTED_NAME = /(^|\/)([\w-]+-)?(mobile|tablet|web|desktop)-\d+-(light|dark)\.png$/i;
+
 /**
  * Deletes what a finished run left on disk: the reference images the kit exported, the saved design values and the run's
  * screenshots. Only files git does not track are touched, and in a `Design:` folder only the images the kit exported itself, so
@@ -1425,7 +1428,16 @@ export function cleanRunFiles(root, { run = spawnSync } = {}) {
     return readdirSync(join(root, path)).flatMap((name) => filesUnder(`${path}/${name}`));
   };
   const exported = readSafe(join(root, EXPORTED_IMAGES)).split(/\r?\n/).filter((path) => path.startsWith('design/') && !path.split('/').includes('..'));
-  const candidates = new Set([...exported, ...['design/sources', 'design/figma-spec.json', '.claude/factory/shots', 'e2e-out'].flatMap(filesUnder)]);
+  // An image that reached a Design folder without the exporter (an interactive run, an older kit) is not in the list. The exporter's
+  // own file names (<device>-<width>-<theme>.png) still identify it, so it is swept too, unless the owner chose to commit design files.
+  let commitDesign = false;
+  try {
+    commitDesign = Boolean(JSON.parse(readSafe(join(root, '.claude', 'orchestrator.json'))).commitDesignSources);
+  } catch {
+    // No orchestrator file, or one that does not parse: the default applies.
+  }
+  const exporterNamed = commitDesign ? [] : filesUnder('design').filter((path) => EXPORTED_NAME.test(path));
+  const candidates = new Set([...exported, ...exporterNamed, ...['design/sources', 'design/figma-spec.json', '.claude/factory/shots', 'e2e-out'].flatMap(filesUnder)]);
   let removed = 0;
   const folders = new Set();
   for (const path of candidates) {

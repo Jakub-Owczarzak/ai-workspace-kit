@@ -50,6 +50,28 @@ describe('cleanRunFiles', () => {
     for (const path of ['design/system/logo.png', 'design/sources/figma/committed.txt', 'design/list/owner-sketch.png', 'PLAN.md']) assert.ok(has(path), path);
   });
 
+  it('also deletes untracked exporter-named images that are not in the list (an interactive run), and nothing else in design/', () => {
+    const { root, has } = project();
+    writeFileSync(join(root, EXPORTED_IMAGES), '');
+    mkdirSync(join(root, 'design/sell'), { recursive: true });
+    writeFileSync(join(root, 'design/sell/mobile-360-light.png'), 'x');
+    writeFileSync(join(root, 'design/sell/sell-tablet-834-dark.png'), 'x');
+    writeFileSync(join(root, 'design/sell/notes.png'), 'x');
+    cleanRunFiles(root);
+    assert.ok(!has('design/sell/mobile-360-light.png') && !has('design/sell/sell-tablet-834-dark.png'));
+    assert.ok(!has('design/list/web-1440-dark.png'));
+    assert.ok(has('design/sell/notes.png') && has('design/list/owner-sketch.png') && has('design/system/logo.png'));
+  });
+
+  it('leaves exporter-named images alone when the owner commits design files', () => {
+    const { root, has } = project();
+    mkdirSync(join(root, '.claude'), { recursive: true });
+    writeFileSync(join(root, '.claude/orchestrator.json'), JSON.stringify({ commitDesignSources: true }));
+    writeFileSync(join(root, EXPORTED_IMAGES), '');
+    cleanRunFiles(root);
+    assert.ok(has('design/list/web-1440-dark.png'));
+  });
+
   it('keeps everything while a bucket of the plan is pending', () => {
     const { root, has } = project({ second: 'pending' });
     assert.match(cleanRunFiles(root).kept, /still pending/);
