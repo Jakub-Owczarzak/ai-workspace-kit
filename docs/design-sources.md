@@ -139,7 +139,10 @@ stops keeps everything for the resume, and so does a run in `local` mode.
 
 `node scripts/factory-guard.mjs design-files` lists the design inputs git tracks (the saved sources, the folders of the plan's
 `Design:` lines) with their sizes, and says how to take them out of the repository; it changes nothing. Pictures you put in a
-`Design:` folder yourself are yours: the kit neither excludes nor removes them. Files that were committed before (by an older kit,
+`Design:` folder yourself are yours: the kit neither excludes nor removes them. The one exception is an untracked picture named like an
+exported one (`<device>-<width>-<theme>.png`, for example `mobile-360-dark.png`): the finish deletes it even when it is not in the
+exporter's list, because a run that did not use the exporter (an interactive run) leaves such pictures behind. With
+`"commitDesignSources": true` it keeps them. Files that were committed before (by an older kit,
 for example) stay tracked until you delete or untrack them.
 
 ## What the workers are told
