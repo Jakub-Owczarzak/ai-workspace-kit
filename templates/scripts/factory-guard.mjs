@@ -59,7 +59,7 @@
 // command that cannot run is reported as a problem.
 
 import { spawnSync } from 'node:child_process';
-import { copyFileSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { appendFileSync, copyFileSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { loadWorkflowConfig } from './workflow-config.mjs';
@@ -893,6 +893,36 @@ export function preflight(root, { env = process.env, run, complete = (text) => t
     return finish();
   }
 
+  // A run lock whose process is gone (a driver that was killed) says a run is live when none is. Remove it, so nothing reads it as one.
+  const lockFile = join(root, FACTORY_DIR, 'run.lock');
+  try {
+    const holder = JSON.parse(readFileSync(lockFile, 'utf8')).pid;
+    let alive = false;
+    try {
+      process.kill(holder, 0);
+      alive = true;
+    } catch (error) {
+      alive = error?.code === 'EPERM';
+    }
+    if (holder && !alive) {
+      rmSync(lockFile, { force: true });
+      notes.push(`removed a stale run lock (process ${holder} is gone).`);
+    }
+  } catch {
+    // No lock, or one nobody can read.
+  }
+
+  // Services that need Docker (a local database) cannot start without it: say so now, not after three failed fix rounds.
+  let agentsForServices = '';
+  try {
+    agentsForServices = readFileSync(join(root, 'AGENTS.md'), 'utf8');
+  } catch {
+    // No AGENTS.md: no services.
+  }
+  if (serviceCommands(agentsForServices).some((command) => SERVICE_START.test(command)) && ask('docker', ['info']).status !== 0) {
+    problems.push('The tests need a local service (a "# services" line of AGENTS.md starts it) and Docker is not running or not installed. Start Docker, then run again.');
+  }
+
   const planPath = join(root, 'PLAN.md');
   if (!existsSync(planPath)) {
     problems.push('PLAN.md not found. Agree a plan first with the goal-first-planner skill.');
@@ -1483,6 +1513,21 @@ export function cleanRunFiles(root, { run = spawnSync } = {}) {
 }
 
 /**
+ * One line in .claude/factory/run-log.txt, in the format the script driver writes ([HH:MM:SS] text), so an interactive run leaves
+ * the same trail for `status` and for whoever looks at the folder later. Never throws: a log must not stop a run.
+ */
+export function logRun(root, line) {
+  try {
+    const now = new Date();
+    const two = (value) => String(value).padStart(2, '0');
+    mkdirSync(join(root, FACTORY_DIR), { recursive: true });
+    appendFileSync(join(root, FACTORY_DIR, 'run-log.txt'), `[${two(now.getHours())}:${two(now.getMinutes())}:${two(now.getSeconds())}] ${line}\n`);
+  } catch {
+    // No log, no harm.
+  }
+}
+
+/**
  * The last step of a finished run, for any manager (the interactive skill included): deletes the run's leftovers, removes a run lock
  * whose process is gone and reports what is still uncommitted. Nothing is deleted in `local` mode (the files are the only copy of the
  * result) or while a bucket is pending. Returns { ok, text }; ok is false when something is left that the run should not have left.
@@ -1846,6 +1891,7 @@ async function main(argv) {
     case 'finish': {
       const result = finishRun(options.root);
       console.log(result.text);
+      logRun(options.root, result.text.split('\n')[0]);
       return result.ok ? 0 : 1;
     }
     case 'design-files': {
@@ -1914,6 +1960,8 @@ async function main(argv) {
       if (result.shots !== null) console.log(`screenshots: ${result.shots} copied to .claude/factory/shots/${String(options.bucket).replace(/[^\w.-]+/g, '-')}/`);
       for (const check of result.results.filter((item) => item.exit !== 0 && !item.preExisting)) console.log(`--- ${check.name}, last lines ---\n${check.tail}`);
       console.log(`evidence: ${result.evidence}`);
+      const failing = result.results.filter((item) => item.exit !== 0 && !item.preExisting).map((item) => item.name);
+      logRun(options.root, `Bucket ${options.bucket}: verify ${result.ok ? 'passed' : `failed (${[...failing, ...(result.handoffProblems.length ? ['handoff'] : []), ...(result.sourceProblems.length ? ['sources'] : [])].join(', ')})`}.`);
       return result.ok ? 0 : 1;
     }
     case 'set-step': {
