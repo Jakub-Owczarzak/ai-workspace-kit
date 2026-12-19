@@ -362,6 +362,21 @@ export function serviceCommands(agentsText) {
     .filter(Boolean);
 }
 
+const SERVICE_START = /\b(?:db:start|supabase start|docker[- ]compose up)\b/i;
+
+/**
+ * A command of the fenced blocks of AGENTS.md that starts a service (a database) when no line is marked "# services": the factory
+ * then does not start it, and the tests fail with "not running" (auth-package, 2026-12-18: three fix rounds and a stop). Returns the
+ * first such command, or null.
+ */
+export function unmarkedServiceLine(agentsText) {
+  if (serviceCommands(agentsText).length) return null;
+  const fenced = String(agentsText ?? '').split(/^\s*```.*$/m).filter((part, index) => index % 2 === 1);
+  return fenced.flatMap((block) => block.split(/\r?\n/))
+    .map((line) => line.match(/^\s*([^<\s].*?)(?:\s+#.*)?$/)?.[1])
+    .find((command) => command && SERVICE_START.test(command)) ?? null;
+}
+
 export function projectCommands(agentsText) {
   const found = {};
   let inFence = false;
