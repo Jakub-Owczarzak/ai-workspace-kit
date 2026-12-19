@@ -1452,7 +1452,19 @@ export function cleanRunFiles(root, { run = spawnSync } = {}) {
     // No orchestrator file, or one that does not parse: the default applies.
   }
   const exporterNamed = commitDesign ? [] : filesUnder('design').filter((path) => EXPORTED_NAME.test(path));
-  const candidates = new Set([...exported, ...exporterNamed, ...['design/sources', 'design/figma-spec.json', '.claude/factory/shots', 'e2e-out'].flatMap(filesUnder)]);
+  // Run leftovers in .claude/factory that nothing reads once the pull requests exist: the raw Figma export (tens of MB), the
+  // evidence of the checks and the backup of an earlier plan. handoff/, driver-state.json and the pull request texts (pr-*.md) stay:
+  // a re-run that updates the pull requests reads the texts again.
+  const factoryDir = join(root, '.claude', 'factory');
+  const leftovers = existsSync(factoryDir)
+    ? readdirSync(factoryDir).filter((name) => name === 'figma-raw.json' || name === 'evidence' || name === 'other-plan-sources' || /^other-plan-backup/.test(name))
+    : [];
+  const candidates = new Set([
+    ...exported,
+    ...exporterNamed,
+    ...['design/sources', 'design/figma-spec.json', '.claude/factory/shots', 'e2e-out'].flatMap(filesUnder),
+    ...leftovers.flatMap((name) => filesUnder(`.claude/factory/${name}`)),
+  ]);
   let removed = 0;
   const folders = new Set();
   for (const path of candidates) {
@@ -1468,6 +1480,49 @@ export function cleanRunFiles(root, { run = spawnSync } = {}) {
   }
   rmSync(join(root, EXPORTED_IMAGES), { force: true });
   return { removed };
+}
+
+/**
+ * The last step of a finished run, for any manager (the interactive skill included): deletes the run's leftovers, removes a run lock
+ * whose process is gone and reports what is still uncommitted. Nothing is deleted in `local` mode (the files are the only copy of the
+ * result) or while a bucket is pending. Returns { ok, text }; ok is false when something is left that the run should not have left.
+ */
+export function finishRun(root, { run = spawnSync, env = process.env } = {}) {
+  let mode = 'off';
+  try {
+    mode = loadWorkflowConfig(root, env).controls['factory.mode'].value;
+  } catch {
+    // No readable workflow config: the safe default keeps the files.
+  }
+  if (mode === 'local') return { ok: true, text: 'finish: local mode, the run files are the only copy of the result and were kept.' };
+  const cleaned = cleanRunFiles(root, { run });
+  if (cleaned.kept) return { ok: true, text: `finish: nothing was deleted: ${cleaned.kept}.` };
+  const lines = [`finish: deleted ${cleaned.removed} file(s) the run had left on disk.`];
+  const lock = join(root, '.claude', 'factory', 'run.lock');
+  try {
+    const pid = JSON.parse(readSafe(lock)).pid;
+    let alive = false;
+    try {
+      process.kill(pid, 0);
+      alive = true;
+    } catch {
+      // Not running.
+    }
+    if (pid && !alive) {
+      rmSync(lock, { force: true });
+      lines.push('finish: removed a run lock whose process is gone.');
+    }
+  } catch {
+    // No lock, or one nobody can read.
+  }
+  const status = run('git', ['status', '--porcelain'], { cwd: root, encoding: 'utf8' });
+  const left = status.status === 0 ? status.stdout.split(/\r?\n/).filter(Boolean) : [];
+  if (left.length) {
+    lines.push(`finish: ${left.length} change(s) are still uncommitted or untracked, the run should not leave them:`, ...left.slice(0, 20).map((line) => `  ${line}`));
+    return { ok: false, text: lines.join('\n') };
+  }
+  lines.push('finish: the working tree is clean.');
+  return { ok: true, text: lines.join('\n') };
 }
 
 const safeId = (id) => String(id).replace(/[^\w.-]+/g, '-');
@@ -1788,6 +1843,11 @@ async function main(argv) {
       console.log(result.kept ? `nothing was deleted: ${result.kept}.` : `deleted ${result.removed} file(s) the run had left on disk (reference images, saved design values, screenshots).`);
       return 0;
     }
+    case 'finish': {
+      const result = finishRun(options.root);
+      console.log(result.text);
+      return result.ok ? 0 : 1;
+    }
     case 'design-files': {
       const list = designFiles(options.root);
       console.log(options.json ? JSON.stringify(list, null, 2) : explainDesignFiles(list));
@@ -2045,7 +2105,7 @@ async function main(argv) {
       return 0;
     }
     default:
-      console.error('usage: factory-guard.mjs preflight | baseline | fast-check | plan-excerpt [--bucket <id>] | handoff-check --bucket <id> | verify --bucket <id> [--e2e] | decisions [--bucket <id>] | status [--json] | design-files [--json] | pr-check --bucket <id> --body-file <file|-> [--stack] | stack-link --start <branch> --branches <a,b,c> | reset-run --prefix <run> [--apply] | borrow-local-files | handoff-write --bucket <id> < text | pr-write --branch <id> < text | attempt --key <name> | push-check --branch <name> | commit --message-file <file|-> --entry <text> [--bump <kind>] | report --reason <text> | reset | clean-log [--lines <n>] < log  [--root <dir>]');
+      console.error('usage: factory-guard.mjs preflight | baseline | finish | clean-run | fast-check | plan-excerpt [--bucket <id>] | handoff-check --bucket <id> | verify --bucket <id> [--e2e] | decisions [--bucket <id>] | status [--json] | design-files [--json] | pr-check --bucket <id> --body-file <file|-> [--stack] | stack-link --start <branch> --branches <a,b,c> | reset-run --prefix <run> [--apply] | borrow-local-files | handoff-write --bucket <id> < text | pr-write --branch <id> < text | attempt --key <name> | push-check --branch <name> | commit --message-file <file|-> --entry <text> [--bump <kind>] | report --reason <text> | reset | clean-log [--lines <n>] < log  [--root <dir>]');
       return 2;
   }
 }

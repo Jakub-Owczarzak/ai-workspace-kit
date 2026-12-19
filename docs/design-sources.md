@@ -133,8 +133,10 @@ a megabyte, in the main branch of a product; with the project's own reference pi
 60% of that repository.
 
 When a run in `pr` mode finishes (every bucket done, pull requests open, CI green), the files are also deleted from disk: the
-exported reference images, the saved sources and the run's screenshots, which are on the pull requests by then. The driver does it
-itself and `/wk-run-factory` runs `node scripts/factory-guard.mjs clean-run`. Only files git does not track are deleted. A run that
+exported reference images, the saved sources and the run's screenshots, which are on the pull requests by then, and the raw Figma
+export, check evidence and plan backups in `.claude/factory/` (`handoff/`, `driver-state.json` and the pull request texts stay for a
+resume or a re-run). The driver does it itself and `/wk-run-factory` runs `node scripts/factory-guard.mjs finish`, which also removes a dead run
+lock and lists what is still uncommitted. Only files git does not track are deleted. A run that
 stops keeps everything for the resume, and so does a run in `local` mode.
 
 `node scripts/factory-guard.mjs design-files` lists the design inputs git tracks (the saved sources, the folders of the plan's
