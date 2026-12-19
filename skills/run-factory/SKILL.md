@@ -331,10 +331,12 @@ retry around a block and do not hide a failure.
 
 ## 5. Finish
 
-When every layer is green (or there was no CI to watch), first run `node scripts/factory-guard.mjs clean-run`: it deletes
-what the run left on disk and no longer needs (exported reference images, saved design values, screenshots, which are on the
-pull requests by now), and nothing that git tracks. Not after a stop, and not in `local` mode, where those files are the only
-copy of the result. Then tell the user, in about fifteen lines at most:
+When every layer is green (or there was no CI to watch), first run `node scripts/factory-guard.mjs finish`: it deletes
+what the run left on disk and no longer needs (exported reference images, saved design values, screenshots, the raw Figma
+export, check evidence, plan backups, which are on the pull requests by now), and nothing that git tracks;
+it also removes a dead run lock and lists what is still uncommitted. It keeps everything in `local` mode, where those files are
+the only copy of the result, and while a bucket is pending. Do not run it after a stop. Fix what it lists (exit 1) before you
+report. Then tell the user, in about fifteen lines at most:
 
 - each pull request with its link, and what its bucket delivered;
 - what was verified, with the real commands and counts from `.claude/factory/evidence/<id>.md`, and what was not run (for example e2e);
