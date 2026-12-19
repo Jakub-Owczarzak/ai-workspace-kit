@@ -1561,6 +1561,12 @@ export function verifyBucket(root, bucket, { e2e = false, run = defaultRun, time
     const exit = result.status ?? 1;
     return { name, command, exit, tail: output.split(/\r?\n/).slice(-12).join('\n').slice(-1500), preExisting: exit !== 0 && baseline[name] !== undefined && baseline[name].exit !== 0 };
   };
+  // What the tests need running (a database) is started first, as the script driver does: starting is safe to repeat, and a
+  // stack a worker stopped would otherwise fail the checks for a reason that has nothing to do with the code.
+  for (const command of serviceCommands(agents)) {
+    const started = record('services', command);
+    if (started.exit !== 0) results.push({ ...started, preExisting: false });
+  }
   for (const { name, command } of projectChecks(root, agents)) results.push(record(name, command));
   let shots = 0;
   if (e2e) {

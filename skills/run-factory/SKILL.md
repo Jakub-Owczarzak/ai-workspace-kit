@@ -113,7 +113,9 @@ The preflight lists the buckets still to build. For each one:
    prompt. Give it nothing else from this conversation: a fresh context is the point. It edits files, runs the checks and fixes its own failures (up to 3 rounds inside
    its own run, so you do not start a new builder for each one); it does not commit, push or switch branches.
    - It writes its full report to the handoff file and replies with a few lines, the path and one line,
-     `Status: done` or `Status: blocked: <question>`. On `blocked`: when the plan has a `## Decision policy` and the question
+     `Status: done` or `Status: blocked: <question>`. On `blocked`: a question only the owner can settle (a login, a password, an
+       API key or secret, a dashboard or redirect-URL setting, a captcha or 2FA step, an approval to push or deploy, `.env.local`)
+       stops the run with that question, whatever the policy says. When the plan has a `## Decision policy` and the question
      is not one of its hard stops, answer it **from the policy** once: start the builder again (same handoff path) with the
      question and the rule that settles it (the source order, or the rule for that kind of question), and tell it to write
      `Decision: <question> -> <choice> (rule: <which>)` on a `Notes:` line. A second block, a hard stop of the policy, or a
@@ -156,7 +158,8 @@ The preflight lists the buckets still to build. For each one:
    committed (the commit hook may still add a changelog line after it).
 5. **Review**, as the commit gate says for the current `review.mode`: stage the change in one call (only the bucket's own
    files: never `git add -A` blindly, and check `git diff --cached --name-only` in that same call; generated files such
-   as `e2e-out/`, `node_modules/` or build output must not go in, and a leftover from another branch's run shows up as
+   as `e2e-out/`, `node_modules/` or build output must not go in, nor must new files a tool installed during the run
+     (`.agents/`, `.claude/skills/`, `skills-lock.json`, `.mcp.json`) unless the plan asks for them, and a leftover from another branch's run shows up as
    untracked after a switch) together with `node scripts/check-review-gate.mjs --staged`, and if there is no clean record
    start the `reviewer` subagent (give it the handoff path with the bucket and the `factory.untrustedText` value).
    - **The design check, for a bucket with a `Design:` line.** Before the review run
