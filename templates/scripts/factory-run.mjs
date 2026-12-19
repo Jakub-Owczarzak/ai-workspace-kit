@@ -66,7 +66,7 @@ import { copiedScreenshots, dedupeShots, designPairs, designWarnings, filesRead,
 import { SPEC_FILE, connectSources, exportDesignReferences, extraNodesFor, missingDesignNodes, parseImagesLine, parseNodesLine, parseSourcesLine, readSavedSpec, saveSpec, scopeSpec, specSummary, whyNotCovered } from './figma-spec.mjs';
 import { completePlan } from './plan-complete.mjs';
 import { freemem, tmpdir } from 'node:os';
-import { cleanRunFiles, parseBucketMap as bucketRows, serviceCommands } from './factory-guard.mjs';
+import { cleanRunFiles, parseBucketMap as bucketRows, serviceCommands, unmarkedServiceLine } from './factory-guard.mjs';
 import { readdirSync as listEntries, renameSync as moveEntry } from 'node:fs';
 import { REPORT_FILE as AUDIT_FILE, auditPlan, runPlanAudit } from './plan-audit.mjs';
 import { coverage, formatSweep, withSweepSection } from './final-sweep.mjs';
@@ -285,7 +285,7 @@ export function supervisorPrompt({ reason, report, root }) {
     '## Where to look',
     '',
     `Project folder: ${root}`,
-    `- .claude/factory/report.md, driver-state.json (the buckets and their steps), usage.jsonl (cost), handoff/ (what each worker said), logs/ (the stream of each worker: look at the end), evidence/ (what the checks ran)`,
+    `- .claude/factory/report.md, driver-state.json (the buckets and their steps), usage.jsonl (cost), handoff/ (what each worker said), logs/ (the stream of each worker: look at the end), evidence/ (what the checks ran). A handoff that says "Status: done" or "pnpm test: exit 0" is only the worker's claim: the check logs and evidence/ are what really ran, and a worker has reported done while the check was red`,
     '- AGENTS.md (the project commands), PLAN.md (the one exception below)',
     '',
     '## How to work',
@@ -528,6 +528,10 @@ export const autoAnswerText = (question) => [
   'A question about structure (which screens, pages or services exist, where a user or a caller enters, how a screen or a module is divided, a change to a data model or a public interface) is never settled by a Decision.',
   'Report `Status: blocked` again only if the question is about structure or is one of the policy\'s hard stops (or the plan has no such section and the answer would change what is built). Then the owner is asked.',
 ].join('\n');
+// A question that asks for something only the owner can do or give (a login, a secret, a setting in a dashboard, a yes to a push or a
+// deploy). No policy can answer it, and an answer from one only costs a round before the stop (auth-package, bucket 15).
+const OWNER_ONLY = /\b(?:log ?in to|sign[- ]?in (?:to|check)|password|passphrase|secret|api[- ]?keys?|access token|credentials?|dashboard|site url|redirect urls?|approv\w* (?:to |of |the )?(?:push|deploy)|two-factor|2fa|captcha)\b|\.env\.local/i;
+export const needsOwnerAction = (question) => OWNER_ONLY.test(String(question ?? ''));
 /** Whether an answers file holds only the script's own answer, with nothing added by the owner. */
 const isAutoAnswer = (text) => text.startsWith('Your question was:') && text.endsWith('Then the owner is asked.');
 // How many times a review that did not cover the whole design is asked again before the run stops (scripts/design-guard.mjs).
@@ -773,8 +777,34 @@ export function missingPlatform(output) {
  * Files of the bucket: everything changed except the plan, the e2e output folder (screenshots are copied, not committed)
  * and `skip`: files that were already untracked when the run began (for example what the baseline checks wrote).
  */
-function bucketFiles(root, skip = []) {
-  return changedFiles(root).filter((file) => file !== 'PLAN.md' && !file.replaceAll('\\', '/').startsWith(`${E2E_OUT}/`) && !skip.includes(file.replaceAll('\\', '/')));
+export function bucketFiles(root, skip = []) {
+  return changedFiles(root).filter((file) => file !== 'PLAN.md' && !file.replaceAll('\\', '/').startsWith(`${E2E_OUT}/`) && !skip.includes(file.replaceAll('\\', '/')) && !toolInstalled(root, file));
+}
+
+// What a tool installs in the project while a worker runs (agent skills, the MCP config, their lock file) is not a bucket's change.
+// Only a file that is new counts: a change to a skill the project already tracks is still the bucket's.
+const TOOL_STATE = /^(?:\.agents\/|\.claude\/skills\/|skills-lock\.json$|\.mcp\.json$)/;
+function toolInstalled(root, file) {
+  const path = file.replaceAll('\\', '/');
+  return TOOL_STATE.test(path) && git(root, ['cat-file', '-e', `HEAD:${path}`]).status !== 0;
+}
+
+/**
+ * Starts what the tests need running (the "# services" lines of AGENTS.md: a database, say). Starting is safe to repeat. Returns the
+ * text of the problem, or null when everything started.
+ */
+export function startServices({ root, agentsText, env = {}, out = () => {}, run = spawnSync }) {
+  for (const command of serviceCommands(agentsText)) {
+    out(`Starting what the tests need: \`${command}\``);
+    const started = run(command, { cwd: root, shell: true, encoding: 'utf8', timeout: 600000, env: { ...process.env, ...env } });
+    if (started.status !== 0) {
+      const tail = `${started.stdout ?? ''}${started.stderr ?? ''}`.trim().split(/\r?\n/).slice(-5).join('\n');
+      const problem = `\`${command}\` (marked "# services" in AGENTS.md) failed, so the tests cannot run. Is what it needs running, for example Docker Desktop?\n${tail}`;
+      out(`problem: ${problem}`);
+      return problem;
+    }
+  }
+  return null;
 }
 
 /** The lines under a handoff label (`Ran:`, `Notes:`), up to the next label. */
@@ -2253,16 +2283,10 @@ async function run({ root, env, out, pushApproved, sourcesOnly = false, ghComman
   const freeGb = freemem() / 1024 ** 3;
   if (freeGb < 6) out(`warning: only ${freeGb.toFixed(1)} GB of memory is free. The browser tests, the build and a model server together need more; close browsers and other programs, or stop the local database and model if nothing needs them. The tests run with ${orchestrator.limits.e2eWorkers} browser worker(s) (limits.e2eWorkers in .claude/orchestrator.json).`);
   // What the tests need running (a database, say) is started before the first check, on every start.
-  for (const command of serviceCommands(agentsText)) {
-    out(`Starting what the tests need: \`${command}\``);
-    const started = spawnSync(command, { cwd: root, shell: true, encoding: 'utf8', timeout: 600000, env: { ...process.env, ...env } });
-    if (started.status !== 0) {
-      const tail = `${started.stdout ?? ''}${started.stderr ?? ''}`.trim().split(/\r?\n/).slice(-5).join('\n');
-      const problem = `\`${command}\` (marked "# services" in AGENTS.md) failed, so the tests cannot run. Is what it needs running, for example Docker Desktop?\n${tail}`;
-      out(`problem: ${problem}`);
-      return { status: 'not-ready', problems: [problem] };
-    }
-  }
+  const serviceProblem = startServices({ root, agentsText, env, out });
+  if (serviceProblem) return { status: 'not-ready', problems: [serviceProblem] };
+  const unmarked = unmarkedServiceLine(agentsText);
+  if (unmarked) out(`warning: AGENTS.md has \`${unmarked}\` but not marked "# services", so the factory does not start it before the checks. If the tests need it running, end that line with "# services".`);
   if (!existsSync(statePath(root))) {
     // The branch the run starts on is the base of the first pull request.
     state.startBranch = pre.branch;
@@ -3070,7 +3094,14 @@ async function run({ root, env, out, pushApproved, sourcesOnly = false, ghComman
       if (staged.status !== 0) return { reason: `Bucket ${id}: git add failed.`, details: staged.stderr };
       // Only this bucket's files may be staged: anything else in the index (staged earlier by someone else) would be committed too.
       const expected = new Set(paths.map((file) => file.replaceAll('\\', '/')));
-      const extra = git(root, ['diff', '--cached', '--name-only']).stdout.split(/\r?\n/).filter((file) => file && !expected.has(file));
+      const inIndex = git(root, ['diff', '--cached', '--name-only']).stdout.split(/\r?\n/).filter((file) => file && !expected.has(file));
+      // What a tool installed while the worker ran (agent skills, MCP config) is not the bucket's: it leaves the index and stays untracked.
+      const installed = inIndex.filter((file) => toolInstalled(root, file));
+      if (installed.length) {
+        git(root, ['restore', '--staged', '--', ...installed]);
+        out(`Bucket ${id}: ${installed.length} file${installed.length === 1 ? '' : 's'} a tool installed while the worker ran (for example ${installed[0]}) ${installed.length === 1 ? 'is' : 'are'} not committed with the bucket; ${installed.length === 1 ? 'it stays' : 'they stay'} in the folder, untracked.`);
+      }
+      const extra = inIndex.filter((file) => !installed.includes(file));
       if (extra.length) return { reason: `Bucket ${id}: the index holds files that are not this bucket's, so they would be committed with it: ${extra.join(', ')}.`, details: 'Unstage them (git restore --staged <file>) and start the script again.' };
       return null;
     };
@@ -3109,7 +3140,7 @@ async function run({ root, env, out, pushApproved, sourcesOnly = false, ghComman
           out(`Bucket ${id}: CHANGELOG.md was changed by a worker; put back to its committed text, because the commit hook writes the entry.`);
         }
         addPlanCommands();
-        const verdict = await assess({ verifyCommands: verify.commands, limits: orchestrator.limits, ports: orchestrator.ports ?? [], out, root, handoff, agentsText, baseline, planText, id, e2eOn, skip: [...(state.untrackedAtStart ?? []), ...(entry.exportedRefs ?? [])], layoutFailsAtStart: state.layoutFailsAtStart ?? [], only:[...(designLine?.only ?? []), ...parseScreenshotsLine(planExcerpt(planText, id))], taken: takenShots(root, entry.branch), references: designRefs, design: Boolean(designLine), designDirs: designLine?.dirs ?? [] });
+        const verdict = await assess({ verifyCommands: verify.commands, env, limits: orchestrator.limits, ports: orchestrator.ports ?? [], out, root, handoff, agentsText, baseline, planText, id, e2eOn, skip: [...(state.untrackedAtStart ?? []), ...(entry.exportedRefs ?? [])], layoutFailsAtStart: state.layoutFailsAtStart ?? [], only:[...(designLine?.only ?? []), ...parseScreenshotsLine(planExcerpt(planText, id))], taken: takenShots(root, entry.branch), references: designRefs, design: Boolean(designLine), designDirs: designLine?.dirs ?? [] });
         // The platform is missing (or the e2e command is): nothing a worker can fix, and the build is fine, so the next run
         // checks again from here instead of building the bucket afresh.
         if (verdict.kind === 'halt') return stop(`Bucket ${id}: ${verdict.reason}`, verdict.details, 'What to do next: provide what is named above, then start `node scripts/factory-run.mjs` again. It runs the checks and the end-to-end test of this bucket again; the build is kept.');
@@ -3142,7 +3173,7 @@ async function run({ root, env, out, pushApproved, sourcesOnly = false, ghComman
           const answerFile = join(FACTORY_DIR, 'answers', `${String(id).replace(/[^\w.-]+/g, '-')}.md`);
           // Autonomous mode: the plan's Decision policy answers once, the builder goes on from the tree it has; a second
           // block (a hard stop of the policy, or a question it does not cover) is the owner's.
-          if (orchestrator.autonomy === 'full' && (entry.autoAnswers ?? 0) < MAX_AUTO_ANSWERS) {
+          if (orchestrator.autonomy === 'full' && (entry.autoAnswers ?? 0) < MAX_AUTO_ANSWERS && !needsOwnerAction(verdict.question)) {
             entry.autoAnswers = (entry.autoAnswers ?? 0) + 1;
             writeFactoryText(join(root, answerFile), autoAnswerText(verdict.question));
             writeState(root, state);
@@ -3152,6 +3183,7 @@ async function run({ root, env, out, pushApproved, sourcesOnly = false, ghComman
             entry.fixRounds = 0;
             continue;
           }
+          if (orchestrator.autonomy === 'full' && needsOwnerAction(verdict.question)) out(`Bucket ${id}: the builder asks for something only the owner can do or give, so the Decision policy does not answer it.`);
           askOwner(id, [{ text: verdict.question }]);
           return stopAndRestart(`Bucket ${id}: the builder is blocked: ${verdict.question}`, verdict.details, `What to do next: the builder asked a question that needs you. The assistant that started the run asks you in its chat and starts the run again with your reply. By hand: \`node scripts/factory-run.mjs --answer "<your answer>"\`; the script puts it into the worker's prompt. If you are an AI agent that started this run: ask the user now with your question tool and pass on only what they reply; never answer for them. (If the question was only about running a project command, the answer may say that it may run the command as often as it needs.)`);
         }
@@ -3810,7 +3842,7 @@ export async function redCheck({ root, base, files, command, timeoutSeconds, res
 
 const TDD_BUCKET = /^[ \t]*(?:[-*][ \t]*)?(?:\*\*)?TDD(?:\*\*)?:(?:\*\*)?[ \t]*yes\b/im;
 
-async function assess({ verifyCommands, root, handoff, agentsText, baseline, planText, id, e2eOn, skip = [], only = [], designDirs = [], taken = {}, references = [], design = false, layoutFailsAtStart = [], limits = DEFAULT_LIMITS, ports = [], out = () => {} }) {
+async function assess({ verifyCommands, root, handoff, agentsText, env = {}, baseline, planText, id, e2eOn, skip = [], only = [], designDirs = [], taken = {}, references = [], design = false, layoutFailsAtStart = [], limits = DEFAULT_LIMITS, ports = [], out = () => {} }) {
   if (!existsSync(handoff)) return { kind: 'stop', reason: `the worker finished without writing its handoff file (${handoff}).`, details: '' };
   const text = readFileSync(handoff, 'utf8');
   const blocked = text.match(/^Status:\s*blocked:?\s*(.*)$/im);
@@ -3852,6 +3884,10 @@ async function assess({ verifyCommands, root, handoff, agentsText, baseline, pla
     if (result.timedOut) for (const line of freePorts(ports, started)) out(line);
     return { exit, output: result.output, note, log };
   };
+  // What the tests need running is started again before every round of checks: a fixer, a crash or a closed Docker Desktop can
+  // have left it down, and "not running" is no reason for a fix round (auth-package, bucket 16). Starting is safe to repeat.
+  const serviceProblem = startServices({ root, agentsText, env, out });
+  if (serviceProblem) return { kind: 'stop', reason: 'what the tests need running could not be started.', details: serviceProblem };
   // Every check the project has, whatever the plan says; one that was there at the start and is gone now still runs.
   const checks = projectChecks(root, agentsText);
   for (const [name, saved] of Object.entries(baseline?.commands ?? {})) {

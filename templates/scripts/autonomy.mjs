@@ -37,6 +37,9 @@ export const WORKER_DENY = [
   'Bash(git branch -m *)', 'Bash(git branch -M *)', 'Bash(git branch -c *)', 'Bash(git branch -C *)', 'Bash(git branch -f *)', 'Bash(git branch -u *)',
   'Bash(git branch --move *)', 'Bash(git branch --copy *)', 'Bash(git branch --force *)', 'Bash(git branch --delete *)', 'Bash(git branch --set-upstream-to*)', 'Bash(git branch --unset-upstream*)',
   'Bash(curl *)', 'Bash(wget *)',
+  // What the tests need running (the database of a "# services" line) stays up for the driver's own checks: a fixer that stops it
+  // after its own green run makes the next check fail with "not running" (auth-package, bucket 16: three fix rounds and a stop).
+  'Bash(*db:stop*)', 'Bash(*supabase stop*)', 'Bash(docker stop *)', 'Bash(docker kill *)', 'Bash(docker compose down*)', 'Bash(docker-compose down*)',
 ];
 
 export const MANAGER_DENY = [...ALWAYS_DENY];

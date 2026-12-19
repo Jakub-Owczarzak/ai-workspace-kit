@@ -42,6 +42,15 @@ describe('the deny lists', () => {
       assert.notEqual(deniedBy(WORKER_DENY, command), null, `${command} must be denied`);
     }
   });
+  it('stop a worker from stopping what the tests need running, but not from starting or reading it', () => {
+    for (const command of ['pnpm db:stop', 'npm run db:stop', 'supabase stop', 'npx supabase stop --no-backup', 'docker stop supabase_db_app', 'docker kill abc', 'docker compose down -v', 'docker-compose down', 'pnpm test && pnpm db:stop']) {
+      assert.notEqual(deniedBy(WORKER_DENY, command), null, `${command} must be denied`);
+      assert.equal(deniedBy(MANAGER_DENY, command), null, `${command} must stay allowed for the manager`);
+    }
+    for (const command of ['pnpm db:start', 'supabase start', 'supabase status -o env', 'docker ps', 'docker compose up -d', 'docker logs supabase_db_app']) {
+      assert.equal(deniedBy(WORKER_DENY, command), null, `${command} is denied by ${deniedBy(WORKER_DENY, command)}`);
+    }
+  });
   it('do not deny an install: a bucket plan can name a dependency to add', () => {
     assert.equal(WORKER_DENY.some((rule) => /npm install|npm i /.test(rule)), false);
   });
