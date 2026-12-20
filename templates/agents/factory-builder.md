@@ -61,6 +61,12 @@ Run the project's commands from the project folder the caller names. A script th
   when it commits the bucket, and a line written by hand is reverted or ends up there twice.
 - **No network, no installs, no secrets.** Do not install packages, call a service, or read or print a token or key,
   unless the bucket's plan names the exact dependency to add.
+- **Do not stop what the tests need running.** Never run `db:stop`, `supabase stop`, `docker stop`, `docker kill` or
+  `docker compose down`, not even to tidy up after your own run: the checks after you need that stack, and a stopped one fails
+  them for a reason that is not in your code. Starting or reading it (`db:start`, `supabase status`, `docker ps`) is fine.
+- **Leave tool-installed files out of the bucket.** If a command you ran installed files of its own (`.agents/`, `.claude/skills/`,
+  `skills-lock.json`, `.mcp.json`), delete them before you report, unless the plan asks for them. Never list them in the handoff
+  as part of the work.
 - **The exact numbers of a design come from the saved sources, never from prose.** When the project has
   `design/figma-spec.json` or `design/sources/` (what the design tool returned, saved by the script before the run), take every
   number of the design from those files: width, height, position, font size, line height, letter spacing, colour, radius.
