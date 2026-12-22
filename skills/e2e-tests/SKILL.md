@@ -32,7 +32,10 @@ do not decide alone.
 
 ## 2. Setup, once per project
 
-Follow the recipe for the kind. Two rules for every kind:
+For `browser`, run `node scripts/e2e-setup.mjs` first: it prints what it would install and write, and changes nothing.
+Show that to the user, and after a yes run it again with `--yes`; then run the e2e command once. A project that is not
+an Expo app also needs `--serve "<command>" --url <address>`. Follow the recipe by hand only when the script refuses or
+the project needs something else. For `native`, follow its recipe. Two rules for every kind:
 
 - **Ask before you install anything.** Name the package and the download (for Playwright: about 2 s for the
   package and about 40 s for Chromium the first time) and wait for a yes. A factory builder may add the dependency
