@@ -8,6 +8,11 @@ Passages marked `wk:if <option>` apply only when that kit option is installed in
 Turn each acceptance criterion of the plan into a test before any implementation, show them failing, write the least
 code that makes them pass, show them passing, then clean up with the tests green.
 
+## A test the plan changes on purpose
+
+A test file named on the approved bucket's `Changes tests:` line may be updated to the behaviour that line and the
+bucket describe: the approval was the question. Keep it checking as much as before; delete and skip nothing.
+
 ## When to mark a piece `TDD: yes`
 
 Mark it when its acceptance criteria are fixed in the plan and a mistake is costly: security or money logic

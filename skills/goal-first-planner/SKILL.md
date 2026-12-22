@@ -118,6 +118,7 @@ For the current bucket, present a plan **before doing it**:
 - Done when: <acceptance criteria>
 - Journeys: <optional, for screens — how a user gets there, the clicks from the Entry point, e.g. "open the app, tap Strategies, sort by price". Ask the user; if nothing links to the screen, add that link to a bucket>
 - Figma: <optional — the links of the screens this bucket builds, as "Copy link to selection" gives them, one per screen size and theme>
+- Changes tests: <optional — existing test files whose expected behaviour this bucket changes on purpose, each with why, e.g. "e2e/home.spec.ts (the first screen becomes Sign in)">
 - Review focus: <optional — failure modes this plan implies that no step tests>
 - Consumes / Produces: <optional — what this bucket needs from earlier ones and hands to later ones>
 - Risks / open questions: <bullets>
@@ -125,6 +126,10 @@ For the current bucket, present a plan **before doing it**:
 ```
 
 Replace `1` with the bucket's number from the map.
+
+Before writing a block in a project that has tests, search them for what the bucket replaces (a text, a screen, a route,
+a result). Name every test file that will then expect the wrong thing on `Changes tests:`. Approving the plan is the
+user's permission to update those and no others; a test left out stops the run.
 
 **The plan says what to build, not how the factory checks it.** Do not write commands, test settings, folder names, image
 names or node ids: the factory finds the project's checks itself and reads everything about a design from its Figma links.

@@ -2789,6 +2789,13 @@ async function run({ root, env, out, pushApproved, sourcesOnly = false, ghComman
       if (red?.state === 'green') return `\n\nThe script ran this bucket's new and changed tests (${red.files.join(', ')}) against the code from before the bucket, in a separate copy, and they PASSED there (${red.log}). The plan marks this bucket TDD: unless it changes no behaviour, or the test command does not run these files, no test fails without the change. Report that as a [bug] finding naming what a test must pin down.`;
       return '';
     };
+    // Tests the approved plan says this bucket changes (its "Changes tests:" line): their new expectations are intended.
+    const plannedTests = () => /^\s*-\s*Changes tests:(.*)$/m.exec(planExcerpt(planText, id) ?? '')?.[1] ?? '';
+    const plannedText = () => {
+      const planned = editedTests().filter((file) => plannedTests().includes(file));
+      return planned.length ? `\n\nThe approved plan says this bucket changes these tests: ${planned.join(', ')} ("Changes tests:${plannedTests()}"). A new expectation that follows that line is right. A removed or skipped test, or a check made looser than the new behaviour needs, is still a blocking finding.` : '';
+    };
+    const otherTests = () => editedTests().filter((file) => !plannedTests().includes(file));
     // What concerns the code and not the pictures is asked of the first part only.
     const reviewChecklist = () => [
       partText(),
@@ -2804,7 +2811,8 @@ async function run({ root, env, out, pushApproved, sourcesOnly = false, ghComman
       !reviewPart || reviewPart.first ? reviewerLedgerText(state.ledger, id) : '',
       designFeedback ?`\n\nYour previous report was sent back by the script because:\n${designFeedback}\n${reviewPart ? 'Do this part again, this time opening and comparing every pair listed above, and write its whole report again.' : 'Review the change again, this time opening and comparing every pair, and write the whole report again.'}` : '',
       `\n\nThe files of this bucket (staged): ${stagedFiles().join(', ') || '(none)'}. A problem you find in any other file is old code: list it under Other findings as \`[pre-existing] <file:line> ...\`. It is never blocking and never a [bug] of this bucket, and the script sends it to no fixer; it is reported to the user.`,
-      editedTests().length && (!reviewPart || reviewPart.first) ? `\n\nExisting test files this bucket changed: ${editedTests().join(', ')}. Check that each was not weakened (an assertion removed or loosened, a test skipped or deleted, an expected value changed to match wrong output); a weakened test is a blocking finding.` : '',
+      !reviewPart || reviewPart.first ? plannedText() : '',
+      otherTests().length && (!reviewPart || reviewPart.first) ? `\n\nExisting test files this bucket changed: ${otherTests().join(', ')}. Check that each was not weakened (an assertion removed or loosened, a test skipped or deleted, an expected value changed to match wrong output); a weakened test is a blocking finding.` : '',
       entry.lastReview ? `\n\nThis is review round ${entry.reviewRounds + 1}. The earlier review is in ${entry.lastReview}, and the fixer's report is the handoff file. First check that each earlier blocking and [bug] finding is fixed, in a section \`Earlier findings\` with one plain line each, \`- fixed: <finding>\` or \`- not fixed: <finding>\`, without a [bug] or [nit] tag; repeat a finding that is not fixed under Blocking findings or Other findings with its tag. Keep the earlier severities: do not raise an earlier [nit] to [bug] or blocking unless the code it points at changed since. Report new findings for new or changed code, or for a real bug the earlier review missed.` : '',
     ].join('');
 

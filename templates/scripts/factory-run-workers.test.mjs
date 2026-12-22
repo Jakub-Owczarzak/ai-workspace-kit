@@ -561,6 +561,20 @@ describe('the review', () => {
     const reviewer = project.calls().find((call) => call.role === 'reviewer');
     assert.match(reviewer.prompt, /Existing test files this bucket changed: old\.test\.js\. Check that each was not weakened/);
   });
+
+  it('tells the reviewer a test on the "Changes tests:" line was meant to change', async () => {
+    const project = makeProject({ names: ['Alpha'], review: {}, scenario: { '1:builder:1': { writes: { '1.txt': 'built 1', 'old.test.js': 'changed' } } } });
+    writeFileSync(join(project.root, 'old.test.js'), 'original');
+    const plan = join(project.root, 'PLAN.md');
+    writeFileSync(plan, readFileSync(plan, 'utf8').replace(/^- Done when:.*$/m, '$&\n- Changes tests: old.test.js (it says something else now)'));
+    git(project.root, 'add', '-A');
+    git(project.root, 'commit', '-q', '--amend', '--no-edit');
+    const result = await project.run({ env: REVIEW_ENV });
+    assert.equal(result.status, 'done', JSON.stringify(result));
+    const reviewer = project.calls().find((call) => call.role === 'reviewer');
+    assert.match(reviewer.prompt, /this bucket changes these tests: old\.test\.js \("Changes tests: old\.test\.js \(it says/);
+    assert.doesNotMatch(reviewer.prompt, /Existing test files this bucket changed/);
+  });
 });
 
 describe('usage', () => {

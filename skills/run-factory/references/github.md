@@ -22,7 +22,10 @@ which layer it is and the merge order (a **Stack** section: "layer 2 of 3, merge
 ## branches
 
 - `prLayout` `stack` and `gh stack` installed: the first bucket `gh stack init <branch>`, the next ones
-  `gh stack add <branch>`. Commit with plain `git commit`, not `gh stack add -m`. The stack's trunk is the default
+  `gh stack add <branch>`. Commit with plain `git commit`, not `gh stack add -m`. The first branch must start at the
+  start branch's commit, which holds the plan and the setup: `gh stack init` can create it from the default branch
+  instead. Note `git rev-parse HEAD` before it; if the new branch is elsewhere and has no commit of its own, run
+  `git merge --ff-only <start branch>` before the first builder. The stack's trunk is the default
   branch, also when the run starts on another branch (the first pull request then carries the start branch's own
   commits, which is intended: they have to reach the default branch too). Do not fall back to plain `gh pr create`
   just because of this: it gives chained PRs that GitHub does not show as a stack.
