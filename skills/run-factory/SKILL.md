@@ -215,7 +215,8 @@ The preflight lists the buckets still to build. For each one:
 
 Never change an existing test to make it pass (see the test-discipline rule). If a test looks wrong, stop. The exception
 is a test named on the bucket's `Changes tests:` line: the builder gives it the new expectation without asking, and you
-tell the reviewer it was planned. A removed, skipped or loosened check is still a blocking finding.
+tell the reviewer it was planned. The same holds for a test an earlier bucket of this plan added, where this bucket
+changes what it asserts. A removed, skipped or loosened check is still a blocking finding.
 
 ## 2. After the last bucket
 

@@ -11,7 +11,9 @@ code that makes them pass, show them passing, then clean up with the tests green
 ## A test the plan changes on purpose
 
 A test file named on the approved bucket's `Changes tests:` line may be updated to the behaviour that line and the
-bucket describe: the approval was the question. Keep it checking as much as before; delete and skip nothing.
+bucket describe: the approval was the question. Keep it checking as much as before; delete and skip nothing. A test an
+earlier bucket of the same plan added cannot be on that line; it may be updated the same way, where the current bucket
+changes what it asserts.
 
 ## When to mark a piece `TDD: yes`
 
