@@ -194,7 +194,8 @@ bottom to top, with a normal push. The factory never force-pushes.
 ## End-to-end tests and screenshots (`tests.e2e`)
 
 - `browser`: Playwright in a headless browser. **Proven** (Playwright 1.65), including a live factory run with an
-  `E2E: yes` bucket and screenshots in the PR body.
+  `E2E: yes` bucket and screenshots in the PR body. Set it up once with `node scripts/e2e-setup.mjs` (prints the plan;
+  `--yes` installs Playwright and Chromium, writes a config and a first test, and adds the `# e2e` command).
 - `native` (experimental): Maestro against a platform you supply and run (Expo, Android Studio, Xcode or a device). The recipe is
   written from the tool's documentation. **Not proven** on a device, and the factory never calls it verified.
 - Screenshots go to a separate `factory-screenshots` branch, linked by commit SHA in the PR body. The PR says the

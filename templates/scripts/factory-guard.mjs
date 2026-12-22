@@ -822,7 +822,7 @@ function checkE2e(root, result, complete) {
   } else if (wanted.length === 0) {
     notes.push(`tests.e2e is ${result.e2e}, ${none}, so no e2e tests will run.`);
   } else if (!result.e2eCommand) {
-    problems.push(`${subject} marked E2E: yes and tests.e2e is ${result.e2e}, but AGENTS.md has no e2e command. Add a line ending "# e2e" to its Commands block (the e2e-tests skill sets this up).`);
+    problems.push(`${subject} marked E2E: yes and tests.e2e is ${result.e2e}, but AGENTS.md has no e2e command. For browser tests run "node scripts/e2e-setup.mjs" (it shows its plan, --yes does it), or add a line ending "# e2e" to its Commands block.`);
   } else {
     notes.push(`E2E will run for ${wanted.length === 1 ? 'bucket' : 'buckets'} ${names} with: ${result.e2eCommand}`);
     if (!existsSync(join(root, 'scripts', 'e2e-shots.mjs'))) {

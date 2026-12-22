@@ -4,6 +4,9 @@
 in 36 s the first time (0.4 s when already cached), one test with a screenshot ran in under a second, a passing run
 exited 0, and a run with a failing test exited non-zero.
 
+`node scripts/e2e-setup.mjs --yes` does sections 1 to 3 (without `--yes` it only prints the plan). The sections below
+are for doing it by hand.
+
 ## 1. Install (ask the user first)
 
 Say: "I will add `@playwright/test` as a dev dependency and download Chromium (about 40 s the first time)." Then, in
