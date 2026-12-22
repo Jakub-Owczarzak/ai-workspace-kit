@@ -213,7 +213,9 @@ The preflight lists the buckets still to build. For each one:
    pushing: the push and the pull requests are one step for the whole run, after the last bucket (section 2), and even with
    `factory.pushConfirm` set to `ask` the yes is asked once, there. Stop between buckets only for a stop of section 4.
 
-Never change an existing test to make it pass (see the test-discipline rule). If a test looks wrong, stop.
+Never change an existing test to make it pass (see the test-discipline rule). If a test looks wrong, stop. The exception
+is a test named on the bucket's `Changes tests:` line: the builder gives it the new expectation without asking, and you
+tell the reviewer it was planned. A removed, skipped or loosened check is still a blocking finding.
 
 ## 2. After the last bucket
 

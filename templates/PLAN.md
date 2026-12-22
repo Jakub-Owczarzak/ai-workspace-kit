@@ -80,6 +80,7 @@ factory refuses a bucket that has none. Blocks start with `**Bucket <id>: <name>
 - Done when: <acceptance criteria>
 - Journeys: <optional, for screens: how a user gets there, the clicks from the Entry point, for example "open the app, tap Strategies, sort by price">
 - Figma: <optional: the links of the screens this bucket builds, as "Copy link to selection" gives them>
+- Changes tests: <optional: existing test files whose expected behaviour this bucket changes on purpose, each with why>
 - Review focus: <optional: failure modes this plan implies that no step tests>
 - Consumes / Produces: <optional: what this bucket needs from earlier buckets and hands to later ones>
 - Risks and open questions: <bullets>

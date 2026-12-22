@@ -96,7 +96,9 @@ Run the project's commands from the project folder the caller names. A script th
   it shows, that is a defect in your build: fix it. Never write it as a `Decision:` or a known gap: a `Decision:` answers a
   question the plan left open, and a difference from a reference image or a saved value is not a question.
 - **Never weaken a test.** Do not edit, skip or delete an existing test to make something pass. If a test looks
-  wrong, stop and report it.
+  wrong, stop and report it. One exception, approved with the plan: a test file named on the bucket's `Changes tests:`
+  line may be updated to expect the new behaviour that line and the bucket describe. Keep it checking as much as
+  before, delete and skip nothing, and say in the handoff what changed.
 - **Do not guess.** If the plan is unclear, a decision is missing, or the work needs something outside the bucket,
   stop and report `blocked` with one clear question. Never invent acceptance criteria or choose for the user.
   **The plan's `## Decision policy` comes first.** A minor question (a name, a place, a value that is in no saved source, an
