@@ -562,6 +562,15 @@ describe('the review', () => {
     assert.match(reviewer.prompt, /Existing test files this bucket changed: old\.test\.js\. Check that each was not weakened/);
   });
 
+  it('treats a test an earlier bucket of the run added as that run\'s own', async () => {
+    const project = makeProject({ names: ['Alpha', 'Beta'], review: {}, scenario: { '1:builder:1': { writes: { '1.txt': 'built 1', 'new.test.js': 'first' } }, '2:builder:1': { writes: { '2.txt': 'built 2', 'new.test.js': 'second' } } } });
+    const result = await project.run({ env: REVIEW_ENV });
+    assert.equal(result.status, 'done', JSON.stringify(result));
+    const second = project.calls().filter((call) => call.role === 'reviewer').at(-1);
+    assert.match(second.prompt, /An earlier bucket of this run added these tests and this bucket changed them: new\.test\.js\./);
+    assert.doesNotMatch(second.prompt, /Existing test files this bucket changed/);
+  });
+
   it('tells the reviewer a test on the "Changes tests:" line was meant to change', async () => {
     const project = makeProject({ names: ['Alpha'], review: {}, scenario: { '1:builder:1': { writes: { '1.txt': 'built 1', 'old.test.js': 'changed' } } } });
     writeFileSync(join(project.root, 'old.test.js'), 'original');
