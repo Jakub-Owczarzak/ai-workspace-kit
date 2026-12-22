@@ -33,6 +33,11 @@ test('an Expo project gets everything the factory needs, and a second run adds n
   assert.deepEqual(planSetup(dir, { port: 4300 }).scripts, {});
 });
 
+test('a static web export is served without the single-page rewrite', () => {
+  const dir = project(EXPO, { 'app.json': '{"expo":{"web":{"output":"static"}}}' });
+  assert.match(planSetup(dir, { port: 4300 }).scripts['e2e:serve'], /serve dist -l 4300$/);
+});
+
 test('what is already there is kept', () => {
   const dir = project({ scripts: { e2e: 'mine' } }, { 'playwright.config.js': '// mine' });
   const plan = planSetup(dir, { port: 4300 });

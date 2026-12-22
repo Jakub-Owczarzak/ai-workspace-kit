@@ -127,7 +127,10 @@ export function planSetup(dir, { port, serve, url } = {}) {
       const missing = ['react-dom', 'react-native-web'].filter((name) => !deps[name]);
       if (missing.length) throw new Error(`this Expo project cannot run in a browser yet; first run: npx expo install ${missing.join(' ')}`);
       if (!deps.serve) packages.push('serve');
-      if (!pkg.scripts?.['e2e:serve']) scripts['e2e:serve'] = `expo export --platform web && serve dist -l ${port} -s`;
+      // A static export has one HTML file per route, and "-s" would answer every address with the home page. The
+      // single-page export (Expo's default) has only index.html and needs it.
+      const single = JSON.parse(read('app.json') ?? '{}').expo?.web?.output !== 'static' ? ' -s' : '';
+      if (!pkg.scripts?.['e2e:serve']) scripts['e2e:serve'] = `expo export --platform web && serve dist -l ${port}${single}`;
       else kept.push('the e2e:serve script');
       serve = `${pm.run} e2e:serve`;
       url ??= `http://localhost:${port}`;
