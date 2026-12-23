@@ -1361,10 +1361,33 @@ function setOldPlanAside(root) {
   mkdirSync(join(root, archive), { recursive: true });
   // What belongs to the run that is working now stays: its lock, and the files --wait reads.
   const stays = new Set(['archive', ...[RUN_LOCK, DETACHED_FILE, DETACHED_EXIT, DETACHED_OUTPUT].map((file) => basename(file))]);
-  for (const name of listEntries(join(root, FACTORY_DIR))) {
-    if (!stays.has(name)) moveEntry(join(root, FACTORY_DIR, name), join(root, archive, name));
-  }
+  moveAllOrNone(listEntries(join(root, FACTORY_DIR)).filter((name) => !stays.has(name)).map((name) => [join(root, FACTORY_DIR, name), join(root, archive, name)]));
   return archive;
+}
+
+/**
+ * Renames every `[from, to]`, or none. Windows refuses a folder while a program holds a file in it open (an image viewer,
+ * an editor, a virus scanner), mostly for a moment: each move is tried a few times, and when one still fails the ones
+ * already made are undone, so no half of a run's state is left in the archive, and the error says which path to free.
+ */
+export function moveAllOrNone(pairs, { move = moveEntry, tries = 6, pauseMs = 500 } = {}) {
+  const done = [];
+  for (const [from, to] of pairs) {
+    for (let attempt = 1; ; attempt += 1) {
+      try {
+        move(from, to);
+        done.push([from, to]);
+        break;
+      } catch (error) {
+        if (attempt < tries && ['EPERM', 'EACCES', 'EBUSY'].includes(error.code)) {
+          Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, pauseMs);
+          continue;
+        }
+        for (const [was, now] of done.reverse()) move(now, was);
+        throw new Error(`could not move ${from} (${error.code ?? error.message}): a program holds it open. Close what shows or edits files in it (image viewer, editor preview, dev server) and start again; nothing was moved.`);
+      }
+    }
+  }
 }
 
 /**
@@ -2466,7 +2489,7 @@ async function run({ root, env, out, pushApproved, sourcesOnly = false, ghComman
     if (existsSync(join(root, folder)) && !git(root, ['ls-files', '--', folder.replaceAll('\\', '/')]).stdout.trim()) {
       kept = join(FACTORY_DIR, 'other-plan-sources', `${source.name}-${new Date().toISOString().replace(/[:.]/g, '-')}`);
       mkdirSync(dirname(join(root, kept)), { recursive: true });
-      moveEntry(join(root, folder), join(root, kept));
+      moveAllOrNone([[join(root, folder), join(root, kept)]]);
     }
     if (state.mcpSources) {
       delete state.mcpSources;
@@ -4225,7 +4248,33 @@ async function waitForDetached(root) {
   return 1;
 }
 
+const USAGE = `node scripts/factory-run.mjs [options]   (without options it starts a run)
+  --sources-only           save the design sources, then stop
+  --local                  keep everything local: no push, no pull request
+  --all-local              --local, and every worker must be a local model
+  --require-local-workers  refuse a worker that is not local
+  --push-approved          the owner approved pushing
+  --answer <file>          the owner's answer to a question of the run (may repeat)
+  --budget <dollars>       the most the run may cost
+  --root <folder>          the project, when not the current folder
+  --detach                 start the run as a process of its own
+  --wait                   wait for that run and print its output
+  --help                   this text`;
+const SWITCHES = new Set(['--sources-only', '--local', '--all-local', '--require-local-workers', '--push-approved', '--detach', '--wait', '--keeper']);
+const WITH_VALUE = new Set(['--answer', '--budget', '--root']);
+
+/** The arguments the driver does not know. It starts paid workers, so it starts nothing for a command it cannot read. */
+export function unknownArguments(argv) {
+  return argv.filter((arg, index) => !SWITCHES.has(arg) && !WITH_VALUE.has(arg) && !WITH_VALUE.has(argv[index - 1]));
+}
+
 async function main(argv) {
+  const unknown = unknownArguments(argv);
+  if (unknown.length) {
+    const help = unknown.every((arg) => arg === '--help' || arg === '-h');
+    console.log(help ? USAGE : `problem: unknown argument ${unknown.join(' ')}; nothing was started.\n\n${USAGE}`);
+    return help ? 0 : 1;
+  }
   const options = parseArgs(argv);
   const rest = argv.filter((arg) => !['--detach', '--keeper', '--wait'].includes(arg));
   if (argv.includes('--wait')) return waitForDetached(options.root);
