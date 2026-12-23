@@ -334,7 +334,7 @@ describe('projectCommands and recordBaseline', () => {
     assert.deepEqual(read('ruff format .', 'dotnet format'), {}, 'a command that rewrites files is no check');
   });
 
-  it('recordBaseline runs each command once and records which already fail', () => {
+  it('recordBaseline runs each command, a failing one a second time, and records which already fail', () => {
     withProject((root) => {
       const calls = [];
       const run = (command) => {
@@ -342,7 +342,7 @@ describe('projectCommands and recordBaseline', () => {
         return command === 'npm run build' ? { status: 1, stdout: '', stderr: 'Unsupported platform\n' } : { status: 0, stdout: 'ok\n', stderr: '' };
       };
       const state = recordBaseline(root, { run });
-      assert.deepEqual(calls, ['npm run lint', 'npm run typecheck', 'npm test', 'npm run build']);
+      assert.deepEqual(calls, ['npm run lint', 'npm run typecheck', 'npm test', 'npm run build', 'npm run build']);
       assert.equal(state.commands.lint.exit, 0);
       assert.equal(state.commands.build.exit, 1);
       assert.match(state.commands.build.tail, /Unsupported platform/);

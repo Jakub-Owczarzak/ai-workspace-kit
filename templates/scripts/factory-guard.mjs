@@ -466,12 +466,21 @@ export function recordBaseline(root, { run = defaultRun, timeoutMs = 600000 } = 
   }
   const commands = {};
   for (const { name, command } of projectChecks(root, agents)) {
-    const result = run(command, { cwd: root, timeoutMs });
-    const everything = `${result.stdout ?? ''}${result.stderr ?? ''}`.trimEnd();
-    const exit = result.status ?? 1;
-    // A missing command says so in a few lines; a long output that happens to hold those words is a check that ran.
-    const cannotRun = exit !== 0 && (NOT_FOUND_EXITS.includes(exit) || (everything.split(/\r?\n/).length <= 20 && CANNOT_RUN.test(everything)));
-    commands[name] = { command, exit, tail: everything.split(/\r?\n/).slice(-3).join('\n').slice(-400), ...(cannotRun ? { cannotRun } : {}) };
+    const once = () => {
+      const result = run(command, { cwd: root, timeoutMs });
+      const everything = `${result.stdout ?? ''}${result.stderr ?? ''}`.trimEnd();
+      const exit = result.status ?? 1;
+      // A missing command says so in a few lines; a long output that happens to hold those words is a check that ran.
+      const cannotRun = exit !== 0 && (NOT_FOUND_EXITS.includes(exit) || (everything.split(/\r?\n/).length <= 20 && CANNOT_RUN.test(everything)));
+      return { command, exit, tail: everything.split(/\r?\n/).slice(-3).join('\n').slice(-400), ...(cannotRun ? { cannotRun } : {}) };
+    };
+    let outcome = once();
+    // One failed run of a flaky check would excuse it for the whole run, so a failure is tried once more.
+    if (outcome.exit !== 0 && !outcome.cannotRun) {
+      const again = once();
+      outcome = again.exit === 0 ? { ...again, flaky: true } : again;
+    }
+    commands[name] = outcome;
   }
   const state = { recordedAt: new Date().toISOString(), commands };
   try {
