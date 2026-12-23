@@ -577,6 +577,22 @@
       "touches": ["scripts/reviewer-bash-guard.mjs", ".claude/settings.json (a marked entry)"]
     },
     {
+      "id": "check.secret-read-guard",
+      "kind": "check",
+      "since": "0.6.0",
+      "title": "Secret read guard: keep env files out of transcripts",
+      "what": "A script and a Claude Code hook that stop any agent from printing .env, .env.* or .dev.vars (example files stay readable) with the Read, Grep or shell tools. Programs still load the files, and the names of the variables can still be listed.",
+      "impact": "Adds one PreToolUse hook on Read, Grep, Bash and PowerShell to .claude/settings.json (your own hooks and keys are kept). It is not a sandbox: a script written to read the file still can. It fails open if it cannot read a call. Claude Code only.",
+      "default": true,
+      "installs": [
+        "templates/scripts/secret-read-guard.mjs"
+      ],
+      "touches": [
+        "scripts/secret-read-guard.mjs",
+        ".claude/settings.json (a marked entry)"
+      ]
+    },
+    {
       "id": "factory-core",
       "kind": "agent",
       "title": "Factory guard and builder",
