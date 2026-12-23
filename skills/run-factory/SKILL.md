@@ -200,8 +200,11 @@ The preflight lists the buckets still to build. For each one:
      wrong), find the cause and not the symptom, and write for each: the file and place, the exact change, and why the earlier
      fixes did not work. If the earlier fixes added a workaround for another problem, say whether removing it solves both."
      Give its answer to the builder of round 3 as it stands. (The script driver does the same with its diagnoser.)
-   - At most 3 fix rounds, then stop (section 4) and name the bug that remains. Record the final result as the commit
-     gate describes.
+   - At most 3 fix rounds. **If only non-blocking `[bug]` findings remain then** (no blocking finding, verification
+     green, `review.mode` not `required`), do not stop the run: commit the bucket, write each one on the `Notes:` line of
+     the handoff as `Left after 3 fix rounds (not blocking, not fixed): <finding>` so the pull request lists it under
+     Known gaps, and go on. The script driver does the same. Otherwise stop (section 4) and name the bug that remains.
+     Record the final result as the commit gate describes.
 6. **Commit** once per bucket, following the commit gate (a clear message), with
    `node scripts/factory-guard.mjs commit --message-file - --entry "<one line about this bucket>"` and the message on
    standard input (add `--bump minor` or `--bump major` when it is not a patch). It sets the changelog bump and entry for
@@ -313,7 +316,7 @@ pull request (with `factory.pushConfirm` `auto`; never merge), a fix round, a va
 can answer from the plan, the design, the code or the current docs, or a report in the middle of the run. Decide, write the
 decision on the `Notes:` line of the handoff (the PR lists it under Known gaps) and go on.
 Everything else the policy settles is decided, recorded and carried on. Stop, without asking, when any of these happens: preflight fails, the builder is `blocked` on a hard stop or a second time (section 1, step 2), verification or review
-is still failing after 3 rounds, `push-check` refuses, the user does not say yes to a push, a command that should
+is still failing after 3 rounds (except non-blocking review bugs, section 1, step 5), `push-check` refuses, the user does not say yes to a push, a command that should
 work fails twice in the same way, CI is still red at the cap, or a failing CI check says in its own log that it needs a
 decision, approval or setting outside the repository (not a change to the code or its docs). In that last case do not
 use up the remaining fix attempts: write the report with the check's name and message and say what clears it.
