@@ -198,6 +198,7 @@
     "template.plan-file",
     "template.backlog",
     "template.claude-md",
-    "stack.expo-react-native"
+    "stack.expo-react-native",
+    "check.secret-read-guard"
   ]
 }
