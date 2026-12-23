@@ -58,7 +58,7 @@
 // reviewer to look at.
 import { execFile, spawn, spawnSync } from 'node:child_process';
 import { appendFileSync, closeSync, copyFileSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { basename, delimiter, dirname, isAbsolute, join } from 'node:path';
+import { basename, delimiter, dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { borrowLocalFiles, budgetProblem, budgetWarning, buildReport, bucketE2e, canonicalRoot, cleanCiLog, e2eCommand, handoffPath, handoffProblems, isProtectedBranch, linkAndVerify, planExcerpt, preflight, projectChecks, recordBaseline, setStep, stackSection, whenText, withStackSection, writeEvidence, writeFactoryText, writeReport } from './factory-guard.mjs';
 import { loadWorkflowConfig } from './workflow-config.mjs';
@@ -379,7 +379,7 @@ export async function superviseStop({ root, env = process.env, out, result, use,
   const before = snapshotTree(root);
   const values = { '{prompt_file}': promptFile, '{handoff}': '', '{bucket}': 'supervisor', '{role}': 'supervisor', '{cwd}': root };
   const args = clean.command.map((part) => Object.entries(values).reduce((text, [key, value]) => text.replaceAll(key, value), part));
-  const outcome = await runWorker({ root, args, timeoutSeconds: given.timeoutSeconds, env: { ...clean.env, ...given.env, ...clean.override }, maxOutputChars: orchestrator.limits.maxOutputChars });
+  const outcome = await runWorker({ root, args, worker: given, timeoutSeconds: given.timeoutSeconds, env: { ...clean.env, ...given.env, ...clean.override }, maxOutputChars: orchestrator.limits.maxOutputChars });
   writeFactoryText(join(dir, `log-${number}.log`), outcome.output);
   const parsed = parseWorkerOutput(outcome.output);
   appendFileSync(join(root, FACTORY_DIR, 'usage.jsonl'), `${JSON.stringify({ at: new Date().toISOString(), bucket: 'supervisor', role: 'supervisor', round: number, tool: given.tool, side: given.side, exit: outcome.exit, timedOut: outcome.timedOut, seconds: outcome.seconds, cleanStart: clean.applied, usage: parsed.usage })}\n`);
@@ -958,11 +958,13 @@ export function loadOrchestratorConfig(root) {
       problems.push(`${label}: "side" must be "paid" or "local".`);
     } else if (!isEnvObject(worker.env ?? {})) {
       problems.push(`${label}: "env" must be an object of text values, like {"NAME": "value"}; a name has no "=" in it.`);
+    } else if (worker.passEnv !== undefined && !(Array.isArray(worker.passEnv) && worker.passEnv.every((name) => typeof name === 'string' && name.length > 0))) {
+      problems.push(`${label}: "passEnv" must be a list of variable names, like ["NPM_TOKEN"].`);
     } else if (!isCleanStartSetting(worker.cleanStart)) {
       problems.push(`${label}: "cleanStart" must be true, false, or an object like {"model": "sonnet", "mcp": {"figma": {"type": "http", "url": "https://mcp.figma.com/mcp"}}}.`);
     } else {
       const seconds = Number(worker.timeoutSeconds);
-      workers[role] = { command, tool: String(worker.tool ?? command[0]), side: worker.side, timeoutSeconds: seconds > 0 ? seconds : DEFAULT_TIMEOUT_SECONDS, env: { ...(worker.env ?? {}) }, cleanStart: worker.cleanStart };
+      workers[role] = { command, tool: String(worker.tool ?? command[0]), side: worker.side, timeoutSeconds: seconds > 0 ? seconds : DEFAULT_TIMEOUT_SECONDS, env: { ...(worker.env ?? {}) }, cleanStart: worker.cleanStart, ...(worker.passEnv ? { passEnv: worker.passEnv } : {}) };
     }
   }
   if (!data?.workers?.builder) problems.push('.claude/orchestrator.json has no "builder" worker.');
@@ -1079,6 +1081,57 @@ export function cleanStartFor(worker, role, paths, context = {}) {
   for (const [name, value] of Object.entries(CLEAN_ENV)) if (!(name in worker.env)) env[name] = value;
   if (Object.keys(env).length) notes.push('your CLAUDE.md files and saved memory are skipped');
   return { command, env, files, notes, applied: notes.length > 0, mcpServers };
+}
+
+// ---- What a worker gets of the environment -------------------------------------------------------------------------------
+// A worker runs a model that reads project text and runs commands, so it does not get the secrets of the shell the driver
+// was started in (vendor keys, database addresses, tokens). It keeps what its own program signs in with, any name its
+// command or config refers to, and the names in its "passEnv". The driver's own commands keep the whole environment.
+
+const SECRET_NAME = /SECRET|TOKEN(?!S)|PASSWORD|PASSWD|CREDENTIAL|PRIVATE|API_?KEY|ACCESS_KEY|_KEY$|_PAT$|DATABASE_URL|DB_URL|REDIS_URL|MONGO\w*_UR[IL]|CONNECTION_STRING|_DSN$|WEBHOOK/i;
+const CLAUDE_OWN = /^(ANTHROPIC_|CLAUDE_)/i;
+const MODEL_PROVIDERS = /^(ANTHROPIC_|CLAUDE_|OPENCODE_|OPENAI_|CODEX_|AZURE_OPENAI|OPENROUTER_|GEMINI_|GOOGLE_GENERATIVE_AI|GOOGLE_API_KEY|MISTRAL_|GROQ_|DEEPSEEK_|XAI_|TOGETHER_|FIREWORKS_|CEREBRAS_|OLLAMA_|LMSTUDIO_|LLAMA_)/i;
+
+/**
+ * `{ env, held }` for a model worker: `base` without the secret-looking variables it has no use for, then `own` (the
+ * worker's configured variables) on top; `held` names what was left out. `texts` are the command and config texts, where
+ * `{env:NAME}`, `${NAME}` or `$NAME` keeps NAME.
+ */
+export function workerEnvironment(base, { worker = {}, own = {}, texts = [] } = {}) {
+  const claude = toolKind(worker) === 'claude';
+  const referred = new Set();
+  for (const text of [...texts, ...Object.values(own)]) {
+    for (const match of String(text).matchAll(/\{env:(\w+)\}|\$\{?(\w+)/g)) referred.add((match[1] ?? match[2]).toUpperCase());
+  }
+  for (const name of worker.passEnv ?? []) referred.add(name.toUpperCase());
+  const all = { ...base, ...own };
+  const cloud = [
+    all.CLAUDE_CODE_USE_BEDROCK && /^AWS_/i,
+    all.CLAUDE_CODE_USE_VERTEX && /^(GOOGLE_|GCLOUD_|CLOUD_ML_)/i,
+    all.CLAUDE_CODE_USE_FOUNDRY && /^AZURE_/i,
+  ].filter(Boolean);
+  const env = {};
+  const held = [];
+  for (const [name, value] of Object.entries(base)) {
+    const keep = !SECRET_NAME.test(name) || referred.has(name.toUpperCase()) || (claude ? CLAUDE_OWN : MODEL_PROVIDERS).test(name) || cloud.some((pattern) => pattern.test(name));
+    if (keep) env[name] = value;
+    else held.push(name);
+  }
+  return { env: { ...env, ...own }, held: held.sort() };
+}
+
+/** The files a worker's program reads its own settings from, which may refer to variables: the MCP file and OpenCode's. */
+function workerConfigTexts(root, args) {
+  const files = ['opencode.json', 'opencode.jsonc', join('.opencode', 'opencode.json')].map((file) => join(root, file));
+  const at = args.indexOf('--mcp-config');
+  if (at !== -1 && args[at + 1]) files.push(resolve(root, args[at + 1]));
+  return files.map((file) => {
+    try {
+      return readFileSync(file, 'utf8');
+    } catch {
+      return '';
+    }
+  });
 }
 
 // ---- The context a worker starts with, and the program it is started with ---------------------------------------------
@@ -1843,7 +1896,7 @@ function endStarted(table, seen) {
  * One worker process. `done` says that its work is written down (the handoff): a worker that then prints nothing for
  * `quietSeconds` and still has not ended is ended, so a process it left running does not hold the run.
  */
-function runWorker({ root, args, timeoutSeconds, env = {}, maxOutputChars = DEFAULT_LIMITS.maxOutputChars, shell = false, done = null, quietSeconds = DEFAULT_LIMITS.handoffQuietSeconds }) {
+function runWorker({ root, args, worker, timeoutSeconds, env = {}, maxOutputChars = DEFAULT_LIMITS.maxOutputChars, shell = false, done = null, quietSeconds = DEFAULT_LIMITS.handoffQuietSeconds }) {
   return new Promise((resolve) => {
     const started = Date.now();
     let settled = false;
@@ -1911,8 +1964,10 @@ function runWorker({ root, args, timeoutSeconds, env = {}, maxOutputChars = DEFA
     // Outside Windows the worker has its own process group, so a Ctrl+C or a kill of the driver is passed on to it.
     const ownGroup = process.platform !== 'win32';
     try {
-      // The worker gets the driver's environment plus the `env` of its config (which wins on a name both have).
-      child = spawn(args[0], args.slice(1), { cwd: root, env: { ...process.env, ...env }, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, detached: ownGroup, shell });
+      // A model worker gets the driver's environment without the secrets it has no use for, plus the `env` of its config
+      // (which wins). Without `worker` this is one of the project's own commands (tests, e2e, the crawl): all of it.
+      const childEnv = worker ? workerEnvironment(process.env, { worker, own: env, texts: [...args, ...workerConfigTexts(root, args)] }).env : { ...process.env, ...env };
+      child = spawn(args[0], args.slice(1), { cwd: root, env: childEnv, stdio:['ignore', 'pipe', 'pipe'], windowsHide: true, detached: ownGroup, shell });
     } catch (error) {
       finish(1, String(error.message));
       return;
@@ -2310,6 +2365,11 @@ async function run({ root, env, out, pushApproved, sourcesOnly = false, ghComman
     : 'note: no conventions or structure section in CLAUDE.md, AGENTS.md or README.md; the workers are told to follow the neighbouring files.');
   const baseline = savedBaseline(root);
 
+  // Said once at the start, so a command that needs one of these inside a worker is not a mystery.
+  const builder = orchestrator.workers.builder;
+  const held = workerEnvironment(process.env, { worker: builder, own: builder.env, texts: builder.command }).held;
+  if (held.length) out(`Workers do not get these variables of your shell: ${held.join(', ')}. A worker that needs one names it in "passEnv" in .claude/orchestrator.json.`);
+
   const writeUsage = () => {
     const records = readUsageRecords(root);
     const table = renderUsage(records);
@@ -2453,7 +2513,7 @@ async function run({ root, env, out, pushApproved, sourcesOnly = false, ghComman
       // The whole stream is kept (not only its tail): the raw result is in it.
       const overBudget = budgetProblem(root, orchestrator.budgetUsd);
       if (overBudget) return { budget: overBudget, problem: overBudget };
-      const result = await runWorker({ root, args, timeoutSeconds: given.timeoutSeconds, env: { ...clean.env, ...given.env, ...clean.override }, maxOutputChars: Math.max(orchestrator.limits.maxOutputChars, 5000000) });
+      const result = await runWorker({ root, args, worker: given, timeoutSeconds: given.timeoutSeconds, env: { ...clean.env, ...given.env, ...clean.override }, maxOutputChars: Math.max(orchestrator.limits.maxOutputChars, 5000000) });
       const logFile = join(root, FACTORY_DIR, 'logs', `sources-${label}.log`);
       mkdirSync(dirname(logFile), { recursive: true });
       writeFileSync(logFile, result.output);
@@ -2962,7 +3022,7 @@ async function run({ root, env, out, pushApproved, sourcesOnly = false, ghComman
           const written = handoffTime();
           return written !== null && written !== handoffBefore && Date.now() - written >= quietSeconds * 1000 && /^Status:\s*(done|blocked)/im.test(readFileSync(handoff, 'utf8'));
         };
-        result = await runWorker({ root, args, timeoutSeconds: limit.seconds, env: { ...clean.env, ...worker.env, ...clean.override }, maxOutputChars: orchestrator.limits.maxOutputChars, done, quietSeconds });
+        result = await runWorker({ root, args, worker, timeoutSeconds: limit.seconds,env: { ...clean.env, ...worker.env, ...clean.override }, maxOutputChars: orchestrator.limits.maxOutputChars, done, quietSeconds });
       } finally {
         clearInterval(stillWorking);
       }

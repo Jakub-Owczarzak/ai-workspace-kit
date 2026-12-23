@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { cleanRunFiles, finishRun } from './factory-guard.mjs';
+import { cleanRunFiles, finishRun, runStatus } from './factory-guard.mjs';
 
 function repo(planRow = 'done') {
   const root = mkdtempSync(join(tmpdir(), 'finish-'));
@@ -78,6 +78,26 @@ test('finish fails and lists an untracked file the run left in the working tree'
     const result = finishRun(root, { env: { FACTORY_MODE: 'pr' } });
     assert.equal(result.ok, false);
     assert.match(result.text, /stray\.txt/);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('after finish, status still shows the verified bucket and the old stop report is set aside', () => {
+  const root = repo();
+  try {
+    writeFileSync(join(root, 'PLAN.md'), '## Bucket map\n\n| # | Bucket | Goal | Status |\n|---|---|---|---|\n| 3 | Thing | x | done |\n');
+    execFileSync('git', ['-c', 'user.email=a@b.c', '-c', 'user.name=t', 'commit', '-qam', 'plan'], { cwd: root });
+    const factory = join(root, '.claude', 'factory');
+    writeFileSync(join(factory, 'evidence', '3.md'), 'Result: all passed');
+    writeFileSync(join(factory, 'report.md'), 'Reason: needs the owner');
+    finishRun(root, { env: { FACTORY_MODE: 'pr' } });
+    finishRun(root, { env: { FACTORY_MODE: 'pr' } });
+    const status = runStatus(root);
+    assert.equal(status.buckets[0].verified, true);
+    assert.equal(status.stop, null);
+    writeFileSync(join(root, 'PLAN.md'), '## Bucket map\n\n| # | Bucket | Goal | Status |\n|---|---|---|---|\n| 3 | Another | x | done |\n');
+    assert.equal(runStatus(root).buckets[0].verified, false);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

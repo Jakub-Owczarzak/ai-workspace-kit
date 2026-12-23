@@ -280,7 +280,9 @@ The `script-driven` level of the factory adds `scripts/factory-run.mjs`: a Node 
 through build, checks, review and commit with no AI manager. It starts a worker (Claude Code by default, or a local
 model) in a fresh process for each build, fix and review step, and judges the result by the handoff file and the
 project's checks. Its workers are listed in `.claude/orchestrator.json`, which the level installs with Claude Code
-workers that start clean, without your personal setup ([clean-start.md](clean-start.md)). Start it by hand with
+workers that start clean, without your personal setup ([clean-start.md](clean-start.md)). A worker does not get the
+secret-looking variables of your shell (vendor keys, tokens, database addresses); it keeps the keys of its own model
+provider, any variable its command or config refers to, and those its `"passEnv": ["NPM_TOKEN"]` names. Start it by hand with
 `/wk-run-factory-driver` (or `node scripts/factory-run.mjs`); the skill only starts the script, waits and reports.
 `--detach` starts the run as a process of its own, so closing the terminal or an assistant ending its task does not end
 it; `--wait` blocks until that run ends and prints its output, and can be run again. In
