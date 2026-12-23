@@ -83,6 +83,7 @@ factory refuses a bucket that has none. Blocks start with `**Bucket <id>: <name>
 - Changes tests: <optional: existing test files whose expected behaviour this bucket changes on purpose, each with why>
 - Review focus: <optional: failure modes this plan implies that no step tests>
 - Consumes / Produces: <optional: what this bucket needs from earlier buckets and hands to later ones>
+- Needs: <optional: programs and key names this bucket cannot run without, for example `stripe, STRIPE_SECRET_KEY_TEST in .env.test`; the factory reports what is missing before it starts>
 - Risks and open questions: <bullets>
 - Key decisions: <each with the chosen option, one line why, and the alternative>
 
