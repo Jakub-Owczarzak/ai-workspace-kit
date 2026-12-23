@@ -98,6 +98,7 @@ if (command === 'init') {
     process.exit(2);
   }
   console.log(`${verb}: ${result.created.length}, unchanged: ${result.unchanged.length}`);
+  console.log(`kit build: ${result.build}`);
   console.log(
     `\nNext: open your AI tool in this project and run the setup prompt:\n` +
       `  "Run the setup-workspace skill from ${kitPath}/skills/setup-workspace/SKILL.md"\n` +

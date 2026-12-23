@@ -1256,7 +1256,16 @@ export function runStatus(root, { now = Date.now(), run = spawnSync } = {}) {
   const idsIn = (sub) => (existsSync(join(dir, sub)) ? readdirSync(join(dir, sub)).filter((file) => file.endsWith('.md')).map((file) => file.slice(0, -3)) : []);
   const handoffs = new Set(idsIn('handoff'));
   const verified = new Set(idsIn('evidence').filter((id) => /Result: all passed/.test(readSafe(join(dir, 'evidence', `${id}.md`)))));
-  const buckets = parseBucketMap(readSafe(join(root, 'PLAN.md'))).map((bucket) => ({ id: bucket.id, name: bucket.name, planDone: !bucket.pending, handoff: handoffs.has(safeId(bucket.id)), verified: verified.has(safeId(bucket.id)) }));
+  // `finish` deletes the evidence of a finished run and keeps what it said here. An entry counts only for the same bucket
+  // (id and name) still marked done, so a later plan that reuses the ids does not inherit it.
+  const finished = readFinished(root);
+  const buckets = parseBucketMap(readSafe(join(root, 'PLAN.md'))).map((bucket) => ({
+    id: bucket.id,
+    name: bucket.name,
+    planDone: !bucket.pending,
+    handoff: handoffs.has(safeId(bucket.id)),
+    verified: verified.has(safeId(bucket.id)) || (!bucket.pending && finished.some((entry) => entry.id === bucket.id && entry.name === bucket.name)),
+  }));
   let latest = null;
   const walk = (folder, depth) => {
     for (const entry of readdirSync(folder, { withFileTypes: true })) {
@@ -1288,7 +1297,17 @@ export function runStatus(root, { now = Date.now(), run = spawnSync } = {}) {
   return { branch, buckets, cost: runCost(root), budgetUsd, sessions, latest: latest ? { file: latest.file, secondsAgo: Math.round((now - latest.at) / 1000) } : null, stop };
 }
 
-const ago = (seconds) => (seconds < 90 ? `${seconds} s` : seconds < 5400 ? `${Math.round(seconds / 60)} min` : `${(seconds / 3600).toFixed(1)} h`);
+/** The buckets a finished run had verified, as `finish` recorded them; [] without a record. */
+function readFinished(root) {
+  try {
+    const { verified } = JSON.parse(readSafe(join(root, FACTORY_DIR, 'finished.json')));
+    return Array.isArray(verified) ? verified : [];
+  } catch {
+    return [];
+  }
+}
+
+const ago = (seconds) =>(seconds < 90 ? `${seconds} s` : seconds < 5400 ? `${Math.round(seconds / 60)} min` : `${(seconds / 3600).toFixed(1)} h`);
 
 /** The text of runStatus, for a person. */
 export function explainStatus(status) {
@@ -1540,9 +1559,20 @@ export function finishRun(root, { run = spawnSync, env = process.env } = {}) {
     // No readable workflow config: the safe default keeps the files.
   }
   if (mode === 'local') return { ok: true, text: 'finish: local mode, the run files are the only copy of the result and were kept.' };
+  // Read before the cleanup deletes the evidence.
+  const verified = runStatus(root, { run }).buckets.filter((bucket) => bucket.verified).map(({ id, name }) => ({ id, name }));
   const cleaned = cleanRunFiles(root, { run });
   if (cleaned.kept) return { ok: true, text: `finish: nothing was deleted: ${cleaned.kept}.` };
   const lines = [`finish: deleted ${cleaned.removed} file(s) the run had left on disk.`];
+  const factoryDir = join(root, FACTORY_DIR);
+  if (existsSync(factoryDir)) {
+    writeFileSync(join(factoryDir, 'finished.json'), `${JSON.stringify({ verified }, null, 2)}\n`);
+    // Every bucket is done, so a stop report left from an earlier pause is history: `status` must not show it as a stop.
+    if (existsSync(join(factoryDir, 'report.md'))) {
+      renameSync(join(factoryDir, 'report.md'), join(factoryDir, 'report.stale.md'));
+      lines.push('finish: set an old stop report aside (report.stale.md).');
+    }
+  }
   const lock = join(root, '.claude', 'factory', 'run.lock');
   try {
     const pid = JSON.parse(readSafe(lock)).pid;
