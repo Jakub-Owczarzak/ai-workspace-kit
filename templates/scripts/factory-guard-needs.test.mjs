@@ -23,8 +23,9 @@ test('only what is missing is reported, by name', () => {
   const root = mkdtempSync(join(tmpdir(), 'needs-'));
   try {
     writeFileSync(join(root, '.env.test'), 'KEY_A=secretvalue\nKEY_B=""\n');
-    writeFileSync(join(root, 'stripe'), '');
-    const notes = needsNotes(root, plan, [{ id: '1' }, { id: '2' }], { env: { PATH: root }, platform: 'linux' });
+    // The real platform: a Windows temp path cannot be split the way a Linux PATH is.
+    writeFileSync(join(root, process.platform === 'win32' ? 'stripe.cmd' : 'stripe'), '');
+    const notes = needsNotes(root, plan, [{ id: '1' }, { id: '2' }], { env: { PATH: root } });
     assert.equal(notes.length, 1);
     assert.match(notes[0], /Bucket 2 needs.*: KEY_B in \.env\.test, KEY_C\./);
     assert.doesNotMatch(notes[0], /secretvalue/);
