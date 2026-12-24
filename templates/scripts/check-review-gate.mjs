@@ -23,7 +23,7 @@
 // Environment: REVIEW_MODE=off|advisory|required overrides the profile for one command.
 
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync,readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -132,6 +132,18 @@ function valueOf(argv, flag) {
   return index >= 0 ? argv[index + 1] : undefined;
 }
 
+/** In a project with a factory run, the review shows in its log. Never throws: a log must not fail a record. */
+function logReview(root, line) {
+  try {
+    const folder = join(root, '.claude', 'factory');
+    if (!existsSync(folder)) return;
+    const time = new Date().toTimeString().slice(0, 8);
+    appendFileSync(join(folder, 'run-log.txt'), `[${time}] ${line.replace(/\s*[\r\n]+\s*/g, ' ').trim()}\n`);
+  } catch {
+    // No log, no harm.
+  }
+}
+
 /** `record`: writes the record for the staged content. Returns the exit code. */
 function runRecord(root, argv) {
   const blockingText = valueOf(argv, '--blocking');
@@ -147,6 +159,7 @@ function runRecord(root, argv) {
   mkdirSync(join(root, RECORDS_FOLDER), { recursive: true });
   const selfReview = argv.includes('--self-review');
   writeFileSync(path, buildRecordText({ tree, blocking: Number(blockingText), summary: valueOf(argv, '--summary') ?? '', findings, selfReview }));
+  logReview(root, `Review recorded${selfReview ? ' (self-review)' : ''}: ${blockingText} blocking. ${valueOf(argv, '--summary') ?? ''}`);
   console.log(`review-gate: recorded ${selfReview ? 'self-review' : 'review'} of tree ${shortId(tree)} (${blockingText} blocking) in ${path}`);
   return 0;
 }

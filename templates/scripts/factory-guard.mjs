@@ -3,6 +3,10 @@
 // in every session and can be tested without an assistant.
 //
 //   node scripts/factory-guard.mjs preflight [--json]     Is a factory run allowed here, and what is left to build?
+//   node scripts/factory-guard.mjs commit-kit-update      Commit an install or update of the kit as its own commit, when
+//                                                         every changed file is unedited kit content
+//   node scripts/factory-guard.mjs log --reason <one line>  Add a line to .claude/factory/run-log.txt (a question for the
+//                                                         owner, a review round), so the log shows where a run stands
 //   node scripts/factory-guard.mjs baseline               Run the project's lint, type check, test and build commands once
 //                                                         at the start and record which already fail (.claude/factory/baseline.json)
 //   node scripts/factory-guard.mjs fast-check             May the change in the working tree be made without a builder
@@ -59,6 +63,7 @@
 // command that cannot run is reported as a problem.
 
 import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { appendFileSync, copyFileSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -314,6 +319,47 @@ export function bucketE2e(planText, id) {
   const lines = String(planText ?? '').split(/\r?\n/);
   const block = findBucketBlock(lines, id);
   return block ? /^\s*-\s*E2E:\s*yes\b/im.test(lines.slice(block.start, block.end).join('\n')) : false;
+}
+
+/**
+ * The bucket's `- Needs:` line: programs and environment keys, comma-separated, as `stripe, STRIPE_KEY in .env.test`.
+ * A name in capitals is a key (from the environment, or the file named after `in`); anything else is a program.
+ */
+export function bucketNeeds(planText, id) {
+  const lines = String(planText ?? '').split(/\r?\n/);
+  const block = findBucketBlock(lines, id);
+  const line = block ? lines.slice(block.start, block.end).find((text) => /^\s*-\s*Needs:/i.test(text)) : undefined;
+  if (!line) return [];
+  return line
+    .replace(/^[^:]*:/, '')
+    .split(',')
+    .map((item) => item.replace(/`/g, '').trim())
+    .filter((item) => item && !item.startsWith('<'))
+    .map((item) => {
+      const key = item.match(/^([A-Z][A-Z0-9_]+)(?:\s+in\s+(\S+))?$/);
+      return key ? { key: key[1], file: key[2] } : { tool: item.split(/\s+/)[0] };
+    });
+}
+
+/** What pending buckets need and this machine does not have, so the owner hears it at the start. Names only, never values. */
+export function needsNotes(root, planText, buckets, { env = process.env, platform = process.platform } = {}) {
+  const extensions = platform === 'win32' ? ['.exe', '.cmd', '.bat', '.com'] : [''];
+  const folders = String(env.PATH ?? env.Path ?? '').split(platform === 'win32' ? ';' : ':').filter(Boolean);
+  const hasTool = (tool) => folders.some((folder) => extensions.some((extension) => existsSync(join(folder, `${tool}${extension}`))));
+  const hasKey = ({ key, file }) => {
+    if (!file) return Boolean(env[key]);
+    try {
+      return new RegExp(`^\\s*(?:export\\s+)?${key}\\s*=\\s*[^\\s#"']|^\\s*(?:export\\s+)?${key}\\s*=\\s*(["'])(?!\\1)`, 'm').test(readFileSync(join(root, file), 'utf8'));
+    } catch {
+      return false;
+    }
+  };
+  return buckets.flatMap((bucket) => {
+    const missing = bucketNeeds(planText, bucket.id)
+      .filter((need) => (need.tool ? !hasTool(need.tool) : !hasKey(need)))
+      .map((need) => need.tool ?? `${need.key}${need.file ? ` in ${need.file}` : ''}`);
+    return missing.length ? [`Bucket ${bucket.id} needs, and this machine does not have: ${missing.join(', ')}. Set it up before the run reaches that bucket, or the run stops there.`] : [];
+  });
 }
 
 /**
@@ -855,6 +901,61 @@ function checkAgents(root, result) {
   }
 }
 
+const KIT_FOLDER = '.claude/workspace-kit/';
+const KIT_MANIFEST = `${KIT_FOLDER}manifest.json`;
+
+/** The same fingerprint as the kit's manifest holds: text compared with LF line endings, binary as it is. */
+function kitFingerprint(buffer) {
+  const content = buffer.includes(0) ? buffer : Buffer.from(buffer.toString('utf8').replace(/\r\n/g, '\n'));
+  return createHash('sha256').update(content).digest('hex');
+}
+
+/** Which of `paths` hold exactly what the kit wrote there, or are part of the kit's own folder in an update that rewrote its manifest. */
+function kitWritten(root, paths, changed) {
+  let files;
+  try {
+    files = JSON.parse(readFileSync(join(root, KIT_MANIFEST), 'utf8')).files ?? {};
+  } catch {
+    return [];
+  }
+  const updated = changed.includes(KIT_MANIFEST);
+  return paths.filter((path) => {
+    if (updated && path.startsWith(KIT_FOLDER)) return true;
+    try {
+      return files[path] === kitFingerprint(readFileSync(join(root, path)));
+    } catch {
+      return false;
+    }
+  });
+}
+
+const onlyKitWrote = (root, paths, changed) => kitWritten(root, paths, changed).length === paths.length;
+
+/**
+ * Commit a kit install or update as its own commit, when every changed tracked file is one the kit wrote and nobody
+ * edited since. New files the manifest names go with it. Anything else in the tree is left as it is. Hooks run; only the
+ * changelog entry is skipped, since nothing of the product changes. Returns `{ ok, files, message }`.
+ */
+export function commitKitUpdate(root, { env = process.env } = {}) {
+  const git = (args, extra) => spawnSync('git', args, { cwd: root, encoding: 'utf8', env: { ...env, ...extra } });
+  const refuse = (message) => ({ ok: false, files: [], message });
+  const branch = String(git(['branch', '--show-current']).stdout ?? '').trim();
+  const defaultBranch = String(git(['symbolic-ref', '--short', 'refs/remotes/origin/HEAD']).stdout ?? '').trim().replace(/^origin\//, '') || 'main';
+  if (!branch || branch === defaultBranch) return refuse(`A kit update is not committed on ${branch || 'a detached HEAD'}: switch to a branch first.`);
+  // -z keeps paths with spaces whole; a rename would add a second path, and is then refused as not the kit's.
+  const entries = String(git(['status', '--porcelain', '-z', '--untracked-files=all']).stdout ?? '').split('\0').filter(Boolean);
+  const changed = entries.map((entry) => entry.slice(3));
+  const tracked = entries.filter((entry) => !entry.startsWith('??') && !['PLAN.md'].includes(entry.slice(3)) && !entry.slice(3).startsWith('.claude/factory/')).map((entry) => entry.slice(3));
+  if (!tracked.length) return refuse('There is no kit update to commit.');
+  if (!onlyKitWrote(root, tracked, changed)) return refuse('Not committed: some changed files are not the kit\'s, or were edited after the kit wrote them.');
+  const added = kitWritten(root, entries.filter((entry) => entry.startsWith('??')).map((entry) => entry.slice(3)), changed);
+  if (added.length && git(['add', '--', ...added]).status !== 0) return refuse('Not committed: git add failed.');
+  const files = [...tracked, ...added];
+  const commit = git(['commit', '--quiet', '-m', 'Update the workspace kit', '--', ...files], { CHANGELOG_SKIP: '1' });
+  if (commit.status !== 0) return refuse(`Not committed: git commit failed. ${String(commit.stderr ?? '').trim()}`);
+  return { ok: true, files, message: `Committed the workspace kit update (${files.length} file${files.length === 1 ? '' : 's'}) as its own commit on ${branch}.` };
+}
+
 /**
  * Is a factory run allowed here? Returns `{ ok, problems, notes, mode, host, prLayout, pushConfirm, ciFixAttempts,
  * e2e, branch, defaultBranch, buckets }`, where `buckets` are the ones still to build. `run(command, args)` returns
@@ -950,6 +1051,7 @@ export function preflight(root, { env = process.env, run, complete = (text) => t
         .filter((bucket) => bucket.pending)
         .map((bucket) => ({ ...bucket, e2e: bucketE2e(planText, bucket.id) }));
       problems.push(...bucketPlanProblems(planText, result.buckets));
+      notes.push(...needsNotes(root, planText, result.buckets, { env }));
       if (result.e2e !== 'off') notes.push(...journeyNotes(planText, result.buckets));
       const maxSize = bucketSizeLimit(root);
       // A large bucket is a warning, never a stop: how the plan is cut is the planner's call.
@@ -999,7 +1101,10 @@ export function preflight(root, { env = process.env, run, complete = (text) => t
     notes.push(`Bucket ${resuming} stopped before it was committed: its ${foreign.length} uncommitted file${foreign.length === 1 ? '' : 's'} on ${result.branch} are kept and the run resumes it.`);
   } else if (foreign.length) {
     const shown = foreign.slice(0, 5).join(', ') + (foreign.length > 5 ? `, and ${foreign.length - 5} more` : '');
-    problems.push(`There are uncommitted changes outside PLAN.md: ${shown}. Commit or stash them first.`);
+    // An install or update of the kit leaves its own files changed. That is nobody's unfinished work, so it need not be a question.
+    const kitOnly = result.branch && result.branch !== result.defaultBranch && onlyKitWrote(root, foreign, changed);
+    if (kitOnly) result.kitUpdate = foreign;
+    problems.push(`There are uncommitted changes outside PLAN.md: ${shown}. ${kitOnly ? 'They are a workspace kit update, unchanged since the kit wrote them: run `node scripts/factory-guard.mjs commit-kit-update`, then run again.' : 'Commit or stash them first.'}`);
   }
   if (strays.length) {
     const shown = strays.slice(0, 5).join(', ') + (strays.length > 5 ? `, and ${strays.length - 5} more` : '');
@@ -1511,12 +1616,11 @@ export function cleanRunFiles(root, { run = spawnSync } = {}) {
   }
   const exporterNamed = commitDesign ? [] : filesUnder('design').filter((path) => EXPORTED_NAME.test(path));
   // Run leftovers in .claude/factory that nothing reads once the pull requests exist: the raw Figma export (tens of MB), the
-  // evidence of the checks and the backup of an earlier plan. handoff/, driver-state.json and the pull request texts (pr-*.md) stay:
-  // a re-run that updates the pull requests reads the texts again.
+  // evidence of the checks, the backup of an earlier plan, what workers were given or produced on the way, draft pull request
+  // bodies and old stop reports. handoff/, driver-state.json and the pull request texts (pr-<id>.md) stay: a re-run that updates
+  // the pull requests reads the texts again.
   const factoryDir = join(root, '.claude', 'factory');
-  const leftovers = existsSync(factoryDir)
-    ? readdirSync(factoryDir).filter((name) => name === 'figma-raw.json' || name === 'evidence' || name === 'other-plan-sources' || /^other-plan-backup/.test(name))
-    : [];
+  const leftovers = existsSync(factoryDir) ? readdirSync(factoryDir).filter((name) => RUN_LEFTOVER.test(name)) : [];
   const candidates = new Set([
     ...exported,
     ...exporterNamed,
@@ -1537,8 +1641,21 @@ export function cleanRunFiles(root, { run = spawnSync } = {}) {
     if (existsSync(full) && !readdirSync(full).length) rmSync(full, { recursive: true });
   }
   rmSync(join(root, EXPORTED_IMAGES), { force: true });
+  // A leftover folder that held no file at all was not reached by the loop above.
+  for (const name of [...leftovers, 'shots']) removeEmptyFolders(join(factoryDir, name));
   return { removed };
 }
+
+const RUN_LEFTOVER = /^(figma-raw\.json|evidence|other-plan-sources|other-plan-backup.*|prompts|clean|crawl|refs|shots-dark|shots-design|shots-md-.*\.md|pr-body-.*\.md|report\.(stale|recovered)\.md)$/;
+
+/** Removes `path` and the folders in it when nothing but empty folders is there. */
+function removeEmptyFolders(path) {
+  if (!existsSync(path) || !statSync(path).isDirectory()) return;
+  for (const name of readdirSync(path)) removeEmptyFolders(join(path, name));
+  if (!readdirSync(path).length) rmSync(path, { recursive: true });
+}
+
+const oneLine = (text) => String(text).replace(/\s*[\r\n]+\s*/g, ' ').trim();
 
 /**
  * One line in .claude/factory/run-log.txt, in the format the script driver writes ([HH:MM:SS] text), so an interactive run leaves
@@ -1578,8 +1695,8 @@ export function finishRun(root, { run = spawnSync, env = process.env } = {}) {
     writeFileSync(join(factoryDir, 'finished.json'), `${JSON.stringify({ verified }, null, 2)}\n`);
     // Every bucket is done, so a stop report left from an earlier pause is history: `status` must not show it as a stop.
     if (existsSync(join(factoryDir, 'report.md'))) {
-      renameSync(join(factoryDir, 'report.md'), join(factoryDir, 'report.stale.md'));
-      lines.push('finish: set an old stop report aside (report.stale.md).');
+      rmSync(join(factoryDir, 'report.md'), { force: true });
+      lines.push('finish: removed an old stop report.');
     }
   }
   const lock = join(root, '.claude', 'factory', 'run.lock');
@@ -1651,7 +1768,13 @@ export function verifyBucket(root, bucket, { e2e = false, run = defaultRun, time
     const started = record('services', command);
     if (started.exit !== 0) results.push({ ...started, preExisting: false });
   }
-  for (const { name, command } of projectChecks(root, agents)) results.push(record(name, command));
+  // A test that fails once and passes when run again is flaky: it does not cost a fix round, and is reported as flaky so that
+  // nobody takes it for a clean pass. Only tests are run again; lint and type checks give the same answer twice.
+  for (const { name, command } of projectChecks(root, agents)) {
+    const first = record(name, command);
+    const again = first.exit !== 0 && !first.preExisting && /test/i.test(name) ? record(name, command) : null;
+    results.push(again?.exit === 0 ? { ...again, flaky: { exit: first.exit, tail: first.tail } } : (again ?? first));
+  }
   let shots = 0;
   if (e2e) {
     const command = e2eCommand(agents);
@@ -1698,7 +1821,7 @@ export function writeEvidence(root, bucket, { handoff = [], results = [], source
     `Handoff: ${handoff.length ? handoff.join(' ') : 'complete and done'}`,
     ...(sourceProblems.length ? ['', `Design sources: ${sourceProblems.join(' ')}`] : []),
     '',
-    ...results.flatMap((result) => [`## ${result.name}: ${result.exit === 0 ? 'passes' : result.preExisting ? `fails (exit ${result.exit}), as it did before the run` : `FAILS (exit ${result.exit})`}`, '', `Command: \`${result.command}\``, '', '```', result.tail, '```', '']),
+    ...results.flatMap((result) => [`## ${result.name}: ${result.flaky ? `FLAKY: failed (exit ${result.flaky.exit}), then passed on a second run` : result.exit === 0 ? 'passes' : result.preExisting ? `fails (exit ${result.exit}), as it did before the run` : `FAILS (exit ${result.exit})`}`, '', `Command: \`${result.command}\``, '', '```', result.tail, '```', '', ...(result.flaky ? ['The failed first run:', '', '```', result.flaky.tail, '```', ''] : [])]),
     ...(e2e ? [`Screenshots copied to .claude/factory/shots/${safeId(bucket)}/: ${shots}`, ''] : []),
   ].join('\n');
   try {
@@ -1928,6 +2051,11 @@ async function main(argv) {
       console.log(options.json ? JSON.stringify(result, null, 2) : explainPreflight(result));
       return result.ok ? 0 : 1;
     }
+    case 'commit-kit-update': {
+      const result = commitKitUpdate(options.root);
+      console.log(result.message);
+      return result.ok ? 0 : 1;
+    }
     case 'clean-run': {
       const result = cleanRunFiles(options.root);
       console.log(result.kept ? `nothing was deleted: ${result.kept}.` : `deleted ${result.removed} file(s) the run had left on disk (reference images, saved design values, screenshots).`);
@@ -1998,15 +2126,22 @@ async function main(argv) {
         console.error('verify needs --bucket <id> [--e2e]');
         return 2;
       }
+      // A run that verifies again has resumed: the report of the stop before it would still call it stopped.
+      try {
+        renameSync(join(options.root, FACTORY_DIR, 'report.md'), join(options.root, FACTORY_DIR, 'report.stale.md'));
+      } catch {
+        // No stop report, or a program holds it open: the check runs either way.
+      }
       const result = verifyBucket(options.root, options.bucket, { e2e: options.e2e === true });
-      for (const check of result.results) console.log(`${check.name}: ${check.exit === 0 ? 'passes' : check.preExisting ? `FAILS (exit ${check.exit}), as before the run` : `FAILS (exit ${check.exit})`}  [${check.command}]`);
+      for (const check of result.results) console.log(`${check.name}: ${check.flaky ? 'passes on a second run (FLAKY)' : check.exit === 0 ? 'passes' :check.preExisting ? `FAILS (exit ${check.exit}), as before the run` : `FAILS (exit ${check.exit})`}  [${check.command}]`);
       console.log(result.handoffProblems.length ? result.handoffProblems.map((problem) => `handoff: ${problem}`).join('\n') : 'handoff: complete and done');
       for (const problem of result.sourceProblems) console.log(`sources: ${problem}`);
       if (result.shots !== null) console.log(`screenshots: ${result.shots} copied to .claude/factory/shots/${String(options.bucket).replace(/[^\w.-]+/g, '-')}/`);
       for (const check of result.results.filter((item) => item.exit !== 0 && !item.preExisting)) console.log(`--- ${check.name}, last lines ---\n${check.tail}`);
       console.log(`evidence: ${result.evidence}`);
       const failing = result.results.filter((item) => item.exit !== 0 && !item.preExisting).map((item) => item.name);
-      logRun(options.root, `Bucket ${options.bucket}: verify ${result.ok ? 'passed' : `failed (${[...failing, ...(result.handoffProblems.length ? ['handoff'] : []), ...(result.sourceProblems.length ? ['sources'] : [])].join(', ')})`}.`);
+      const flaky = result.results.filter((item) => item.flaky).map((item) => item.name);
+      logRun(options.root, `Bucket ${options.bucket}: verify ${result.ok ? 'passed' : `failed (${[...failing, ...(result.handoffProblems.length ? ['handoff'] : []), ...(result.sourceProblems.length ? ['sources'] : [])].join(', ')})`}${flaky.length ? `; flaky, passed only on a second run: ${flaky.join(', ')}` : ''}.`);
       return result.ok ? 0 : 1;
     }
     case 'set-step': {
@@ -2050,6 +2185,7 @@ async function main(argv) {
       }
       const cap = loadWorkflowConfig(options.root).controls['factory.ciFixAttempts'].value;
       const outcome = recordAttempt(options.root, options.key, cap);
+      logRun(options.root, `CI fix attempt for ${oneLine(options.key)}: ${outcome.decision} (${outcome.used} of ${outcome.cap}).`);
       console.log(outcome.decision === 'fix' ? `fix: attempt ${outcome.used} of ${outcome.cap}` : `stop: ${outcome.used} of ${outcome.cap} attempts used`);
       return outcome.decision === 'fix' ? 0 : 1;
     }
@@ -2076,6 +2212,15 @@ async function main(argv) {
         }
       }
       console.log(writeReport(options.root, { reason: options.reason, details }));
+      logRun(options.root, `Stopped: ${oneLine(options.reason)}`);
+      return 0;
+    }
+    case 'log': {
+      if (!options.reason) {
+        console.error('log needs --reason <one line>');
+        return 2;
+      }
+      logRun(options.root, oneLine(options.reason));
       return 0;
     }
     case 'fast-check': {

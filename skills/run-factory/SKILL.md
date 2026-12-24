@@ -32,6 +32,8 @@ When a bucket in `PLAN.md` has a `Figma:` link and `scripts/factory-run.mjs` is 
 the bucket's E2E and Design lines. If it stops, show why and stop.
 Then run `node scripts/factory-guard.mjs preflight --json` once, in the same turn as `plan-excerpt` and the reads below (do not
 run the plain form as well: the JSON holds the same `problems` and `notes`).
+If the JSON has `kitUpdate` (the only uncommitted files are an unedited kit install or update), run
+`node scripts/factory-guard.mjs commit-kit-update`, without asking, then run the preflight once more.
 
 **A start with no further words means: run the plan to the end.** If `.claude/factory/` already has state (handoff files,
 bucket branches that are committed), this is a continuation after a stop or a closed session: continue from the first
@@ -120,6 +122,8 @@ The preflight lists the buckets still to build. For each one:
      question and the rule that settles it (the source order, or the rule for that kind of question), and tell it to write
      `Decision: <question> -> <choice> (rule: <which>)` on a `Notes:` line. A second block, a hard stop of the policy, or a
      plan without a policy stops the run (section 4) with that question. Never answer from your own taste.
+     **Whenever you are about to wait for the owner** (this question, an approval, any other), first run
+     `node scripts/factory-guard.mjs log --reason "Waiting for the owner: <the question in one line, no secret values>"`.
      The builder has already run `handoff-check` itself; `verify` in step 3 runs it again, and a failure there
      (missing or incomplete) sends the builder back.
 3. **Verify yourself, once, with one command.** Run `node scripts/factory-guard.mjs verify --bucket <id>` (add `--e2e` for a
@@ -190,6 +194,8 @@ The preflight lists the buckets still to build. For each one:
      fail clearly (an explicit error with a clear message) and add a test for it, and say so in the PR. Stop and ask
      (section 4) only when the right behaviour is a real choice for the owner, with several reasonable answers that change
      what the feature means (for example, a missing input could mean "use a default" or "refuse").
+   - After each review, log the round:
+     `node scripts/factory-guard.mjs log --reason "Bucket <id>: review round <n>: <blocking> blocking, <bugs> bug(s)."`
    - After any fix, verify again (step 3, once) and have the reviewer read the fix: a fix that was never reviewed or
      re-run is not done. A short re-review of the changed files is enough.
    - **A bug found by reading the code is shown before it is fixed.** When a finding is a race, a hang or a leak that nobody
@@ -200,8 +206,11 @@ The preflight lists the buckets still to build. For each one:
      wrong), find the cause and not the symptom, and write for each: the file and place, the exact change, and why the earlier
      fixes did not work. If the earlier fixes added a workaround for another problem, say whether removing it solves both."
      Give its answer to the builder of round 3 as it stands. (The script driver does the same with its diagnoser.)
-   - At most 3 fix rounds, then stop (section 4) and name the bug that remains. Record the final result as the commit
-     gate describes.
+   - At most 3 fix rounds. **If only non-blocking `[bug]` findings remain then** (no blocking finding, verification
+     green, `review.mode` not `required`), do not stop the run: commit the bucket, write each one on the `Notes:` line of
+     the handoff as `Left after 3 fix rounds (not blocking, not fixed): <finding>` so the pull request lists it under
+     Known gaps, and go on. The script driver does the same. Otherwise stop (section 4) and name the bug that remains.
+     Record the final result as the commit gate describes.
 6. **Commit** once per bucket, following the commit gate (a clear message), with
    `node scripts/factory-guard.mjs commit --message-file - --entry "<one line about this bucket>"` and the message on
    standard input (add `--bump minor` or `--bump major` when it is not a patch). It sets the changelog bump and entry for
@@ -313,7 +322,7 @@ pull request (with `factory.pushConfirm` `auto`; never merge), a fix round, a va
 can answer from the plan, the design, the code or the current docs, or a report in the middle of the run. Decide, write the
 decision on the `Notes:` line of the handoff (the PR lists it under Known gaps) and go on.
 Everything else the policy settles is decided, recorded and carried on. Stop, without asking, when any of these happens: preflight fails, the builder is `blocked` on a hard stop or a second time (section 1, step 2), verification or review
-is still failing after 3 rounds, `push-check` refuses, the user does not say yes to a push, a command that should
+is still failing after 3 rounds (except non-blocking review bugs, section 1, step 5), `push-check` refuses, the user does not say yes to a push, a command that should
 work fails twice in the same way, CI is still red at the cap, or a failing CI check says in its own log that it needs a
 decision, approval or setting outside the repository (not a change to the code or its docs). In that last case do not
 use up the remaining fix attempts: write the report with the check's name and message and say what clears it.

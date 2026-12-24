@@ -63,6 +63,10 @@ and only its hard stops reach the user. Ask one round, with the defaults of the 
 3. **Hard stops**, the only reasons to stop and ask (default: the budget, the default branch or a merge or a delete outside the
    run, a missing credential, a product decision the plan and sources do not settle, a conflict between saved values, a check
    that still fails after the fix rounds) and anything else the user wants to decide personally.
+
+A bucket that cannot run without a program or a key gets a `- Needs:` line naming them (names only, never values), for
+example `- Needs: stripe, STRIPE_SECRET_KEY_TEST in .env.test`, and the user is told to set them up before the run.
+
 The user approves the policy once, with the plan. Every decision a worker makes under it is listed in the pull request under
 Known gaps, so the user reads them at the merge.
 

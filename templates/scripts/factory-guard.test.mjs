@@ -1,6 +1,7 @@
 // Run: node --test factory-guard.test.mjs
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -13,6 +14,7 @@ import {
   buildReport,
   ciDecision,
   cleanCiLog,
+  commitKitUpdate,
   changedFiles,
   designFiles,
   explainDesignFiles,
@@ -87,6 +89,75 @@ function withProject(callback, { plan = FILLED_PLAN, config, files = {} } = {}) 
     rmSync(root, { recursive: true, force: true });
   }
 }
+
+describe('commit-kit-update', () => {
+  const MANIFEST = '.claude/workspace-kit/manifest.json';
+  const print = (text) => createHash('sha256').update(text).digest('hex');
+  const manifest = (files) => JSON.stringify({ version: 1, files: Object.fromEntries(Object.entries(files).map(([path, text]) => [path, print(text)])) });
+
+  /** A repository on a bucket branch with an older kit committed, then an update written over it. */
+  function updated(callback, { branch = 'factory/1-thing' } = {}) {
+    withProject((root) => {
+      const git = (...args) => execFileSync('git', args, { cwd: root, encoding: 'utf8' });
+      const write = (path, text) => writeFileSync(join(root, path), text);
+      git('init', '--quiet', '-b', 'main');
+      git('config', 'user.name', 'Test');
+      git('config', 'user.email', 'test@example.com');
+      git('config', 'core.autocrlf', 'false');
+      git('add', '-A');
+      git('commit', '--quiet', '-m', 'base');
+      if (branch !== 'main') git('switch', '--quiet', '-c', branch);
+      write('scripts/tool.mjs', 'new\n');
+      write('scripts/added.mjs', 'added\n');
+      write(MANIFEST, manifest({ 'scripts/tool.mjs': 'new\n', 'scripts/added.mjs': 'added\n' }));
+      callback(root, git, write);
+    }, { files: { 'scripts/tool.mjs': 'old\n', [MANIFEST]: manifest({ 'scripts/tool.mjs': 'old\n' }) } });
+  }
+
+  it('commits the changed and the new kit files, and leaves a stray alone', () => {
+    updated((root, git, write) => {
+      write('notes.txt', 'mine\n');
+      const result = commitKitUpdate(root);
+      assert.equal(result.ok, true, result.message);
+      assert.deepEqual(git('show', '--name-only', '--format=%s').trim().split('\n').filter(Boolean), ['Update the workspace kit', MANIFEST, 'scripts/added.mjs', 'scripts/tool.mjs']);
+      assert.equal(git('status', '--porcelain').trim(), '?? notes.txt');
+    });
+  });
+
+  it('refuses when a kit file was edited after the kit wrote it', () => {
+    updated((root, git, write) => {
+      write('scripts/tool.mjs', 'edited by hand\n');
+      assert.equal(commitKitUpdate(root).ok, false);
+      assert.equal(git('log', '--oneline').trim().split('\n').length, 1);
+    });
+  });
+
+  it('never commits on the default branch', () => {
+    updated((root) => assert.equal(commitKitUpdate(root).ok, false), { branch: 'main' });
+  });
+
+  it('is what the preflight names for such a tree', () => {
+    updated((root) => {
+      const result = preflight(root, { env: { FACTORY_MODE: 'local' } });
+      assert.deepEqual(result.kitUpdate, [MANIFEST, 'scripts/tool.mjs']);
+      assert.match(result.problems.join('\n'), /commit-kit-update/);
+    });
+  });
+});
+
+describe('the run log of an in-session run', () => {
+  const run = (root, ...args) => execFileSync(process.execPath, [GUARD, ...args], { cwd: root, encoding: 'utf8' });
+  const logOf = (root) => readFileSync(join(root, '.claude', 'factory', 'run-log.txt'), 'utf8');
+
+  it('holds a logged line and a stop, each on one line', () => {
+    withProject((root) => {
+      run(root, 'log', '--reason', 'Waiting for the owner: commit\nbucket 1?');
+      run(root, 'report', '--reason', 'one bug left');
+      assert.match(logOf(root), /^\[\d\d:\d\d:\d\d\] Waiting for the owner: commit bucket 1\?$/m);
+      assert.match(logOf(root), /^\[\d\d:\d\d:\d\d\] Stopped: one bug left$/m);
+    });
+  });
+});
 
 /** A fake command runner: `answers` maps "command arg arg" to { status, stdout }; anything else exits 1. */
 function fakeRun(answers) {
@@ -608,6 +679,27 @@ describe('verify: the checks of a bucket in one command, with evidence', () => {
       assert.match(lint.tail, /3 errors/);
       assert.match(evidenceOf(root), /Result: NOT passed\./);
       assert.match(evidenceOf(root), /## lint: FAILS \(exit 1\)/);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('runs a failed test once more, passes, and says it is flaky; lint is not run again', async () => {
+    const { verifyBucket } = await import('./factory-guard.mjs');
+    const root = setup();
+    try {
+      let tests = 0;
+      const flaky = verifyBucket(root, '1', { run: (command) => ({ status: command === 'npm test' && (tests += 1) === 1 ? 1 : 0, stdout: `run ${tests}\n`, stderr: '' }) });
+      assert.equal(flaky.ok, true, JSON.stringify(flaky));
+      assert.equal(tests, 2);
+      assert.equal(flaky.results.find((item) => item.name === 'test').flaky.exit, 1);
+      assert.match(evidenceOf(root), /## test: FLAKY: failed \(exit 1\), then passed on a second run/);
+      assert.match(evidenceOf(root), /The failed first run:/);
+
+      let lint = 0;
+      const broken = verifyBucket(root, '1', { run: (command) => ({ status: command === 'npm run lint' && (lint += 1) ? 1 : 0, stdout: '', stderr: '' }) });
+      assert.equal(broken.ok, false);
+      assert.equal(lint, 1);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
