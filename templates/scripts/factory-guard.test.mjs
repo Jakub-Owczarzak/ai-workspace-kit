@@ -145,6 +145,20 @@ describe('commit-kit-update', () => {
   });
 });
 
+describe('the run log of an in-session run', () => {
+  const run = (root, ...args) => execFileSync(process.execPath, [GUARD, ...args], { cwd: root, encoding: 'utf8' });
+  const logOf = (root) => readFileSync(join(root, '.claude', 'factory', 'run-log.txt'), 'utf8');
+
+  it('holds a logged line and a stop, each on one line', () => {
+    withProject((root) => {
+      run(root, 'log', '--reason', 'Waiting for the owner: commit\nbucket 1?');
+      run(root, 'report', '--reason', 'one bug left');
+      assert.match(logOf(root), /^\[\d\d:\d\d:\d\d\] Waiting for the owner: commit bucket 1\?$/m);
+      assert.match(logOf(root), /^\[\d\d:\d\d:\d\d\] Stopped: one bug left$/m);
+    });
+  });
+});
+
 /** A fake command runner: `answers` maps "command arg arg" to { status, stdout }; anything else exits 1. */
 function fakeRun(answers) {
   return (command, args) => {
