@@ -60,7 +60,7 @@ import { execFile, spawn, spawnSync } from 'node:child_process';
 import { appendFileSync, closeSync, copyFileSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { basename, delimiter, dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { borrowLocalFiles, budgetProblem, budgetWarning, buildReport, bucketE2e, canonicalRoot, cleanCiLog, e2eCommand, handoffPath, handoffProblems, isProtectedBranch, linkAndVerify, planExcerpt, preflight, projectChecks, recordBaseline, setStep, stackSection, whenText, withStackSection, writeEvidence, writeFactoryText, writeReport } from './factory-guard.mjs';
+import { borrowLocalFiles, commitKitUpdate, budgetProblem,budgetWarning, buildReport, bucketE2e, canonicalRoot, cleanCiLog, e2eCommand, handoffPath, handoffProblems, isProtectedBranch, linkAndVerify, planExcerpt, preflight, projectChecks, recordBaseline, setStep, stackSection, whenText, withStackSection, writeEvidence, writeFactoryText, writeReport } from './factory-guard.mjs';
 import { loadWorkflowConfig } from './workflow-config.mjs';
 import { copiedScreenshots, dedupeShots, designPairs, designWarnings, filesRead, listImages, onlyFilter, parseDesignLine, parseScreenshotsLine, sameInBothThemes, shotHash, verifyReview } from './design-guard.mjs';
 import { SPEC_FILE, connectSources, exportDesignReferences, extraNodesFor, missingDesignNodes, parseImagesLine, parseNodesLine, parseSourcesLine, readSavedSpec, saveSpec, scopeSpec, specSummary, whyNotCovered } from './figma-spec.mjs';
@@ -2294,7 +2294,14 @@ async function run({ root, env, out, pushApproved, sourcesOnly = false, ghComman
   const host = (args, timeout) => spawnSync(ghCommand[0], [...ghCommand.slice(1), ...args], { cwd: root, encoding: 'utf8', env: { ...process.env, ...env }, ...(timeout ? { timeout } : {}) });
   const hostRunner = (command, args) => (command === 'gh' ? host(args) : spawnSync(command, args, { cwd: root, encoding: 'utf8' }));
   if (orchestrator.carryLocalFiles) for (const item of borrowLocalFiles(root)) out(`Carried ${item.file} over from ${item.from} (a git-ignored local file this worktree did not have; the preflight reads it).`);
-  const pre = preflight(root, { env, run: hostRunner, complete: (text, options) => completePlan(text, options).planText });
+  const checkStart = () => preflight(root, { env, run: hostRunner, complete: (text, options) => completePlan(text, options).planText });
+  let pre = checkStart();
+  // Only an unedited kit update is uncommitted: it gets its own commit, and the start is checked again.
+  if (pre.kitUpdate) {
+    const update = commitKitUpdate(root, { env: { ...process.env, ...env } });
+    out(update.message);
+    if (update.ok) pre = checkStart();
+  }
   const inProgress = Object.entries(state.buckets).filter(([, bucket]) => bucket.step && bucket.step !== 'done');
   // Finished buckets whose PR text is missing (a stop after the commit, or a run from before PR texts existed).
   const withoutText = Object.entries(state.buckets).filter(([, bucket]) => bucket.step === 'done' && !bucket.prText);
