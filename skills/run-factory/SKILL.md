@@ -120,6 +120,8 @@ The preflight lists the buckets still to build. For each one:
      question and the rule that settles it (the source order, or the rule for that kind of question), and tell it to write
      `Decision: <question> -> <choice> (rule: <which>)` on a `Notes:` line. A second block, a hard stop of the policy, or a
      plan without a policy stops the run (section 4) with that question. Never answer from your own taste.
+     **Whenever you are about to wait for the owner** (this question, an approval, any other), first run
+     `node scripts/factory-guard.mjs log --reason "Waiting for the owner: <the question in one line, no secret values>"`.
      The builder has already run `handoff-check` itself; `verify` in step 3 runs it again, and a failure there
      (missing or incomplete) sends the builder back.
 3. **Verify yourself, once, with one command.** Run `node scripts/factory-guard.mjs verify --bucket <id>` (add `--e2e` for a
@@ -190,6 +192,8 @@ The preflight lists the buckets still to build. For each one:
      fail clearly (an explicit error with a clear message) and add a test for it, and say so in the PR. Stop and ask
      (section 4) only when the right behaviour is a real choice for the owner, with several reasonable answers that change
      what the feature means (for example, a missing input could mean "use a default" or "refuse").
+   - After each review, log the round:
+     `node scripts/factory-guard.mjs log --reason "Bucket <id>: review round <n>: <blocking> blocking, <bugs> bug(s)."`
    - After any fix, verify again (step 3, once) and have the reviewer read the fix: a fix that was never reviewed or
      re-run is not done. A short re-review of the changed files is enough.
    - **A bug found by reading the code is shown before it is fixed.** When a finding is a race, a hang or a leak that nobody

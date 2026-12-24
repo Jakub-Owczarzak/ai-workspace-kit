@@ -3,6 +3,8 @@
 // in every session and can be tested without an assistant.
 //
 //   node scripts/factory-guard.mjs preflight [--json]     Is a factory run allowed here, and what is left to build?
+//   node scripts/factory-guard.mjs log --reason <one line>  Add a line to .claude/factory/run-log.txt (a question for the
+//                                                         owner, a review round), so the log shows where a run stands
 //   node scripts/factory-guard.mjs baseline               Run the project's lint, type check, test and build commands once
 //                                                         at the start and record which already fail (.claude/factory/baseline.json)
 //   node scripts/factory-guard.mjs fast-check             May the change in the working tree be made without a builder
@@ -1540,6 +1542,8 @@ export function cleanRunFiles(root, { run = spawnSync } = {}) {
   return { removed };
 }
 
+const oneLine = (text) => String(text).replace(/\s*[\r\n]+\s*/g, ' ').trim();
+
 /**
  * One line in .claude/factory/run-log.txt, in the format the script driver writes ([HH:MM:SS] text), so an interactive run leaves
  * the same trail for `status` and for whoever looks at the folder later. Never throws: a log must not stop a run.
@@ -2050,6 +2054,7 @@ async function main(argv) {
       }
       const cap = loadWorkflowConfig(options.root).controls['factory.ciFixAttempts'].value;
       const outcome = recordAttempt(options.root, options.key, cap);
+      logRun(options.root, `CI fix attempt for ${oneLine(options.key)}: ${outcome.decision} (${outcome.used} of ${outcome.cap}).`);
       console.log(outcome.decision === 'fix' ? `fix: attempt ${outcome.used} of ${outcome.cap}` : `stop: ${outcome.used} of ${outcome.cap} attempts used`);
       return outcome.decision === 'fix' ? 0 : 1;
     }
@@ -2076,6 +2081,15 @@ async function main(argv) {
         }
       }
       console.log(writeReport(options.root, { reason: options.reason, details }));
+      logRun(options.root, `Stopped: ${oneLine(options.reason)}`);
+      return 0;
+    }
+    case 'log': {
+      if (!options.reason) {
+        console.error('log needs --reason <one line>');
+        return 2;
+      }
+      logRun(options.root, oneLine(options.reason));
       return 0;
     }
     case 'fast-check': {
