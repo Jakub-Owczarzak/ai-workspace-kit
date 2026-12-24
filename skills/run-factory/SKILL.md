@@ -32,6 +32,8 @@ When a bucket in `PLAN.md` has a `Figma:` link and `scripts/factory-run.mjs` is 
 the bucket's E2E and Design lines. If it stops, show why and stop.
 Then run `node scripts/factory-guard.mjs preflight --json` once, in the same turn as `plan-excerpt` and the reads below (do not
 run the plain form as well: the JSON holds the same `problems` and `notes`).
+If the JSON has `kitUpdate` (the only uncommitted files are an unedited kit install or update), run
+`node scripts/factory-guard.mjs commit-kit-update`, without asking, then run the preflight once more.
 
 **A start with no further words means: run the plan to the end.** If `.claude/factory/` already has state (handoff files,
 bucket branches that are committed), this is a continuation after a stop or a closed session: continue from the first

@@ -3,6 +3,8 @@
 // in every session and can be tested without an assistant.
 //
 //   node scripts/factory-guard.mjs preflight [--json]     Is a factory run allowed here, and what is left to build?
+//   node scripts/factory-guard.mjs commit-kit-update      Commit an install or update of the kit as its own commit, when
+//                                                         every changed file is unedited kit content
 //   node scripts/factory-guard.mjs baseline               Run the project's lint, type check, test and build commands once
 //                                                         at the start and record which already fail (.claude/factory/baseline.json)
 //   node scripts/factory-guard.mjs fast-check             May the change in the working tree be made without a builder
@@ -59,6 +61,7 @@
 // command that cannot run is reported as a problem.
 
 import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { appendFileSync, copyFileSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -896,6 +899,61 @@ function checkAgents(root, result) {
   }
 }
 
+const KIT_FOLDER = '.claude/workspace-kit/';
+const KIT_MANIFEST = `${KIT_FOLDER}manifest.json`;
+
+/** The same fingerprint as the kit's manifest holds: text compared with LF line endings, binary as it is. */
+function kitFingerprint(buffer) {
+  const content = buffer.includes(0) ? buffer : Buffer.from(buffer.toString('utf8').replace(/\r\n/g, '\n'));
+  return createHash('sha256').update(content).digest('hex');
+}
+
+/** Which of `paths` hold exactly what the kit wrote there, or are part of the kit's own folder in an update that rewrote its manifest. */
+function kitWritten(root, paths, changed) {
+  let files;
+  try {
+    files = JSON.parse(readFileSync(join(root, KIT_MANIFEST), 'utf8')).files ?? {};
+  } catch {
+    return [];
+  }
+  const updated = changed.includes(KIT_MANIFEST);
+  return paths.filter((path) => {
+    if (updated && path.startsWith(KIT_FOLDER)) return true;
+    try {
+      return files[path] === kitFingerprint(readFileSync(join(root, path)));
+    } catch {
+      return false;
+    }
+  });
+}
+
+const onlyKitWrote = (root, paths, changed) => kitWritten(root, paths, changed).length === paths.length;
+
+/**
+ * Commit a kit install or update as its own commit, when every changed tracked file is one the kit wrote and nobody
+ * edited since. New files the manifest names go with it. Anything else in the tree is left as it is. Hooks run; only the
+ * changelog entry is skipped, since nothing of the product changes. Returns `{ ok, files, message }`.
+ */
+export function commitKitUpdate(root, { env = process.env } = {}) {
+  const git = (args, extra) => spawnSync('git', args, { cwd: root, encoding: 'utf8', env: { ...env, ...extra } });
+  const refuse = (message) => ({ ok: false, files: [], message });
+  const branch = String(git(['branch', '--show-current']).stdout ?? '').trim();
+  const defaultBranch = String(git(['symbolic-ref', '--short', 'refs/remotes/origin/HEAD']).stdout ?? '').trim().replace(/^origin\//, '') || 'main';
+  if (!branch || branch === defaultBranch) return refuse(`A kit update is not committed on ${branch || 'a detached HEAD'}: switch to a branch first.`);
+  // -z keeps paths with spaces whole; a rename would add a second path, and is then refused as not the kit's.
+  const entries = String(git(['status', '--porcelain', '-z', '--untracked-files=all']).stdout ?? '').split('\0').filter(Boolean);
+  const changed = entries.map((entry) => entry.slice(3));
+  const tracked = entries.filter((entry) => !entry.startsWith('??') && !['PLAN.md'].includes(entry.slice(3)) && !entry.slice(3).startsWith('.claude/factory/')).map((entry) => entry.slice(3));
+  if (!tracked.length) return refuse('There is no kit update to commit.');
+  if (!onlyKitWrote(root, tracked, changed)) return refuse('Not committed: some changed files are not the kit\'s, or were edited after the kit wrote them.');
+  const added = kitWritten(root, entries.filter((entry) => entry.startsWith('??')).map((entry) => entry.slice(3)), changed);
+  if (added.length && git(['add', '--', ...added]).status !== 0) return refuse('Not committed: git add failed.');
+  const files = [...tracked, ...added];
+  const commit = git(['commit', '--quiet', '-m', 'Update the workspace kit', '--', ...files], { CHANGELOG_SKIP: '1' });
+  if (commit.status !== 0) return refuse(`Not committed: git commit failed. ${String(commit.stderr ?? '').trim()}`);
+  return { ok: true, files, message: `Committed the workspace kit update (${files.length} file${files.length === 1 ? '' : 's'}) as its own commit on ${branch}.` };
+}
+
 /**
  * Is a factory run allowed here? Returns `{ ok, problems, notes, mode, host, prLayout, pushConfirm, ciFixAttempts,
  * e2e, branch, defaultBranch, buckets }`, where `buckets` are the ones still to build. `run(command, args)` returns
@@ -1041,7 +1099,10 @@ export function preflight(root, { env = process.env, run, complete = (text) => t
     notes.push(`Bucket ${resuming} stopped before it was committed: its ${foreign.length} uncommitted file${foreign.length === 1 ? '' : 's'} on ${result.branch} are kept and the run resumes it.`);
   } else if (foreign.length) {
     const shown = foreign.slice(0, 5).join(', ') + (foreign.length > 5 ? `, and ${foreign.length - 5} more` : '');
-    problems.push(`There are uncommitted changes outside PLAN.md: ${shown}. Commit or stash them first.`);
+    // An install or update of the kit leaves its own files changed. That is nobody's unfinished work, so it need not be a question.
+    const kitOnly = result.branch && result.branch !== result.defaultBranch && onlyKitWrote(root, foreign, changed);
+    if (kitOnly) result.kitUpdate = foreign;
+    problems.push(`There are uncommitted changes outside PLAN.md: ${shown}. ${kitOnly ? 'They are a workspace kit update, unchanged since the kit wrote them: run `node scripts/factory-guard.mjs commit-kit-update`, then run again.' : 'Commit or stash them first.'}`);
   }
   if (strays.length) {
     const shown = strays.slice(0, 5).join(', ') + (strays.length > 5 ? `, and ${strays.length - 5} more` : '');
@@ -1968,6 +2029,11 @@ async function main(argv) {
       const result = preflight(options.root, { complete });
       result.notes.push(...notes);
       console.log(options.json ? JSON.stringify(result, null, 2) : explainPreflight(result));
+      return result.ok ? 0 : 1;
+    }
+    case 'commit-kit-update': {
+      const result = commitKitUpdate(options.root);
+      console.log(result.message);
       return result.ok ? 0 : 1;
     }
     case 'clean-run': {
