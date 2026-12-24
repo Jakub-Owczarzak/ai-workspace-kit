@@ -613,6 +613,27 @@ describe('verify: the checks of a bucket in one command, with evidence', () => {
     }
   });
 
+  it('runs a failed test once more, passes, and says it is flaky; lint is not run again', async () => {
+    const { verifyBucket } = await import('./factory-guard.mjs');
+    const root = setup();
+    try {
+      let tests = 0;
+      const flaky = verifyBucket(root, '1', { run: (command) => ({ status: command === 'npm test' && (tests += 1) === 1 ? 1 : 0, stdout: `run ${tests}\n`, stderr: '' }) });
+      assert.equal(flaky.ok, true, JSON.stringify(flaky));
+      assert.equal(tests, 2);
+      assert.equal(flaky.results.find((item) => item.name === 'test').flaky.exit, 1);
+      assert.match(evidenceOf(root), /## test: FLAKY: failed \(exit 1\), then passed on a second run/);
+      assert.match(evidenceOf(root), /The failed first run:/);
+
+      let lint = 0;
+      const broken = verifyBucket(root, '1', { run: (command) => ({ status: command === 'npm run lint' && (lint += 1) ? 1 : 0, stdout: '', stderr: '' }) });
+      assert.equal(broken.ok, false);
+      assert.equal(lint, 1);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it('does not fail for a command that already failed before the run and fails again', async () => {
     const { verifyBucket } = await import('./factory-guard.mjs');
     const root = setup({ baseline: { lint: { command: 'npm run lint', exit: 1, tail: '' } } });

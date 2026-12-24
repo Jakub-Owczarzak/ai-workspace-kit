@@ -3991,9 +3991,19 @@ async function assess({ verifyCommands, root, handoff, agentsText, env = {}, bas
     if (!checks.some((item) => item.name === name)) checks.push({ name, command: saved.command });
   }
   for (const { name, command } of checks) {
-    const { exit, output, note, log } = await check(name, command);
+    let { exit, output, note, log } = await check(name, command);
     const before = baseline?.commands?.[name]?.exit ?? 0;
-    ran.push({ name, command, exit, tail: tailOf(output), preExisting: exit !== 0 && before !== 0 });
+    // A test that fails once is run again, as `factory-guard.mjs verify` does: passing then makes it flaky, not broken.
+    let flaky;
+    if (exit !== 0 && before === 0 && /test/i.test(name)) {
+      const first = { exit, tail: tailOf(output) };
+      ({ exit, output, note, log } = await check(name, command));
+      if (exit === 0) {
+        flaky = first;
+        out(`Bucket ${id}: ${name} is flaky: it failed (exit ${first.exit}) and passed on a second run.`);
+      }
+    }
+    ran.push({ name, command, exit, tail: tailOf(output), preExisting: exit !== 0 && before !== 0, flaky });
     if (exit !== 0 && before === 0) failing.push({ command, exit, output, note, log });
   }
   // The commands of the bucket's "Verify by" line (the rest of that line is the reviewer's checklist). A command the script

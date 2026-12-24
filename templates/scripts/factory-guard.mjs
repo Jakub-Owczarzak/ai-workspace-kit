@@ -1651,7 +1651,13 @@ export function verifyBucket(root, bucket, { e2e = false, run = defaultRun, time
     const started = record('services', command);
     if (started.exit !== 0) results.push({ ...started, preExisting: false });
   }
-  for (const { name, command } of projectChecks(root, agents)) results.push(record(name, command));
+  // A test that fails once and passes when run again is flaky: it does not cost a fix round, and is reported as flaky so that
+  // nobody takes it for a clean pass. Only tests are run again; lint and type checks give the same answer twice.
+  for (const { name, command } of projectChecks(root, agents)) {
+    const first = record(name, command);
+    const again = first.exit !== 0 && !first.preExisting && /test/i.test(name) ? record(name, command) : null;
+    results.push(again?.exit === 0 ? { ...again, flaky: { exit: first.exit, tail: first.tail } } : (again ?? first));
+  }
   let shots = 0;
   if (e2e) {
     const command = e2eCommand(agents);
@@ -1698,7 +1704,7 @@ export function writeEvidence(root, bucket, { handoff = [], results = [], source
     `Handoff: ${handoff.length ? handoff.join(' ') : 'complete and done'}`,
     ...(sourceProblems.length ? ['', `Design sources: ${sourceProblems.join(' ')}`] : []),
     '',
-    ...results.flatMap((result) => [`## ${result.name}: ${result.exit === 0 ? 'passes' : result.preExisting ? `fails (exit ${result.exit}), as it did before the run` : `FAILS (exit ${result.exit})`}`, '', `Command: \`${result.command}\``, '', '```', result.tail, '```', '']),
+    ...results.flatMap((result) => [`## ${result.name}: ${result.flaky ? `FLAKY: failed (exit ${result.flaky.exit}), then passed on a second run` : result.exit === 0 ? 'passes' : result.preExisting ? `fails (exit ${result.exit}), as it did before the run` : `FAILS (exit ${result.exit})`}`, '', `Command: \`${result.command}\``, '', '```', result.tail, '```', '', ...(result.flaky ? ['The failed first run:', '', '```', result.flaky.tail, '```', ''] : [])]),
     ...(e2e ? [`Screenshots copied to .claude/factory/shots/${safeId(bucket)}/: ${shots}`, ''] : []),
   ].join('\n');
   try {
@@ -1999,14 +2005,15 @@ async function main(argv) {
         return 2;
       }
       const result = verifyBucket(options.root, options.bucket, { e2e: options.e2e === true });
-      for (const check of result.results) console.log(`${check.name}: ${check.exit === 0 ? 'passes' : check.preExisting ? `FAILS (exit ${check.exit}), as before the run` : `FAILS (exit ${check.exit})`}  [${check.command}]`);
+      for (const check of result.results) console.log(`${check.name}: ${check.flaky ? 'passes on a second run (FLAKY)' : check.exit === 0 ? 'passes' :check.preExisting ? `FAILS (exit ${check.exit}), as before the run` : `FAILS (exit ${check.exit})`}  [${check.command}]`);
       console.log(result.handoffProblems.length ? result.handoffProblems.map((problem) => `handoff: ${problem}`).join('\n') : 'handoff: complete and done');
       for (const problem of result.sourceProblems) console.log(`sources: ${problem}`);
       if (result.shots !== null) console.log(`screenshots: ${result.shots} copied to .claude/factory/shots/${String(options.bucket).replace(/[^\w.-]+/g, '-')}/`);
       for (const check of result.results.filter((item) => item.exit !== 0 && !item.preExisting)) console.log(`--- ${check.name}, last lines ---\n${check.tail}`);
       console.log(`evidence: ${result.evidence}`);
       const failing = result.results.filter((item) => item.exit !== 0 && !item.preExisting).map((item) => item.name);
-      logRun(options.root, `Bucket ${options.bucket}: verify ${result.ok ? 'passed' : `failed (${[...failing, ...(result.handoffProblems.length ? ['handoff'] : []), ...(result.sourceProblems.length ? ['sources'] : [])].join(', ')})`}.`);
+      const flaky = result.results.filter((item) => item.flaky).map((item) => item.name);
+      logRun(options.root, `Bucket ${options.bucket}: verify ${result.ok ? 'passed' : `failed (${[...failing, ...(result.handoffProblems.length ? ['handoff'] : []), ...(result.sourceProblems.length ? ['sources'] : [])].join(', ')})`}${flaky.length ? `; flaky, passed only on a second run: ${flaky.join(', ')}` : ''}.`);
       return result.ok ? 0 : 1;
     }
     case 'set-step': {
