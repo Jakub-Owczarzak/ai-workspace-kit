@@ -42,6 +42,25 @@ test('cleanRunFiles also removes the raw Figma export, evidence and plan backups
   }
 });
 
+test('cleanRunFiles removes what workers were given and made, draft PR bodies, old stop reports and empty folders', () => {
+  const root = repo();
+  try {
+    const factory = join(root, '.claude', 'factory');
+    const gone = ['prompts/1.md', 'clean/mcp.json', 'crawl/1/styles.json', 'refs/7/a.png', 'shots-dark/a.png', 'shots-design/a.png', 'shots-md-1.md', 'pr-body-factory-1.md', 'report.stale.md', 'report.recovered.md'];
+    const kept = ['next-session.md', 'plan-last.md', 'shots-seen.json', 'baseline.json', 'finished.json', 'run-log.txt'];
+    for (const file of [...gone, ...kept]) {
+      mkdirSync(join(factory, file, '..'), { recursive: true });
+      writeFileSync(join(factory, file), 'x');
+    }
+    mkdirSync(join(factory, 'shots', 'none'), { recursive: true });
+    cleanRunFiles(root);
+    for (const file of [...gone, 'prompts', 'refs', 'crawl', 'shots']) assert.ok(!existsSync(join(factory, file)), file);
+    for (const file of kept) assert.ok(existsSync(join(factory, file)), file);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test('finish cleans a finished plan, drops a dead run lock and reports a clean tree', () => {
   const root = repo();
   try {
