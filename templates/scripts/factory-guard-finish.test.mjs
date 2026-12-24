@@ -76,6 +76,26 @@ test('finish cleans a finished plan, drops a dead run lock and reports a clean t
   }
 });
 
+test('finish prints the open gaps of the PR texts and the commands that already failed, each once', () => {
+  const root = repo();
+  try {
+    const factory = join(root, '.claude', 'factory');
+    const body = '### Verification\n- npm test: passes\n\n### Known gaps\n- No device test.\n- [nit] a long name wraps.\n\n### Token usage\n- not a gap\n';
+    writeFileSync(join(factory, 'pr-3.md'), body);
+    writeFileSync(join(factory, 'pr-body-factory-3.md'), '## Known gaps\n\n- No device test.\n- The reset email is untranslated.\n');
+    writeFileSync(join(factory, 'pr-4.md'), '### Known gaps\n- None known.\n');
+    writeFileSync(join(factory, 'baseline.json'), JSON.stringify({ commands: { build: { command: 'npm run build', exit: 1 }, test: { command: 'npm test', exit: 0 } } }));
+    const { text } = finishRun(root, { env: { FACTORY_MODE: 'pr' } });
+    assert.equal(text.match(/No device test/g)?.length, 1, text);
+    assert.match(text, /a long name wraps/);
+    assert.match(text, /reset email is untranslated/);
+    assert.match(text, /build was already failing before the run \(npm run build\)/);
+    assert.doesNotMatch(text, /not a gap|None known|npm test/);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test('finish keeps everything in local mode and while a bucket is pending', () => {
   const local = repo();
   const pending = repo('pending');
