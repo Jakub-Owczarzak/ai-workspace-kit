@@ -38,6 +38,18 @@ test('commands that load a file, or show only names, pass', () => {
   ]) assert.equal(printedSecretFile(command), '', command);
 });
 
+test('commands that print the environment are refused', () => {
+  for (const command of ['printenv', 'env', 'cd app && printenv | grep STRIPE', 'echo "$(env)"', '/usr/bin/printenv 2>/dev/null', 'printenv -0', 'printenv STRIPE_SECRET_KEY', 'printenv HOME SUPABASE_ACCESS_TOKEN', 'printenv DATABASE_URL']) {
+    assert.equal(allowed('Bash', { command }), false, command);
+  }
+});
+
+test('one harmless variable, names only, and env as a launcher pass', () => {
+  for (const command of ['printenv PATH', 'printenv | cut -d= -f1', 'env NODE_ENV=test npm test', 'env -u CI npm test', 'python -m venv env', 'which printenv', 'git commit -m "printenv is blocked"']) {
+    assert.equal(allowed('Bash', { command }), true, command);
+  }
+});
+
 test('the Read and Grep tools are covered, and an unreadable payload passes', () => {
   assert.equal(allowed('Read', { file_path: '/p/.env' }), false);
   assert.equal(allowed('Read', { file_path: '/p/.env.example' }), true);
