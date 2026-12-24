@@ -1685,7 +1685,8 @@ export function finishRun(root, { run = spawnSync, env = process.env } = {}) {
     // No readable workflow config: the safe default keeps the files.
   }
   if (mode === 'local') return { ok: true, text: 'finish: local mode, the run files are the only copy of the result and were kept.' };
-  // Read before the cleanup deletes the evidence.
+  // Both read before the cleanup deletes the evidence and the draft PR bodies.
+  const gaps = openGaps(root);
   const verified = runStatus(root, { run }).buckets.filter((bucket) => bucket.verified).map(({ id, name }) => ({ id, name }));
   const cleaned = cleanRunFiles(root, { run });
   if (cleaned.kept) return { ok: true, text: `finish: nothing was deleted: ${cleaned.kept}.` };
@@ -1716,6 +1717,10 @@ export function finishRun(root, { run = spawnSync, env = process.env } = {}) {
   } catch {
     // No lock, or one nobody can read.
   }
+  if (gaps.length) {
+    lines.push(`finish: ${gaps.length} open gap(s) for the owner:`, ...gaps.slice(0, 20).map((gap) => `  - ${gap}`));
+    if (gaps.length > 20) lines.push(`  and ${gaps.length - 20} more, under Known gaps in the pull requests.`);
+  }
   const status = run('git', ['status', '--porcelain'], { cwd: root, encoding: 'utf8' });
   const left = status.status === 0 ? status.stdout.split(/\r?\n/).filter(Boolean) : [];
   if (left.length) {
@@ -1724,6 +1729,36 @@ export function finishRun(root, { run = spawnSync, env = process.env } = {}) {
   }
   lines.push('finish: the working tree is clean.');
   return { ok: true, text: lines.join('\n') };
+}
+
+/**
+ * What a finished run leaves for the owner: the "Known gaps" bullets of the PR texts (.claude/factory/pr-*.md) and the project
+ * commands that already failed before the run (baseline.json), each once.
+ */
+function openGaps(root) {
+  const factoryDir = join(root, FACTORY_DIR);
+  const gaps = new Set();
+  let names = [];
+  try {
+    names = readdirSync(factoryDir).filter((name) => /^pr-.*\.md$/.test(name)).sort();
+  } catch {
+    // No factory folder: nothing was recorded.
+  }
+  for (const name of names) {
+    let inside = false;
+    for (const line of readSafe(join(factoryDir, name)).split(/\r?\n/)) {
+      if (/^#{1,6}\s/.test(line)) inside = /^#{2,4}\s+Known gaps/i.test(line);
+      else if (inside && /^[-*]\s+/.test(line) && !/^[-*]\s+None(?: known)?\.?\s*$/i.test(line)) gaps.add(line.replace(/^[-*]\s+/, '').trim());
+    }
+  }
+  try {
+    for (const [name, result] of Object.entries(JSON.parse(readSafe(join(factoryDir, 'baseline.json'))).commands ?? {})) {
+      if (result.exit !== 0) gaps.add(`${name} was already failing before the run (${result.command})`);
+    }
+  } catch {
+    // No readable baseline.
+  }
+  return [...gaps];
 }
 
 const safeId = (id) => String(id).replace(/[^\w.-]+/g, '-');
