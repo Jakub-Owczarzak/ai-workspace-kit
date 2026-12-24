@@ -668,6 +668,21 @@ describe('verify: the checks of a bucket in one command, with evidence', () => {
     }
   });
 
+  it('never leaves an earlier "all passed" behind when the new result cannot be written over it', async () => {
+    const { verifyBucket } = await import('./factory-guard.mjs');
+    const root = setup();
+    try {
+      const file = join(root, '.claude', 'factory', 'evidence', '1.md');
+      mkdirSync(join(root, '.claude', 'factory', 'evidence'), { recursive: true });
+      writeFileSync(file, 'Recorded. Result: all passed.\n');
+      chmodSync(file, 0o444);
+      verifyBucket(root, '1', { run: () => ({ status: 1, stdout: '', stderr: 'broken\n' }) });
+      assert.doesNotMatch(evidenceOf(root), /Result: all passed/);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it('fails when a command fails, shows its last lines and says so in the evidence', async () => {
     const { verifyBucket } = await import('./factory-guard.mjs');
     const root = setup();

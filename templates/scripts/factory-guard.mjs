@@ -1826,6 +1826,8 @@ export function writeEvidence(root, bucket, { handoff = [], results = [], source
   ].join('\n');
   try {
     mkdirSync(dirname(evidence), { recursive: true });
+    // Removed first: if the write fails, pr-check finds no evidence rather than an older run's "all passed".
+    rmSync(evidence, { force: true });
     writeFileSync(evidence, text);
   } catch {
     // Not writable: the result is still printed.
