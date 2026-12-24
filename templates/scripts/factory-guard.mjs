@@ -1998,6 +1998,12 @@ async function main(argv) {
         console.error('verify needs --bucket <id> [--e2e]');
         return 2;
       }
+      // A run that verifies again has resumed: the report of the stop before it would still call it stopped.
+      try {
+        renameSync(join(options.root, FACTORY_DIR, 'report.md'), join(options.root, FACTORY_DIR, 'report.stale.md'));
+      } catch {
+        // No stop report, or a program holds it open: the check runs either way.
+      }
       const result = verifyBucket(options.root, options.bucket, { e2e: options.e2e === true });
       for (const check of result.results) console.log(`${check.name}: ${check.exit === 0 ? 'passes' : check.preExisting ? `FAILS (exit ${check.exit}), as before the run` : `FAILS (exit ${check.exit})`}  [${check.command}]`);
       console.log(result.handoffProblems.length ? result.handoffProblems.map((problem) => `handoff: ${problem}`).join('\n') : 'handoff: complete and done');
