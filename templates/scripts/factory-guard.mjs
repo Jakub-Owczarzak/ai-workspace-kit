@@ -317,6 +317,47 @@ export function bucketE2e(planText, id) {
 }
 
 /**
+ * The bucket's `- Needs:` line: programs and environment keys, comma-separated, as `stripe, STRIPE_KEY in .env.test`.
+ * A name in capitals is a key (from the environment, or the file named after `in`); anything else is a program.
+ */
+export function bucketNeeds(planText, id) {
+  const lines = String(planText ?? '').split(/\r?\n/);
+  const block = findBucketBlock(lines, id);
+  const line = block ? lines.slice(block.start, block.end).find((text) => /^\s*-\s*Needs:/i.test(text)) : undefined;
+  if (!line) return [];
+  return line
+    .replace(/^[^:]*:/, '')
+    .split(',')
+    .map((item) => item.replace(/`/g, '').trim())
+    .filter((item) => item && !item.startsWith('<'))
+    .map((item) => {
+      const key = item.match(/^([A-Z][A-Z0-9_]+)(?:\s+in\s+(\S+))?$/);
+      return key ? { key: key[1], file: key[2] } : { tool: item.split(/\s+/)[0] };
+    });
+}
+
+/** What pending buckets need and this machine does not have, so the owner hears it at the start. Names only, never values. */
+export function needsNotes(root, planText, buckets, { env = process.env, platform = process.platform } = {}) {
+  const extensions = platform === 'win32' ? ['.exe', '.cmd', '.bat', '.com'] : [''];
+  const folders = String(env.PATH ?? env.Path ?? '').split(platform === 'win32' ? ';' : ':').filter(Boolean);
+  const hasTool = (tool) => folders.some((folder) => extensions.some((extension) => existsSync(join(folder, `${tool}${extension}`))));
+  const hasKey = ({ key, file }) => {
+    if (!file) return Boolean(env[key]);
+    try {
+      return new RegExp(`^\\s*(?:export\\s+)?${key}\\s*=\\s*[^\\s#"']|^\\s*(?:export\\s+)?${key}\\s*=\\s*(["'])(?!\\1)`, 'm').test(readFileSync(join(root, file), 'utf8'));
+    } catch {
+      return false;
+    }
+  };
+  return buckets.flatMap((bucket) => {
+    const missing = bucketNeeds(planText, bucket.id)
+      .filter((need) => (need.tool ? !hasTool(need.tool) : !hasKey(need)))
+      .map((need) => need.tool ?? `${need.key}${need.file ? ` in ${need.file}` : ''}`);
+    return missing.length ? [`Bucket ${bucket.id} needs, and this machine does not have: ${missing.join(', ')}. Set it up before the run reaches that bucket, or the run stops there.`] : [];
+  });
+}
+
+/**
  * The project's end-to-end command from AGENTS.md: a line inside a fenced code block that ends with a comment
  * starting `# e2e` or `# end-to-end`, for example `npx playwright test   # e2e`. An unfilled `<placeholder>` line
  * and prose outside a code block are ignored. Null when there is none.
@@ -950,6 +991,7 @@ export function preflight(root, { env = process.env, run, complete = (text) => t
         .filter((bucket) => bucket.pending)
         .map((bucket) => ({ ...bucket, e2e: bucketE2e(planText, bucket.id) }));
       problems.push(...bucketPlanProblems(planText, result.buckets));
+      notes.push(...needsNotes(root, planText, result.buckets, { env }));
       if (result.e2e !== 'off') notes.push(...journeyNotes(planText, result.buckets));
       const maxSize = bucketSizeLimit(root);
       // A large bucket is a warning, never a stop: how the plan is cut is the planner's call.
