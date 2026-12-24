@@ -1511,12 +1511,11 @@ export function cleanRunFiles(root, { run = spawnSync } = {}) {
   }
   const exporterNamed = commitDesign ? [] : filesUnder('design').filter((path) => EXPORTED_NAME.test(path));
   // Run leftovers in .claude/factory that nothing reads once the pull requests exist: the raw Figma export (tens of MB), the
-  // evidence of the checks and the backup of an earlier plan. handoff/, driver-state.json and the pull request texts (pr-*.md) stay:
-  // a re-run that updates the pull requests reads the texts again.
+  // evidence of the checks, the backup of an earlier plan, what workers were given or produced on the way, draft pull request
+  // bodies and old stop reports. handoff/, driver-state.json and the pull request texts (pr-<id>.md) stay: a re-run that updates
+  // the pull requests reads the texts again.
   const factoryDir = join(root, '.claude', 'factory');
-  const leftovers = existsSync(factoryDir)
-    ? readdirSync(factoryDir).filter((name) => name === 'figma-raw.json' || name === 'evidence' || name === 'other-plan-sources' || /^other-plan-backup/.test(name))
-    : [];
+  const leftovers = existsSync(factoryDir) ? readdirSync(factoryDir).filter((name) => RUN_LEFTOVER.test(name)) : [];
   const candidates = new Set([
     ...exported,
     ...exporterNamed,
@@ -1537,7 +1536,18 @@ export function cleanRunFiles(root, { run = spawnSync } = {}) {
     if (existsSync(full) && !readdirSync(full).length) rmSync(full, { recursive: true });
   }
   rmSync(join(root, EXPORTED_IMAGES), { force: true });
+  // A leftover folder that held no file at all was not reached by the loop above.
+  for (const name of [...leftovers, 'shots']) removeEmptyFolders(join(factoryDir, name));
   return { removed };
+}
+
+const RUN_LEFTOVER = /^(figma-raw\.json|evidence|other-plan-sources|other-plan-backup.*|prompts|clean|crawl|refs|shots-dark|shots-design|shots-md-.*\.md|pr-body-.*\.md|report\.(stale|recovered)\.md)$/;
+
+/** Removes `path` and the folders in it when nothing but empty folders is there. */
+function removeEmptyFolders(path) {
+  if (!existsSync(path) || !statSync(path).isDirectory()) return;
+  for (const name of readdirSync(path)) removeEmptyFolders(join(path, name));
+  if (!readdirSync(path).length) rmSync(path, { recursive: true });
 }
 
 /**
@@ -1578,8 +1588,8 @@ export function finishRun(root, { run = spawnSync, env = process.env } = {}) {
     writeFileSync(join(factoryDir, 'finished.json'), `${JSON.stringify({ verified }, null, 2)}\n`);
     // Every bucket is done, so a stop report left from an earlier pause is history: `status` must not show it as a stop.
     if (existsSync(join(factoryDir, 'report.md'))) {
-      renameSync(join(factoryDir, 'report.md'), join(factoryDir, 'report.stale.md'));
-      lines.push('finish: set an old stop report aside (report.stale.md).');
+      rmSync(join(factoryDir, 'report.md'), { force: true });
+      lines.push('finish: removed an old stop report.');
     }
   }
   const lock = join(root, '.claude', 'factory', 'run.lock');
