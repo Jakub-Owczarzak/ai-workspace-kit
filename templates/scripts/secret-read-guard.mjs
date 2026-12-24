@@ -1,14 +1,14 @@
 #!/usr/bin/env node
-// Secret read guard. A Claude Code PreToolUse hook that stops any agent from printing an env file into its transcript:
-// `.env`, `.env.*` and `.dev.vars`. Example files (`.env.example`, `.sample`, `.template`, `.dist`) stay readable.
+// Secret read guard. A Claude Code PreToolUse hook that stops any agent from printing secrets into its transcript:
+// the environment (`printenv`, a bare `env`) and the env files `.env`, `.env.*` and `.dev.vars`. Example files (`.env.example`, `.sample`, `.template`, `.dist`) stay readable.
 // Programs still load the files (`source`, `--env-file`, the app itself); only putting the values on screen is refused.
 //
 // The setup program merges this into `.claude/settings.json` (the `check.secret-read-guard` option), matcher
 // "Read|Grep|Bash|PowerShell".
 //
 // Exit 0 = allowed. Exit 2 = refused; the message on stderr goes back to the agent. Limits, on purpose:
-//   - It is not a sandbox. It stops the ordinary ways of reading a file, not a script written to get around it, and
-//     not a command that prints the environment of a process.
+//   - It is not a sandbox. It stops the ordinary ways of printing these, not a script written to get around it, and
+//     not `echo $NAME` or PowerShell's `Env:` drive.
 //   - It fails open: a payload it cannot read, or a crash, lets the call through.
 //   - Only Claude Code runs this hook.
 
@@ -38,6 +38,26 @@ export function printedSecretFile(command) {
   return '';
 }
 
+const SECRET_NAME = /KEY|TOKEN|SECRET|PASSW|CREDENTIAL|DATABASE_URL/i;
+
+/**
+ * The part of a shell command that would print environment variables that may hold secrets, or ''. Refused: `printenv` and a
+ * bare `env` (everything), and `printenv NAME` for a name that looks secret. `env NAME=value program` runs a program and passes.
+ */
+export function printedEnvironment(command) {
+  const rest = String(command ?? '').replace(/\b(?:printenv|env)\s*\|\s*cut\s+-d\s*(['"]?)=\1\s+-f\s*1\b/g, '');
+  for (const part of rest.split(/\$\(|[;&|\r\n`()]/)) {
+    const segment = part.replace(/(?:^|\s)2>\s*\S*/g, ' ').trim();
+    const words = segment.split(/\s+/).map((word) => word.replace(/^['"]+|['"]+$/g, ''));
+    const at = words.findIndex((word) => word && !/^[A-Za-z_]\w*=/.test(word));
+    const verb = (words[at] ?? '').split(/[\\/]/).pop();
+    const args = words.slice(at + 1).filter((word) => word && !word.startsWith('-'));
+    if (verb === 'printenv' && (!args.length || args.some((name) => SECRET_NAME.test(name)))) return segment;
+    if (verb === 'env' && words.slice(at + 1).every((word) => !word || /^(?:-0|--null)$/.test(word))) return segment;
+  }
+  return '';
+}
+
 /** `{ allow, reason }` for a hook payload (JSON text). */
 export function decideFromPayload(text) {
   let payload;
@@ -51,6 +71,14 @@ export function decideFromPayload(text) {
   if (payload?.tool_name === 'Read' && isSecretFile(input.file_path)) file = input.file_path;
   if (payload?.tool_name === 'Grep' && [input.path, input.glob].some(isSecretFile) && input.output_mode === 'content') file = input.path ?? input.glob;
   if (payload?.tool_name === 'Bash' || payload?.tool_name === 'PowerShell') file = printedSecretFile(input.command);
+  if (!file && payload?.tool_name === 'Bash' && printedEnvironment(input.command)) {
+    return {
+      allow: false,
+      reason:
+        'Blocked: this would print environment variables, secrets among them, into the transcript. ' +
+        'To see which names are set, run: printenv | cut -d= -f1. A program that needs the values reads them itself.',
+    };
+  }
   if (!file) return { allow: true, reason: '' };
   return {
     allow: false,
