@@ -27,16 +27,35 @@ export function snapshotTree(root) {
   };
 }
 
+// The test server is tooling, not the product: a repair may write it and point e2e:serve at it. Nothing else of
+// package.json may differ (the e2e command itself could skip tests), and what runs before the server stays.
+const SERVER_FILE = /^scripts\/e2e-serve[\w-]*\.mjs$/;
+
+function onlyServerLine(before, after) {
+  try {
+    const [was, is] = [before, after].map((text) => JSON.parse(String(text)));
+    const [from, to] = [was, is].map((pkg) => pkg.scripts['e2e:serve']);
+    const lead = (command) => command.split('&&').slice(0, -1).join('&&').trim();
+    if (lead(from) !== lead(to) || !/^\s*node scripts\/e2e-serve[\w-]*\.mjs\b[^&|;]*$/.test(to.split('&&').at(-1))) return false;
+    is.scripts['e2e:serve'] = from;
+    return JSON.stringify(was) === JSON.stringify(is);
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Puts back every file the call changed outside the run's own folders, and the index; what the call had written is copied to
- * `keepDir`. PLAN.md is left for `planPatch`. A moved HEAD is only reported: history is the owner's to repair.
+ * `keepDir`. PLAN.md is left for `planPatch`. A moved HEAD is only reported: history is the owner's to repair. With
+ * `testServer`, a repaired test server stays in the working tree and is named in the result.
  */
-export function restoreOutside(root, snapshot, { keepDir }) {
+export function restoreOutside(root, snapshot, { keepDir, testServer = false }) {
   const headMoved = git(root, ['rev-parse', 'HEAD']).trim() !== snapshot.head;
   if (headMoved) return { reverted: [], headMoved };
   const staged = paths(git(root, ['diff', '--cached', '--name-only', '-z', '--no-renames', snapshot.index]));
   const candidates = new Set([...snapshot.files.keys(), ...dirty(root), ...staged]);
   const reverted = [];
+  const kept = [];
   for (const path of candidates) {
     if (path === 'PLAN.md' || OWN.some((folder) => path.startsWith(folder))) continue;
     const now = content(root, path);
@@ -46,6 +65,13 @@ export function restoreOutside(root, snapshot, { keepDir }) {
       : inIndex ? spawnSync('git', ['diff', '--quiet', snapshot.index, '--', path], { cwd: root }).status !== 0 || now === null
         : now !== null;
     if (!changed) continue;
+    if (testServer && now !== null) {
+      const was = wasDirty ? snapshot.files.get(path) : inIndex ? git(root, ['cat-file', 'blob', `${snapshot.index}:${path}`]) : null;
+      if (SERVER_FILE.test(path) || (path === 'package.json' && was !== null && onlyServerLine(was, now))) {
+        kept.push(path);
+        continue;
+      }
+    }
     if (now !== null) {
       mkdirSync(dirname(join(keepDir, path)), { recursive: true });
       copyFileSync(join(root, path), join(keepDir, path));
@@ -58,7 +84,7 @@ export function restoreOutside(root, snapshot, { keepDir }) {
     reverted.push(path);
   }
   if (git(root, ['write-tree']).trim() !== snapshot.index) git(root, ['read-tree', snapshot.index]);
-  return { reverted, headMoved };
+  return { reverted, headMoved, ...(kept.length ? { testServer: kept.sort() } : {}) };
 }
 
 const PATCHABLE = /^\s*(?:[-*]\s*)?(Screenshots|Design images|Design nodes|Design|E2E|Sources):/i;

@@ -66,6 +66,52 @@ describe('the tree after a supervisor call', () => {
     assert.equal(readFileSync(join(keepDir, 'src', 'staged.js'), 'utf8'), 'overwritten\n');
   });
 
+  const pkg = (scripts, more = {}) => `${JSON.stringify({ name: 'x', scripts, ...more }, null, 2)}\n`;
+  const SERVE = 'expo export --platform web && serve dist -l 4175';
+  const OWN_SERVE = 'expo export --platform web && node scripts/e2e-serve.mjs dist 4175';
+
+  function withServer() {
+    const root = repo();
+    put(root, 'package.json', pkg({ e2e: 'playwright test', 'e2e:serve': SERVE }));
+    git(root, 'add', 'package.json');
+    git(root, 'commit', '-q', '-m', 'package');
+    return root;
+  }
+  const restore = (root, before, testServer = true) => restoreOutside(root, before, { keepDir: join(root, '.claude', 'factory', 'kept'), testServer });
+
+  it('keeps a repaired test server: a scripts/e2e-serve file and the e2e:serve line', () => {
+    const root = withServer();
+    const before = snapshotTree(root);
+    put(root, 'scripts/e2e-serve.mjs', 'server\n');
+    put(root, 'package.json', pkg({ e2e: 'playwright test', 'e2e:serve': OWN_SERVE }));
+    assert.deepEqual(restore(root, before), { reverted: [], headMoved: false, testServer: ['package.json', 'scripts/e2e-serve.mjs'] });
+    assert.equal(get(root, 'scripts/e2e-serve.mjs'), 'server\n');
+  });
+
+  it('puts the test server back too when the repair did not work', () => {
+    const root = withServer();
+    const before = snapshotTree(root);
+    put(root, 'scripts/e2e-serve.mjs', 'server\n');
+    put(root, 'package.json', pkg({ e2e: 'playwright test', 'e2e:serve': OWN_SERVE }));
+    assert.deepEqual(restore(root, before, false).reverted.sort(), ['package.json', 'scripts/e2e-serve.mjs']);
+    assert.equal(existsSync(join(root, 'scripts', 'e2e-serve.mjs')), false);
+  });
+
+  it('puts back any other change to package.json or to scripts', () => {
+    for (const [name, after] of [
+      ['the test command', pkg({ e2e: 'playwright test --grep nothing', 'e2e:serve': OWN_SERVE })],
+      ['a new package', pkg({ e2e: 'playwright test', 'e2e:serve': OWN_SERVE }, { dependencies: { a: '1' } })],
+      ['the build before the server', pkg({ e2e: 'playwright test', 'e2e:serve': 'node scripts/e2e-serve.mjs dist 4175' })],
+      ['a server that is not ours', pkg({ e2e: 'playwright test', 'e2e:serve': 'expo export --platform web && true' })],
+    ]) {
+      const root = withServer();
+      const before = snapshotTree(root);
+      put(root, 'scripts/e2e-setup.mjs', 'a kit script\n');
+      put(root, 'package.json', after);
+      assert.deepEqual(restore(root, before).reverted.sort(), ['package.json', 'scripts/e2e-setup.mjs'], name);
+    }
+  });
+
   it('says when the history moved, which it cannot put back', () => {
     const root = repo();
     const before = snapshotTree(root);

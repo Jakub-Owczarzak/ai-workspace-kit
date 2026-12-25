@@ -297,7 +297,8 @@ export function supervisorPrompt({ reason, report, root }) {
     '',
     '## What you may not do',
     '',
-    '- Change product code, tests, the design files, or the git history; use `git add`, `commit`, `checkout`, `switch`, `reset`, `stash`, `merge`, `rebase` or `push`. The script checks the files after your call and puts back every change outside .claude/factory/ and e2e-out/.',
+    '- Change product code, tests, the design files, or the git history; use `git add`, `commit`, `checkout`, `switch`, `reset`, `stash`, `merge`, `rebase` or `push`. The script checks the files after your call and puts back every change outside .claude/factory/ and e2e-out/, except a repaired test server (below).',
+    '- The one exception: when the end-to-end test server itself crashes or cannot serve the built app, you may write scripts/e2e-serve*.mjs and point the "e2e:serve" line of package.json at it (`node scripts/e2e-serve.mjs ...`), keeping what runs before the server in that line. No other line of package.json, no package. It is kept only when you end with `Status: fixed`, after the e2e command passed with it.',
     '- Change PLAN.md, except as below.',
     '- Install, add or upgrade a package, except restoring the dependencies from the lockfile (`npm ci` or the lockfile equivalent).',
     '- Raise a budget, read or print a token or a key, or delete anything outside the folders of this run.',
@@ -388,7 +389,16 @@ export async function superviseStop({ root, env = process.env, out, result, use,
   let kind = last ? (/^patched/i.test(last[1]) ? 'patched the plan' : /^fixed$/i.test(last[1]) ? 'fixed' : /needs/i.test(last[1]) ? 'needs the owner' : /^send/i.test(last[1]) ? 'send to fixer' : 'not fixed') : 'no verdict';
   let said = (last?.[2] ?? '').trim();
   const keepDir = join(dir, `reverted-${number}`);
-  const restored = restoreOutside(root, before, { keepDir });
+  const restored = restoreOutside(root, before, { keepDir, testServer: kind === 'fixed' });
+  if (restored.testServer) {
+    // The owner reads in the pull request that the tests now run against a server the run wrote.
+    const state = readState(root);
+    const id = String(result.reason).match(/^Bucket (\S+?):/)?.[1];
+    const key = state.buckets?.[id] ? id : Object.keys(state.buckets ?? {}).find((item) => !state.buckets[item].prText);
+    const note = `The end-to-end test server was replaced by the run (${restored.testServer.join(', ')}): ${said.slice(0, 300)}`;
+    if (key !== undefined) writeState(root, { ...state, buckets: { ...state.buckets, [key]: { ...state.buckets[key], testServer: [note] } } });
+    out(note);
+  }
   if (restored.headMoved) {
     kind = 'needs the owner';
     said = `the supervisor moved the git history (HEAD was ${before.head}); look at git log before running again`;
@@ -882,6 +892,7 @@ export function prFacts({ root, state, ids, baseline = {}, agentsText = '', e2eO
     gaps.push(...notChecked(review).map((line) => `${label}Not checked by the reviewer: ${line}`));
     gaps.push(...(bucket.leftBugs ?? []).map((line) => `${label}Left after ${MAX_FIX_ROUNDS} fix rounds (not blocking, not fixed): ${line}`));
     gaps.push(...(bucket.leftOut ?? []).map((file) => `${label}Not committed, because git tracks the file although .gitignore lists it: ${file}`));
+    gaps.push(...(bucket.testServer ?? []).map((line) => `${label}${line}`));
     gaps.push(...crawlGaps(bucket.crawl).map((line) => `${label}${line}`));
   gaps.push(...(bucket.preExisting ?? []).map((line) => `${label}In code this change did not touch (not fixed): ${line.replace(/^(?:\d+\.|[-*])\s*/, '')}`));
     gaps.push(...handoffSection(handoff, 'Notes').filter((line) => /instruction|untrusted/i.test(line)).map((line) => `${label}Text that tried to give orders: ${line}`));
