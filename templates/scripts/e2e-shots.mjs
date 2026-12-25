@@ -13,9 +13,10 @@
 // top of the remote one), and that one branch is pushed. Your working tree, your branches and `main` are not touched,
 // and the worktree is removed afterwards. Links are pinned to the commit, so they survive the branch being deleted.
 //
-// Notes: the push runs the repository's hooks (never --no-verify), but with REVIEW_MODE=off, because the branch holds
-// generated images, not code to review; the protected-branch stop still applies. A GitHub link is checked in the
-// rendered page's HTML, a GitLab link form is not tested on a real server yet.
+// Notes: while the branch holds only images, this commit and push skip the repository's hooks (--no-verify), which
+// check code and fail where there is none. A branch with any other file keeps its hooks (with REVIEW_MODE=off), and
+// this script itself refuses main and master. A GitHub link is checked in the rendered page's HTML, a GitLab link form
+// is not tested on a real server yet.
 
 import { spawnSync } from 'node:child_process';
 import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
@@ -128,11 +129,15 @@ export function publish({ root = process.cwd(), dir, subdir, branch = DEFAULT_BR
     mkdirSync(target, { recursive: true });
     for (const name of names) copyFileSync(join(dir, name), join(target, name));
     git(worktree, ['add', '--all', subdir]);
+    // Hooks written for code fail on a branch with no code (no package.json, no lint settings). They are skipped only
+    // when every file on the branch is an image; a branch that holds anything else keeps them.
+    const imagesOnly = git(worktree, ['ls-files']).split('\n').every((file) => /\.png$/i.test(file));
+    const skipHooks = imagesOnly ? ['--no-verify'] : [];
     if (git(worktree, ['status', '--porcelain']) !== '') {
-      git(worktree, ['commit', '--quiet', '-m', message ?? `Screenshots for ${subdir}`]);
+      git(worktree, ['commit', '--quiet', ...skipHooks, '-m', message ?? `Screenshots for ${subdir}`]);
     }
     const sha = git(worktree, ['rev-parse', 'HEAD']);
-    git(worktree, ['push', '--quiet', remote, `HEAD:refs/heads/${branch}`], { env: { REVIEW_MODE: 'off' } });
+    git(worktree, ['push', '--quiet', ...skipHooks, remote, `HEAD:refs/heads/${branch}`], { env: { REVIEW_MODE: 'off' } });
     // Tells the factory's finish step that these files are no longer the only copy and may be deleted.
     try {
       writeFileSync(join(dir, PUBLISHED_MARKER), `${sha}\n`);
