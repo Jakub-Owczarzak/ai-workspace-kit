@@ -67,6 +67,10 @@ and only its hard stops reach the user. Ask one round, with the defaults of the 
 A bucket that cannot run without a program or a key gets a `- Needs:` line naming them (names only, never values), for
 example `- Needs: stripe, STRIPE_SECRET_KEY_TEST in .env.test`, and the user is told to set them up before the run.
 
+A bucket that needs a private file from the user (a spreadsheet, an export, real data) gets its path into `.gitignore`
+before the plan says it is ignored: add the line while planning, check it with `git check-ignore <path>`, and only then
+ask for the file. A file that arrives during a run and is not ignored is committed with the bucket and pushed.
+
 The user approves the policy once, with the plan. Every decision a worker makes under it is listed in the pull request under
 Known gaps, so the user reads them at the merge.
 

@@ -221,6 +221,7 @@ The preflight lists the buckets still to build. For each one:
    the review and committing can be one call. If a hook fails, fix the cause. Never use `--no-verify`.
    `commit` refuses when the last verify did not pass, also for a failure you expected: ask the owner. Pass
    `--owner-accepted "<their words>"` only when they answered that it may be committed anyway.
+   (The screenshot publish script skips hooks itself for its images-only branch; do not set `HUSKY=0` or ask to.)
    **After the commit, start the next bucket at once.** Do not stop to report, to ask "may I continue" or to ask about
    pushing: the push and the pull requests are one step for the whole run, after the last bucket (section 2), and even with
    `factory.pushConfirm` set to `ask` the yes is asked once, there. Stop between buckets only for a stop of section 4.
@@ -304,6 +305,10 @@ result is new content: with `review.mode` `required` the pre-push hook wants a r
 of the merge and record it before pushing.
 
 ## 4. Stop
+
+**Before you ask the owner for a private file** (a spreadsheet, an export, real data), make git ignore it: add its path to
+`.gitignore` and check it with `git check-ignore <path>`, even when the plan already calls it ignored. A file that arrives
+during the run and is not ignored is committed with the bucket and pushed.
 
 **Before you stop for anything that is not the owner's, act as the supervisor.** The owner's stops are: the budget, the default
 branch, a merge or a force-push, deleting outside the run, a login or credential only the owner can supply, a question about

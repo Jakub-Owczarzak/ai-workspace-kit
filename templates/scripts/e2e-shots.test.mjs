@@ -184,19 +184,33 @@ describe('publish', () => {
     });
   });
 
-  it('runs the repository hooks (never --no-verify) and tells the pre-push hook this is not code to review', () => {
-    withRepos(({ work }) => {
-      // A hook that only lets the push through when REVIEW_MODE is off: the images are not code to review.
-      const hook = join(work, '.git', 'hooks', 'pre-push');
-      writeFileSync(hook, '#!/bin/sh\n[ "$REVIEW_MODE" = "off" ] || { echo "hook: review required" >&2; exit 1; }\nexit 0\n');
+  // Hooks that fail wherever they run, as a project's lint hook does on a branch without code.
+  const failingHooks = (work) => {
+    for (const name of ['pre-commit', 'pre-push']) {
+      const hook = join(work, '.git', 'hooks', name);
+      writeFileSync(hook, `#!/bin/sh\necho "hook: ${name} failed" >&2\nexit 1\n`);
       chmodSync(hook, 0o755);
-      const result = publish({ root: work, dir: writeShots(work, { 'a.png': PNG_A }), subdir: 'feat-a' });
-      assert.ok(result.sha);
-      // The same hook still refuses a normal push, so it really ran for the publish.
+    }
+  };
+
+  it('skips the hooks for a branch that holds only images, and leaves them on for everything else', () => {
+    withRepos(({ work }) => {
+      failingHooks(work);
+      const dir = writeShots(work, { 'a.png': PNG_A });
+      assert.ok(publish({ root: work, dir, subdir: 'feat-a' }).sha);
+      assert.ok(publish({ root: work, dir, subdir: 'feat-b' }).sha);
       writeFileSync(join(work, 'more.txt'), 'x');
-      git(work, 'add', '-A');
-      git(work, 'commit', '-q', '-m', 'more');
-      assert.throws(() => git(work, 'push', 'origin', 'main'), /review required/);
+      git(work, 'add', 'more.txt');
+      assert.throws(() => git(work, 'commit', '-q', '-m', 'more'), /pre-commit failed/);
+    });
+  });
+
+  it('keeps the hooks on a branch that holds anything but images', () => {
+    withRepos(({ work }) => {
+      git(work, 'push', '-q', 'origin', 'main:mixed');
+      failingHooks(work);
+      const dir = writeShots(work, { 'a.png': PNG_A });
+      assert.throws(() => publish({ root: work, dir, subdir: 'feat-a', branch: 'mixed' }), /pre-commit failed/);
     });
   });
 });
