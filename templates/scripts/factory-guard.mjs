@@ -1195,8 +1195,10 @@ export function preflight(root, { env = process.env, run, complete = (text) => t
  * Returns `{ ok: true, hash, subject }` or `{ ok: false, problems: [...] }` (a refusal, nothing was committed) or
  * `{ ok: false, status, output }` (git or a hook failed).
  */
-export function commitStaged(root, { messageFile, message, entry, bump = 'patch', defaultBranch } = {}, run = spawnSync) {
+export function commitStaged(root, { messageFile, message, entry, bump = 'patch', defaultBranch, ownerAccepted } = {}, run = spawnSync) {
   const problems = [];
+  const failed = ownerAccepted ? null : lastVerifyFailed(root);
+  if (failed) problems.push(`the last verify did not pass (${failed}): fix it and verify again, or stop and ask the owner. Only when the owner said to commit anyway: --owner-accepted "<their words>".`);
   if (!messageFile) problems.push('--message-file <file> is missing (use - to give the message on standard input).');
   else if (messageFile !== '-' && !existsSync(messageFile)) problems.push(`the commit message file ${messageFile} does not exist.`);
   else if (messageFile === '-' && !String(message ?? '').trim()) problems.push('the commit message on standard input is empty.');
@@ -1224,6 +1226,17 @@ export function commitStaged(root, { messageFile, message, entry, bump = 'patch'
   };
 }
 
+/** The newest verify evidence, as a path from the root, when its result is "NOT passed"; null otherwise. */
+function lastVerifyFailed(root) {
+  const folder = join(root, FACTORY_DIR, 'evidence');
+  if (!existsSync(folder)) return null;
+  const newest = readdirSync(folder)
+    .filter((name) => name.endsWith('.md'))
+    .map((name) => ({ name, at: statSync(join(folder, name)).mtimeMs }))
+    .sort((a, b) => b.at - a.at)[0];
+  return newest && /Result: NOT passed\./.test(readSafe(join(folder, newest.name))) ? `.claude/factory/evidence/${newest.name}` : null;
+}
+
 // ---- Command line ---------------------------------------------------------------------------------------------
 
 function parseArguments(argv) {
@@ -1245,6 +1258,7 @@ function parseArguments(argv) {
     else if (argv[index] === '--start' && next) options.start = argv[(index += 1)];
     else if (argv[index] === '--branches' && next) options.branches = argv[(index += 1)];
     else if (argv[index] === '--no-evidence') options.noEvidence = true;
+    else if (argv[index] === '--owner-accepted' && next) options.ownerAccepted = argv[(index += 1)];
     else if (argv[index] === '--apply') options.apply = true;
     else if (argv[index] === '--body-file' && next) options.bodyFile = argv[(index += 1)];
     else if (argv[index] === '--shots' && next) options.shots = argv[(index += 1)];
@@ -2377,11 +2391,12 @@ async function main(argv) {
           // No standard input: an empty message, refused below.
         }
       }
-      const result = commitStaged(options.root, { messageFile: options.messageFile, message, entry: options.entry, bump: options.bump, defaultBranch: options.defaultBranch });
+      const result = commitStaged(options.root, { messageFile: options.messageFile, message, entry: options.entry, bump: options.bump, defaultBranch: options.defaultBranch, ownerAccepted: options.ownerAccepted });
       if (result.problems) {
         for (const problem of result.problems) console.log(`refused: ${problem}`);
         return 1;
       }
+      if (result.ok && options.ownerAccepted) logRun(options.root, `Committed ${result.hash} with a failed check, as the owner accepted: ${options.ownerAccepted}`);
       if (!result.ok) {
         console.log(`refused: git commit failed (exit ${result.status}); nothing was committed. What git and the hook said, last lines:\n${result.output}`);
         return 1;
