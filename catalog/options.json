@@ -660,8 +660,8 @@
       "impact": "Nothing runs until you set tests.e2e to browser or native. It asks before installing Playwright (about 40 seconds the first time). Works with or without the factory.",
       "default": false,
       "requires": ["check.e2e-shots"],
-      "installs": ["templates/scripts/e2e-setup.mjs"],
-      "touches": [".claude/skills/wk-e2e-tests/", "scripts/e2e-setup.mjs"]
+      "installs": ["templates/scripts/e2e-setup.mjs", "templates/scripts/e2e-serve.mjs"],
+      "touches": [".claude/skills/wk-e2e-tests/", "scripts/e2e-setup.mjs", "scripts/e2e-serve.mjs"]
     },
     {
       "id": "skill.run-factory",

@@ -21,11 +21,11 @@ test('an Expo project gets everything the factory needs, and a second run adds n
   const dir = project(EXPO, { 'tsconfig.json': '{}' });
   const ran = [];
   applySetup(dir, planSetup(dir, { port: 4300 }), (command) => ran.push(command));
-  assert.deepEqual(ran, ['npm install -D @playwright/test serve', 'npx playwright install chromium']);
+  assert.deepEqual(ran, ['npm install -D @playwright/test', 'npx playwright install chromium']);
   assert.equal(e2eCommand(read(dir, 'AGENTS.md')), 'npm run e2e');
   const { scripts } = JSON.parse(read(dir, 'package.json'));
   assert.equal(scripts.e2e, 'playwright test');
-  assert.match(scripts['e2e:serve'], /serve dist -l 4300/);
+  assert.match(scripts['e2e:serve'], /node scripts\/e2e-serve\.mjs dist 4300 --single$/);
   assert.match(read(dir, 'playwright.config.ts'), /http:\/\/localhost:4300/);
   assert.ok(existsSync(join(dir, 'e2e', 'home.spec.ts')));
   assert.match(read(dir, '.gitignore'), /^test-results\/$/m);
@@ -35,7 +35,7 @@ test('an Expo project gets everything the factory needs, and a second run adds n
 
 test('a static web export is served without the single-page rewrite', () => {
   const dir = project(EXPO, { 'app.json': '{"expo":{"web":{"output":"static"}}}' });
-  assert.match(planSetup(dir, { port: 4300 }).scripts['e2e:serve'], /serve dist -l 4300$/);
+  assert.match(planSetup(dir, { port: 4300 }).scripts['e2e:serve'], /e2e-serve\.mjs dist 4300$/);
 });
 
 test('what is already there is kept', () => {
