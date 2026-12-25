@@ -18,13 +18,15 @@
 // rendered page's HTML, a GitLab link form is not tested on a real server yet.
 
 import { spawnSync } from 'node:child_process';
-import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync } from 'node:fs';
+import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const DEFAULT_BRANCH = 'factory-screenshots';
 const PROTECTED = new Set(['main', 'master']);
+/** Written into a folder whose images were pushed; the factory guard reads it (same name there). */
+const PUBLISHED_MARKER = '.published';
 
 // ---- Links and Markdown ---------------------------------------------------------------------------------------
 
@@ -131,6 +133,12 @@ export function publish({ root = process.cwd(), dir, subdir, branch = DEFAULT_BR
     }
     const sha = git(worktree, ['rev-parse', 'HEAD']);
     git(worktree, ['push', '--quiet', remote, `HEAD:refs/heads/${branch}`], { env: { REVIEW_MODE: 'off' } });
+    // Tells the factory's finish step that these files are no longer the only copy and may be deleted.
+    try {
+      writeFileSync(join(dir, PUBLISHED_MARKER), `${sha}\n`);
+    } catch {
+      // Not written: the finish step keeps the files, which is the safe side.
+    }
     return { sha, branch, files: names.map((name) => `${subdir}/${name}`) };
   } finally {
     if (worktreeAdded) {

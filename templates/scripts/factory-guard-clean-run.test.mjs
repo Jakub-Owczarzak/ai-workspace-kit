@@ -72,6 +72,18 @@ describe('cleanRunFiles', () => {
     assert.ok(has('design/list/web-1440-dark.png'));
   });
 
+  it('keeps screenshots that were never published, where the project can publish them', () => {
+    const { root, has } = project();
+    mkdirSync(join(root, 'scripts'), { recursive: true });
+    writeFileSync(join(root, 'scripts/e2e-shots.mjs'), '');
+    mkdirSync(join(root, '.claude/factory/shots/2'), { recursive: true });
+    writeFileSync(join(root, '.claude/factory/shots/2/list.png'), 'x');
+    writeFileSync(join(root, '.claude/factory/shots/2/.published'), 'abc');
+    assert.equal(cleanRunFiles(root).unpublished, 1);
+    assert.ok(has('.claude/factory/shots/1/list.png'));
+    assert.ok(!has('.claude/factory/shots/2'));
+  });
+
   it('keeps everything while a bucket of the plan is pending', () => {
     const { root, has } = project({ second: 'pending' });
     assert.match(cleanRunFiles(root).kept, /still pending/);
