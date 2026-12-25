@@ -316,6 +316,13 @@ write one line to `.claude/factory/recoveries.jsonl` (what was wrong, what you c
 that way, stop (below) and put the cause and the evidence in the report. If the fix is something a script could repeat, add a
 paragraph "Proposed recovery: <the message it matches> -> <the command>" to `.claude/factory/supervisor/proposals.md`.
 
+**The end-to-end test server is tooling you may repair without asking**, also when the plan does not name it: when the
+server itself crashes or cannot serve the built app, you may write `scripts/e2e-serve*.mjs` and point the `e2e:serve` line
+of `package.json` at it (`node scripts/e2e-serve.mjs ...`). Keep what runs before the server in that line, change no other
+line of `package.json`, no test, no app code and not the `e2e` command, and add no package. Keep it only when the e2e run
+then passes; otherwise undo it and stop. Commit it with the bucket and say under Known gaps in the pull request what you
+replaced, why, and that the tests now run against it.
+
 **A run stops only for a hard stop, attended or not**: these cases, and the hard stops listed in the plan's `## Decision policy`.
 A person is needed to change the plan or its scope, to decide something the plan does not settle, or for the owner's stops above;
 nothing else. **Never stop to ask** about: committing a bucket, starting the next bucket, pushing a feature branch or opening a
