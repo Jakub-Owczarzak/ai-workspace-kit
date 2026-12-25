@@ -1750,7 +1750,29 @@ describe('command line', () => {
 });
 
 // The commit of the old manager: the staged change, through the hooks, with the changelog entry of this one commit.
-describe('commit: the staged change through the hooks, with this commit\'s own changelog entry', () => {
+describe('commit after a failed verify', () => {
+  it('refuses, unless the owner accepted it', async () => {
+    const { commitStaged } = await import('./factory-guard.mjs');
+    const root = mkdtempSync(join(tmpdir(), 'commit-failed-'));
+    try {
+      const git = (...args) => execFileSync('git', args, { cwd: root, encoding: 'utf8' });
+      git('init', '-q', '-b', 'factory/1-alpha');
+      git('config', 'user.email', 't@example.com');
+      git('config', 'user.name', 't');
+      mkdirSync(join(root, '.claude/factory/evidence'), { recursive: true });
+      writeFileSync(join(root, '.claude/factory/evidence/1.md'), 'Recorded now by factory-guard verify. Result: NOT passed.\n');
+      writeFileSync(join(root, 'a.txt'), 'a');
+      git('add', 'a.txt');
+      const options = { messageFile: '-', message: 'Add a', entry: 'Add a' };
+      assert.match(commitStaged(root, options).problems[0], /last verify did not pass/);
+      assert.equal(commitStaged(root, { ...options, ownerAccepted: 'commit it anyway' }).ok, true);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('commit:the staged change through the hooks, with this commit\'s own changelog entry', () => {
   // A real git project whose pre-commit hook records the changelog variables it sees and can be made to fail.
   const withRepo = (fn) => {
     const root = mkdtempSync(join(tmpdir(), 'guard-commit-'));

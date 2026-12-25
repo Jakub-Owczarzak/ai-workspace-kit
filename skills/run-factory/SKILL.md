@@ -219,6 +219,8 @@ The preflight lists the buckets still to build. For each one:
    line. The hook turns down an entry that is already in Unreleased, so write each bucket's own line: never one fixed value
    for the run, and do not export `CHANGELOG_BUMP` or `CHANGELOG_ENTRY` or set them inline (see `changelog-bump`). Recording
    the review and committing can be one call. If a hook fails, fix the cause. Never use `--no-verify`.
+   `commit` refuses when the last verify did not pass, also for a failure you expected: ask the owner. Pass
+   `--owner-accepted "<their words>"` only when they answered that it may be committed anyway.
    (The screenshot publish script skips hooks itself for its images-only branch; do not set `HUSKY=0` or ask to.)
    **After the commit, start the next bucket at once.** Do not stop to report, to ask "may I continue" or to ask about
    pushing: the push and the pull requests are one step for the whole run, after the last bucket (section 2), and even with
