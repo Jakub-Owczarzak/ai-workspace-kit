@@ -416,6 +416,17 @@
       "touches": [".claude/skills/wk-goal-first-planner/", "PLAN.md"]
     },
     {
+      "id": "skill.wrap-up",
+      "kind": "skill",
+      "source": "skills/wrap-up",
+      "installAs": "wk-wrap-up",
+      "title": "Wrap up a session",
+      "what": "Saves the state, what waits for you and the next steps, so a new session with no context can continue.",
+      "impact": "One request instead of a long handover prompt; it merges and deletes nothing.",
+      "default": true,
+      "touches": [".claude/skills/wk-wrap-up/"]
+    },
+    {
       "id": "skill.pr-description",
       "kind": "skill",
       "source": "skills/pr-description",

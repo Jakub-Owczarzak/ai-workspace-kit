@@ -626,6 +626,12 @@
  "skills/wk-workspace-router/triggers.json": [
   "d78ec848134b61b81a97e3178d0095c52e1ca56ff7b3f91ed85b7eeaf462c399"
  ],
+ "skills/wk-wrap-up/SKILL.md": [
+  "bf2d7d1498e1634383c51795ec26d8c869249fae970480e0653e3ca93ea2b5b7"
+ ],
+ "skills/wk-wrap-up/triggers.json": [
+  "4344ccfab056b21e905db985319b4d964db727e5ccfb96d01da6073fe7a0c7b7"
+ ],
  "skills/wk-write-project-overview/SKILL.md": [
   "41b8191f011728bb16d30fc68d67d6112f01b9e3d32232411e97fdb6db03f4ea",
   "73186fae5f1035c8bf7a456116678dc0b5b478e4f52e11acd0d54b05ab64aff5"

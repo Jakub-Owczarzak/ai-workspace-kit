@@ -276,7 +276,7 @@ Skills involved: `pr-description`, `changelog-bump`. Template: `templates/workfl
 
 ## 6. The skills and how they connect
 
-Fifteen skills (`code-rules` is the newest). In a project they are installed as `wk-<name>` (so `/wk-pr-description`); this page uses the plain
+Sixteen skills (`wrap-up` is the newest). In a project they are installed as `wk-<name>` (so `/wk-pr-description`); this page uses the plain
 names. **Started by hand** means only you can start it (`/name`); otherwise Claude may pick it from its
 description. The profile does not install or remove skills; you choose the skills at setup, and the profile
 changes how strictly the workflow uses them.
@@ -290,6 +290,7 @@ changes how strictly the workflow uses them.
 | `changelog-bump` | by Claude | A commit needs a changelog entry, or a release bumps the version | none | `CHANGELOG.md`, version files | called by the commit hook and the release workflow |
 | `code-rules` | by Claude | Setting up or refreshing the project's code rules for the versions it uses, in any language | none | `.claude/rules/code-rules.md` and one line in `AGENTS.md`, after you approve the draft | runs its `stack-versions.mjs`; checks the official docs on the web; changes no code |
 | `pr-description` | by Claude | Writing the pull request text | none | text only | reads the diff and `PLAN.md` |
+| `wrap-up` | by Claude | Ending a session, or preparing the follow-up for a new one | none | a handoff file and a start prompt | reads the factory's run log when there is one |
 | `readable-fix-plan` | by Claude | Turning review findings or a bug list into one plan | none | a verified, clickable fix plan | takes findings from the reviewer or a harsh review |
 | `figma-sync` | by Claude | UI changes are pending, or you ask to align the design | none | frames in Figma, `FIGMA-SYNC.md` | fed by the `ui-change-flagging` rule; runs before the commit |
 | `ultra-code-quality-review` | by hand | You want a deliberately harsh maintainability review | none | a structural review | separate from the review gate; it does not leave a review record |

@@ -1,0 +1,11 @@
+{
+  "should": [
+    "wrap up this session",
+    "prepare the follow-up for tomorrow so a new session can pick it up",
+    "hand over: save where we are and what is left"
+  ],
+  "shouldNot": [
+    "summarize this file",
+    "write the pull request description"
+  ]
+}
