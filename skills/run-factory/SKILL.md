@@ -303,6 +303,10 @@ of the merge and record it before pushing.
 
 ## 4. Stop
 
+**Before you ask the owner for a private file** (a spreadsheet, an export, real data), make git ignore it: add its path to
+`.gitignore` and check it with `git check-ignore <path>`, even when the plan already calls it ignored. A file that arrives
+during the run and is not ignored is committed with the bucket and pushed.
+
 **Before you stop for anything that is not the owner's, act as the supervisor.** The owner's stops are: the budget, the default
 branch, a merge or a force-push, deleting outside the run, a login or credential only the owner can supply, a question about
 what to build, and a conflict between the plan and the design. For any other blocker (a command that fails for a reason of the
