@@ -1842,7 +1842,7 @@ export function verifyBucket(root, bucket, { e2e = false, run = defaultRun, time
       // A test server that died with the machine (too many open files) says nothing about the code: run it once more.
       if (result.machine) {
         const again = runE2e();
-        result = again.exit === 0 ? { ...again, flaky: { exit: result.exit, tail: result.tail } } : again;
+        result = again.exit === 0 ? { ...again, flaky: { exit: result.exit, tail: result.tail } } : { ...again, retried: true };
       }
       results.push(result);
       if (result.exit === 0 && existsSync(outDir)) {
@@ -1881,7 +1881,7 @@ export function writeEvidence(root, bucket, { handoff = [], results = [], source
     `Handoff: ${handoff.length ? handoff.join(' ') : 'complete and done'}`,
     ...(sourceProblems.length ? ['', `Design sources: ${sourceProblems.join(' ')}`] : []),
     '',
-    ...results.flatMap((result) => [`## ${result.name}: ${result.flaky ? `FLAKY: failed (exit ${result.flaky.exit}), then passed on a second run` : result.exit === 0 ? 'passes' : result.preExisting ? `fails (exit ${result.exit}), as it did before the run` : `FAILS (exit ${result.exit})${result.machine ? `: it ran out of a system resource (${result.machine}) before it could judge the code; find what uses it up (the machine, or what the check serves or watches), then verify again` : ''}${result.timedOut ? `: stopped at the time limit of ${result.timedOut} minutes, before it finished` : ''}`}`, '', `Command: \`${result.command}\``, '', '```', result.tail, '```', '', ...(result.flaky ? ['The failed first run:', '', '```', result.flaky.tail, '```', ''] : [])]),
+    ...results.flatMap((result) => [`## ${result.name}: ${result.flaky ? `FLAKY: failed (exit ${result.flaky.exit}), then passed on a second run` : result.exit === 0 ? 'passes' : result.preExisting ? `fails (exit ${result.exit}), as it did before the run` : `FAILS (exit ${result.exit}${result.retried ? ', tried twice' : ''})${result.machine ? `: it ran out of a system resource (${result.machine}) before it could judge the code; find what uses it up (the machine, or what the check serves or watches), then verify again` : ''}${result.timedOut ? `: stopped at the time limit of ${result.timedOut} minutes, before it finished` : ''}`}`, '', `Command: \`${result.command}\``, '', '```', result.tail, '```', '', ...(result.flaky ? ['The failed first run:', '', '```', result.flaky.tail, '```', ''] : [])]),
     ...(e2e ? [`Screenshots copied to .claude/factory/shots/${safeId(bucket)}/: ${shots}`, ''] : []),
   ].join('\n');
   try {

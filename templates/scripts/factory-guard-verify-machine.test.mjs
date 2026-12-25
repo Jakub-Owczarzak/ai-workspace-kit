@@ -72,7 +72,7 @@ describe('a machine that ran out of something', () => {
     const { ok, results, evidence } = verifyBucket(root, '1', { e2e: true, run: () => emfile });
     assert.equal(ok, false);
     assert.equal(results[0].machine, 'EMFILE');
-    assert.match(readFileSync(evidence, 'utf8'), /## e2e: FAILS \(exit 1\): it ran out of a system resource \(EMFILE\)/);
+    assert.match(readFileSync(evidence, 'utf8'), /## e2e: FAILS \(exit 1, tried twice\): it ran out of a system resource \(EMFILE\)/);
   });
 
   it('does not run an ordinary e2e failure again', () => {
