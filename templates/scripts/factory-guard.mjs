@@ -495,6 +495,19 @@ export function projectChecks(root, agentsText) {
 // The shell or the package manager saying the command does not exist, as opposed to the check finding a problem.
 const CANNOT_RUN = /command not found|is not recognized as an internal or external command|missing script:|ERR_PNPM_NO_SCRIPT|couldn't find a script named|script not found/i;
 const NOT_FOUND_EXITS = [127, 9009];
+// Out of file handles, memory or disk: the check did not get far enough to say anything.
+const MACHINE_ERRORS = /\b(EMFILE|ENFILE|ENOMEM|ENOSPC)\b|(JavaScript heap out of memory)/;
+
+/** Only a check that really ran and failed at the baseline excuses a failure now (`saved` is its baseline.json entry). */
+export function failedAtBaseline(saved) {
+  return saved !== undefined && saved.exit !== 0 && !saved.cannotRun && !saved.machine;
+}
+
+function machineError(exit, output) {
+  if (exit === 0) return null;
+  const found = MACHINE_ERRORS.exec(output);
+  return found ? (found[1] ?? found[2]) : null;
+}
 
 /**
  * Run the project's checks once, before anything is built, and write what happened to
@@ -518,7 +531,8 @@ export function recordBaseline(root, { run = defaultRun, timeoutMs = 600000 } = 
       const exit = result.status ?? 1;
       // A missing command says so in a few lines; a long output that happens to hold those words is a check that ran.
       const cannotRun = exit !== 0 && (NOT_FOUND_EXITS.includes(exit) || (everything.split(/\r?\n/).length <= 20 && CANNOT_RUN.test(everything)));
-      return { command, exit, tail: everything.split(/\r?\n/).slice(-3).join('\n').slice(-400), ...(cannotRun ? { cannotRun } : {}) };
+      const machine = machineError(exit, everything);
+      return { command, exit, tail: everything.split(/\r?\n/).slice(-3).join('\n').slice(-400), ...(cannotRun ? { cannotRun } : {}), ...(machine ? { machine } : {}) };
     };
     let outcome = once();
     // One failed run of a flaky check would excuse it for the whole run, so a failure is tried once more.
@@ -1770,7 +1784,7 @@ const safeId = (id) => String(id).replace(/[^\w.-]+/g, '-');
  * verified can be checked against what really ran. After a passing e2e run the screenshots of e2e-out/ are copied to
  * .claude/factory/shots/<id>/ (the old ones were removed before the run, so a stale picture cannot pass for a new one).
  */
-export function verifyBucket(root, bucket, { e2e = false, run = defaultRun, timeoutMs = 600000 } = {}) {
+export function verifyBucket(root, bucket, { e2e = false, run = defaultRun, timeoutMs = 600000, e2eTimeoutMs = 1800000 } = {}) {
   let agents = '';
   try {
     agents = readFileSync(join(root, 'AGENTS.md'), 'utf8');
@@ -1791,11 +1805,14 @@ export function verifyBucket(root, bucket, { e2e = false, run = defaultRun, time
   }
   const handoff = handoffText === null ? [`no handoff file for bucket ${bucket} (expected ${handoffPath(root, bucket)}).`] : handoffProblems(handoffText);
   const results = [];
-  const record = (name, command) => {
-    const result = run(command, { cwd: root, timeoutMs });
+  const record = (name, command, limit = timeoutMs) => {
+    const result = run(command, { cwd: root, timeoutMs: limit });
+    const timedOut = result.error?.code === 'ETIMEDOUT' ? Math.round(limit / 60000) : null;
     const output = `${result.stdout ?? ''}${result.stderr ?? ''}`.trimEnd();
     const exit = result.status ?? 1;
-    return { name, command, exit, tail: output.split(/\r?\n/).slice(-12).join('\n').slice(-1500), preExisting: exit !== 0 && baseline[name] !== undefined && baseline[name].exit !== 0 };
+    const machine = machineError(exit, output);
+    const preExisting = exit !== 0 && !machine && failedAtBaseline(baseline[name]);
+    return { name, command, exit, tail: output.split(/\r?\n/).slice(-12).join('\n').slice(-1500), preExisting, ...(machine ? { machine } : {}), ...(timedOut ? { timedOut } : {}) };
   };
   // What the tests need running (a database) is started first, as the script driver does: starting is safe to repeat, and a
   // stack a worker stopped would otherwise fail the checks for a reason that has nothing to do with the code.
@@ -1817,8 +1834,16 @@ export function verifyBucket(root, bucket, { e2e = false, run = defaultRun, time
     if (!command) {
       results.push({ name: 'e2e', command: '(none)', exit: 1, tail: 'AGENTS.md has no line of the Commands block ending with "# e2e".', preExisting: false });
     } else {
-      if (existsSync(outDir)) for (const file of readdirSync(outDir)) if (/\.png$/i.test(file)) rmSync(join(outDir, file), { force: true });
-      const result = record('e2e', command);
+      const runE2e = () => {
+        if (existsSync(outDir)) for (const file of readdirSync(outDir)) if (/\.png$/i.test(file)) rmSync(join(outDir, file), { force: true });
+        return record('e2e', command, e2eTimeoutMs);
+      };
+      let result = runE2e();
+      // A test server that died with the machine (too many open files) says nothing about the code: run it once more.
+      if (result.machine) {
+        const again = runE2e();
+        result = again.exit === 0 ? { ...again, flaky: { exit: result.exit, tail: result.tail } } : again;
+      }
       results.push(result);
       if (result.exit === 0 && existsSync(outDir)) {
         const target = join(root, FACTORY_DIR, 'shots', safeId(bucket));
@@ -1856,7 +1881,7 @@ export function writeEvidence(root, bucket, { handoff = [], results = [], source
     `Handoff: ${handoff.length ? handoff.join(' ') : 'complete and done'}`,
     ...(sourceProblems.length ? ['', `Design sources: ${sourceProblems.join(' ')}`] : []),
     '',
-    ...results.flatMap((result) => [`## ${result.name}: ${result.flaky ? `FLAKY: failed (exit ${result.flaky.exit}), then passed on a second run` : result.exit === 0 ? 'passes' : result.preExisting ? `fails (exit ${result.exit}), as it did before the run` : `FAILS (exit ${result.exit})`}`, '', `Command: \`${result.command}\``, '', '```', result.tail, '```', '', ...(result.flaky ? ['The failed first run:', '', '```', result.flaky.tail, '```', ''] : [])]),
+    ...results.flatMap((result) => [`## ${result.name}: ${result.flaky ? `FLAKY: failed (exit ${result.flaky.exit}), then passed on a second run` : result.exit === 0 ? 'passes' : result.preExisting ? `fails (exit ${result.exit}), as it did before the run` : `FAILS (exit ${result.exit})${result.machine ? `: it ran out of a system resource (${result.machine}) before it could judge the code; find what uses it up (the machine, or what the check serves or watches), then verify again` : ''}${result.timedOut ? `: stopped at the time limit of ${result.timedOut} minutes, before it finished` : ''}`}`, '', `Command: \`${result.command}\``, '', '```', result.tail, '```', '', ...(result.flaky ? ['The failed first run:', '', '```', result.flaky.tail, '```', ''] : [])]),
     ...(e2e ? [`Screenshots copied to .claude/factory/shots/${safeId(bucket)}/: ${shots}`, ''] : []),
   ].join('\n');
   try {

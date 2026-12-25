@@ -1,0 +1,89 @@
+// What verify makes of a check that never really ran: a command missing at the baseline, or a machine that ran out of
+// something. Run: node --test factory-guard-verify-machine.test.mjs
+import assert from 'node:assert/strict';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, describe, it } from 'node:test';
+import { failedAtBaseline, recordBaseline, verifyBucket } from './factory-guard.mjs';
+
+const folders = [];
+afterEach(() => {
+  for (const folder of folders.splice(0)) rmSync(folder, { recursive: true, force: true });
+});
+
+function project(...lines) {
+  const root = mkdtempSync(join(tmpdir(), 'factory-machine-'));
+  folders.push(root);
+  writeFileSync(join(root, 'AGENTS.md'), `## Commands\n\n\`\`\`\n${lines.join('\n')}\n\`\`\`\n`);
+  return root;
+}
+
+describe('what a baseline entry excuses', () => {
+  it('only a check that really ran and failed', () => {
+    assert.equal(failedAtBaseline({ exit: 1 }), true);
+    for (const saved of [undefined, { exit: 0 }, { exit: 127, cannotRun: true }, { exit: 1, machine: 'ENOSPC' }]) {
+      assert.equal(failedAtBaseline(saved), false);
+    }
+  });
+});
+
+describe('a command that was missing at the baseline', () => {
+  it('is not excused as failing before the run', () => {
+    const root = project('pnpm lint   # lint');
+    const run = () => ({ status: 9009, stderr: "'pnpm' is not recognized as an internal or external command\n" });
+    recordBaseline(root, { run });
+    const { ok, results } = verifyBucket(root, '1', { run });
+    assert.equal(results[0].preExisting, false);
+    assert.equal(ok, false);
+  });
+});
+
+describe('the time a check gets', () => {
+  it('is longer for e2e, and running out of it is named', () => {
+    const root = project('npm test   # test', 'npm run e2e   # e2e');
+    const limits = {};
+    const run = (command, { timeoutMs }) => {
+      limits[command] = timeoutMs;
+      return command === 'npm test' ? { status: 0 } : { status: null, error: { code: 'ETIMEDOUT' } };
+    };
+    const { ok, evidence } = verifyBucket(root, '1', { e2e: true, run });
+    assert.deepEqual(limits, { 'npm test': 600000, 'npm run e2e': 1800000 });
+    assert.equal(ok, false);
+    assert.match(readFileSync(evidence, 'utf8'), /## e2e: FAILS \(exit 1\): stopped at the time limit of 30 minutes, before it finished/);
+  });
+});
+
+describe('a machine that ran out of something', () => {
+  const emfile = { status: 1, stderr: 'Error: EMFILE: too many open files, watch\n' };
+
+  it('runs the e2e command once more and reports it as flaky when it then passes', () => {
+    const root = project('npm run e2e   # e2e');
+    let calls = 0;
+    const run = () => (calls++ === 0 ? emfile : { status: 0, stdout: '3 passed\n' });
+    const { results } = verifyBucket(root, '1', { e2e: true, run });
+    assert.equal(calls, 2);
+    assert.equal(results[0].exit, 0);
+    assert.equal(results[0].flaky.exit, 1);
+  });
+
+  it('still fails, and says which resource ran out', () => {
+    const root = project('npm run e2e   # e2e');
+    const { ok, results, evidence } = verifyBucket(root, '1', { e2e: true, run: () => emfile });
+    assert.equal(ok, false);
+    assert.equal(results[0].machine, 'EMFILE');
+    assert.match(readFileSync(evidence, 'utf8'), /## e2e: FAILS \(exit 1\): it ran out of a system resource \(EMFILE\)/);
+  });
+
+  it('does not run an ordinary e2e failure again', () => {
+    const root = project('npm run e2e   # e2e');
+    let calls = 0;
+    const run = () => {
+      calls += 1;
+      return { status: 1, stdout: 'expected "Save" to be visible\n' };
+    };
+    const { results } = verifyBucket(root, '1', { e2e: true, run });
+    assert.equal(calls, 1);
+    assert.equal(results[0].machine, undefined);
+  });
+});

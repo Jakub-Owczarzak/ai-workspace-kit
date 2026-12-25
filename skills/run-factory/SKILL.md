@@ -129,7 +129,8 @@ The preflight lists the buckets still to build. For each one:
 3. **Verify yourself, once, with one command.** Run `node scripts/factory-guard.mjs verify --bucket <id>` (add `--e2e` for a
    bucket marked `E2E: yes` when `tests.e2e` is not `off`). It runs the handoff check and the project's lint, type check,
    test and build commands of `AGENTS.md`, prints each exit code, and keeps what really ran in
-   `.claude/factory/evidence/<id>.md`. Do not trust the builder's report and do not run those commands one by one yourself:
+   `.claude/factory/evidence/<id>.md`. With `--e2e`, run it in the background and wait for it to end: the e2e command gets
+   up to 30 minutes, longer than a foreground command of your own. Do not trust the builder's report and do not run those commands one by one yourself:
    a result that is not in the evidence file was not verified. Run the commands on the bucket's "Verify by" line too, when it has one. A command
    that failed at the baseline and fails again is shown as "as before the run" and does not fail the verification. If it
    exits 1, give the real failing output to a new builder run (same handoff path) and verify again, at most 3 times per
