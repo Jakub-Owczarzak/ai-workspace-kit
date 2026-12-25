@@ -1641,6 +1641,16 @@ export function cleanRunFiles(root, { run = spawnSync } = {}) {
     ...['design/sources', 'design/figma-spec.json', '.claude/factory/shots', 'e2e-out'].flatMap(filesUnder),
     ...leftovers.flatMap((name) => filesUnder(`.claude/factory/${name}`)),
   ]);
+  // A bucket's screenshots that were never published (a hook or the network stopped it) are the only copy: they stay.
+  const shotsDir = '.claude/factory/shots';
+  const unpublished = existsSync(join(root, 'scripts', 'e2e-shots.mjs')) && existsSync(join(root, shotsDir))
+    ? readdirSync(join(root, shotsDir))
+        .map((id) => `${shotsDir}/${id}`)
+        .filter((folder) => !existsSync(join(root, folder, '.published')))
+        .flatMap(filesUnder)
+        .filter((path) => /\.png$/i.test(path))
+    : [];
+  for (const path of unpublished) candidates.delete(path);
   let removed = 0;
   const folders = new Set();
   for (const path of candidates) {
@@ -1657,7 +1667,7 @@ export function cleanRunFiles(root, { run = spawnSync } = {}) {
   rmSync(join(root, EXPORTED_IMAGES), { force: true });
   // A leftover folder that held no file at all was not reached by the loop above.
   for (const name of [...leftovers, 'shots']) removeEmptyFolders(join(factoryDir, name));
-  return { removed };
+  return unpublished.length ? { removed, unpublished: unpublished.length } : { removed };
 }
 
 const RUN_LEFTOVER = /^(figma-raw\.json|evidence|other-plan-sources|other-plan-backup.*|prompts|clean|crawl|refs|shots-dark|shots-design|shots-md-.*\.md|pr-body-.*\.md|report\.(stale|recovered)\.md)$/;
@@ -1705,6 +1715,7 @@ export function finishRun(root, { run = spawnSync, env = process.env } = {}) {
   const cleaned = cleanRunFiles(root, { run });
   if (cleaned.kept) return { ok: true, text: `finish: nothing was deleted: ${cleaned.kept}.` };
   const lines = [`finish: deleted ${cleaned.removed} file(s) the run had left on disk.`];
+  if (cleaned.unpublished) lines.push(`finish: warning: kept ${cleaned.unpublished} screenshot(s) in .claude/factory/shots that were never published. Publish them (node scripts/e2e-shots.mjs publish) and run finish again.`);
   const factoryDir = join(root, FACTORY_DIR);
   if (existsSync(factoryDir)) {
     writeFileSync(join(factoryDir, 'finished.json'), `${JSON.stringify({ verified }, null, 2)}\n`);
@@ -1849,6 +1860,8 @@ export function verifyBucket(root, bucket, { e2e = false, run = defaultRun, time
         const target = join(root, FACTORY_DIR, 'shots', safeId(bucket));
         mkdirSync(target, { recursive: true });
         const pngs = readdirSync(outDir).filter((file) => /\.png$/i.test(file));
+        // An earlier attempt's images, and its "published" mark, do not describe this run.
+        for (const file of readdirSync(target)) if (/\.png$|^\.published$/i.test(file)) rmSync(join(target, file), { force: true });
         for (const file of pngs) {
           copyFileSync(join(outDir, file), join(target, file));
           shots += 1;
