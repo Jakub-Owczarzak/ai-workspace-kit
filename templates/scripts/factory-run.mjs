@@ -60,7 +60,8 @@ import { execFile, spawn, spawnSync } from 'node:child_process';
 import { appendFileSync, closeSync, copyFileSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { basename, delimiter, dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { borrowLocalFiles, commitKitUpdate, budgetProblem,budgetWarning, buildReport, bucketE2e, canonicalRoot, cleanCiLog, e2eCommand, handoffPath, handoffProblems, isProtectedBranch, linkAndVerify, planExcerpt, preflight, projectChecks, recordBaseline, setStep, stackSection, whenText, withStackSection, writeEvidence, writeFactoryText, writeReport } from './factory-guard.mjs';
+import { borrowLocalFiles, commitKitUpdate, budgetProblem,budgetWarning, buildReport, bucketE2e, canonicalRoot, cleanCiLog, e2eCommand, handoffPath, handoffProblems, isProtectedBranch, linkAndVerify, planExcerpt, preflight, projectChecks, recordBaseline, setStep, stackSection, whenText, withStackSection, writeEvidence, writeFactoryText, writeReport, capWorkers } from './factory-guard.mjs';
+export { capWorkers };
 import { loadWorkflowConfig } from './workflow-config.mjs';
 import { copiedScreenshots, dedupeShots, designPairs, designWarnings, filesRead, listImages, onlyFilter, parseDesignLine, parseScreenshotsLine, sameInBothThemes, shotHash, verifyReview } from './design-guard.mjs';
 import { SPEC_FILE, connectSources, exportDesignReferences, extraNodesFor, missingDesignNodes, parseImagesLine, parseNodesLine, parseSourcesLine, readSavedSpec, saveSpec, scopeSpec, specSummary, whyNotCovered } from './figma-spec.mjs';
@@ -1750,26 +1751,6 @@ function treeFingerprint(root) {
  * Ends a process and everything it started. Killing only the process itself leaves test runners and preview servers running
  * (round 6). Windows follows the parent links while the process is still alive; elsewhere a worker leads its own process group.
  */
-/**
- * The e2e command with a cap on Playwright's parallel workers (each worker is a browser with about ten processes; without a cap
- * it starts half the machine's cores, next to a build, a database and a model server). Only a `playwright test` command, or an
- * npm script that is one, is touched; a command that already says --workers is left alone.
- */
-export function capWorkers(command, root, workers) {
-  if (!workers || /--workers\b/.test(command)) return command;
-  const run = command.match(/^(npm|pnpm|yarn|bun)\s+(?:run\s+)?([\w:-]+)\s*$/);
-  let script = command;
-  if (run) {
-    try {
-      script = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')).scripts?.[run[2]] ?? '';
-    } catch {
-      script = '';
-    }
-  }
-  if (!/\bplaywright\s+test\b/.test(script)) return command;
-  return `${command}${run?.[1] === 'npm' ? ' --' : ''} --workers=${workers}`;
-}
-
 /** Every worker process that is running, so a dying driver can end their whole trees (Windows leaves them otherwise). */
 const liveWorkers = new Set();
 

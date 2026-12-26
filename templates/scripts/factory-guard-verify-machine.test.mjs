@@ -1,7 +1,7 @@
 // What verify makes of a check that never really ran: a command missing at the baseline, or a machine that ran out of
 // something. Run: node --test factory-guard-verify-machine.test.mjs
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, it } from 'node:test';
@@ -48,9 +48,37 @@ describe('the time a check gets', () => {
       return command === 'npm test' ? { status: 0 } : { status: null, error: { code: 'ETIMEDOUT' } };
     };
     const { ok, evidence } = verifyBucket(root, '1', { e2e: true, run });
-    assert.deepEqual(limits, { 'npm test': 600000, 'npm run e2e': 1800000 });
+    assert.deepEqual(limits, { 'npm test': 600000, 'npm run e2e': 3600000 });
     assert.equal(ok, false);
-    assert.match(readFileSync(evidence, 'utf8'), /## e2e: FAILS \(exit 1\): stopped at the time limit of 30 minutes, before it finished/);
+    assert.match(readFileSync(evidence, 'utf8'), /## e2e: FAILS \(exit 1\): stopped at the time limit of 60 minutes, before it finished/);
+  });
+});
+
+describe('the browser workers of the e2e command', () => {
+  function ran(freeGigabytes, settings) {
+    const root = project('npm run e2e   # e2e');
+    writeFileSync(join(root, 'package.json'), JSON.stringify({ scripts: { e2e: 'playwright test' } }));
+    if (settings) {
+      mkdirSync(join(root, '.claude'));
+      writeFileSync(join(root, '.claude', 'orchestrator.json'), JSON.stringify(settings));
+    }
+    const commands = [];
+    const run = (command) => {
+      commands.push(command);
+      return { status: 0 };
+    };
+    verifyBucket(root, '1', { e2e: true, run, freeBytes: freeGigabytes * 2 ** 30 });
+    return commands.at(-1);
+  }
+
+  it('follow the free memory, from 2 to 8', () => {
+    for (const [free, workers] of [[0.5, 2], [3.4, 3], [20, 8]]) {
+      assert.equal(ran(free), `npm run e2e -- --workers=${workers}`);
+    }
+  });
+
+  it('are the number the project sets', () => {
+    assert.equal(ran(20, { limits: { e2eWorkers: 4 } }), 'npm run e2e -- --workers=4');
   });
 });
 
