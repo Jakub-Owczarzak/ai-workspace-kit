@@ -5,7 +5,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, it } from 'node:test';
-import { failedAtBaseline, recordBaseline, verifyBucket } from './factory-guard.mjs';
+import { failedAtBaseline, missingProgram, recordBaseline, verifyBucket } from './factory-guard.mjs';
 
 const folders = [];
 afterEach(() => {
@@ -36,6 +36,24 @@ describe('a command that was missing at the baseline', () => {
     const { ok, results } = verifyBucket(root, '1', { run });
     assert.equal(results[0].preExisting, false);
     assert.equal(ok, false);
+  });
+});
+
+describe('a program the shell cannot find', () => {
+  it('is named as a setup problem, not only as a failed check', () => {
+    for (const stderr of ["'pnpm' is not recognized as an internal or external command,\n", 'bash: line 1: pnpm: command not found\n', 'sh: 1: pnpm: not found\n']) {
+      const root = project('pnpm lint   # lint');
+      const { ok, results, evidence } = verifyBucket(root, '1', { run: () => ({ status: 1, stderr }) });
+      assert.equal(ok, false);
+      assert.equal(results[0].missing, 'pnpm');
+      assert.match(readFileSync(evidence, 'utf8'), /the program `pnpm` was not found, so the check never ran/);
+    }
+  });
+
+  it('is not claimed for another program the check calls, or for a script path', () => {
+    assert.equal(missingProgram('pnpm lint', 1, "'eslint' is not recognized as an internal or external command\n"), null);
+    assert.equal(missingProgram('./check.sh', 127, './check.sh: not found\n'), null);
+    assert.equal(missingProgram('pnpm test', 1, 'file pnpm-lock.yaml: not found\n'), null);
   });
 });
 
