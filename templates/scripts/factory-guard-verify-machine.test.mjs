@@ -66,9 +66,9 @@ describe('the time a check gets', () => {
       return command === 'npm test' ? { status: 0 } : { status: null, error: { code: 'ETIMEDOUT' } };
     };
     const { ok, evidence } = verifyBucket(root, '1', { e2e: true, run });
-    assert.deepEqual(limits, { 'npm test': 600000, 'npm run e2e': 3600000 });
+    assert.deepEqual(limits, { 'npm test': 600000, 'npm run e2e': 7200000 });
     assert.equal(ok, false);
-    assert.match(readFileSync(evidence, 'utf8'), /## e2e: FAILS \(exit 1\): stopped at the time limit of 60 minutes, before it finished/);
+    assert.match(readFileSync(evidence, 'utf8'), /## e2e: FAILS \(exit 1\): stopped at the time limit of 120 minutes, before it finished/);
   });
 });
 
@@ -89,8 +89,8 @@ describe('the browser workers of the e2e command', () => {
     return commands.at(-1);
   }
 
-  it('follow the free memory, from 2 to 8', () => {
-    for (const [free, workers] of [[0.5, 2], [3.4, 3], [20, 8]]) {
+  it('fit the free memory, from 2 to 8', () => {
+    for (const [free, workers] of [[0.5, 2], [4.2, 3], [5.5, 4], [20, 8]]) {
       assert.equal(ran(free), `npm run e2e -- --workers=${workers}`);
     }
   });

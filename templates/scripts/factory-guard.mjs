@@ -1836,15 +1836,20 @@ export function capWorkers(command, root, workers) {
   return `${command}${run?.[1] === 'npm' ? ' --' : ''} --workers=${workers}`;
 }
 
-/** `limits.e2eWorkers` of .claude/orchestrator.json; without it, one worker for each free gigabyte, from 2 to 8. */
+/** `limits.e2eWorkers` of .claude/orchestrator.json; without it, fitted to the free memory. */
 function e2eWorkerCap(root, freeBytes) {
   try {
     const set = JSON.parse(readFileSync(join(root, '.claude', 'orchestrator.json'), 'utf8')).limits?.e2eWorkers;
-    if (set !== undefined) return set;
+    if (set !== undefined && set !== null) return set;
   } catch {
     // No settings file: decide from the memory.
   }
-  return Math.min(8, Math.max(2, Math.floor(freeBytes / 2 ** 30)));
+  return workersForMemory(freeBytes);
+}
+
+/** One browser worker for each free gigabyte, less one kept for the build and the test server: from 2 to 8. */
+export function workersForMemory(freeBytes) {
+  return Math.min(8, Math.max(2, Math.floor(freeBytes / 2 ** 30) - 1));
 }
 
 /**
@@ -1854,7 +1859,7 @@ function e2eWorkerCap(root, freeBytes) {
  * verified can be checked against what really ran. After a passing e2e run the screenshots of e2e-out/ are copied to
  * .claude/factory/shots/<id>/ (the old ones were removed before the run, so a stale picture cannot pass for a new one).
  */
-export function verifyBucket(root, bucket, { e2e = false, run = defaultRun, timeoutMs = 600000, e2eTimeoutMs = 3600000, freeBytes = freemem() } = {}) {
+export function verifyBucket(root, bucket, { e2e = false, run = defaultRun, timeoutMs = 600000, e2eTimeoutMs = 7200000, freeBytes = freemem() } = {}) {
   let agents = '';
   try {
     agents = readFileSync(join(root, 'AGENTS.md'), 'utf8');

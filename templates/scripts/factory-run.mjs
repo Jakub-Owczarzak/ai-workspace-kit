@@ -60,7 +60,7 @@ import { execFile, spawn, spawnSync } from 'node:child_process';
 import { appendFileSync, closeSync, copyFileSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { basename, delimiter, dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { borrowLocalFiles, commitKitUpdate, budgetProblem,budgetWarning, buildReport, bucketE2e, canonicalRoot, cleanCiLog, e2eCommand, handoffPath, handoffProblems, isProtectedBranch, linkAndVerify, planExcerpt, preflight, projectChecks, recordBaseline, setStep, stackSection, whenText, withStackSection, writeEvidence, writeFactoryText, writeReport, capWorkers } from './factory-guard.mjs';
+import { borrowLocalFiles, commitKitUpdate, budgetProblem,budgetWarning, buildReport, bucketE2e, canonicalRoot, cleanCiLog, e2eCommand, handoffPath, handoffProblems, isProtectedBranch, linkAndVerify, planExcerpt, preflight, projectChecks, recordBaseline, setStep, stackSection, whenText, withStackSection, writeEvidence, writeFactoryText, writeReport, capWorkers, workersForMemory } from './factory-guard.mjs';
 export { capWorkers };
 import { loadWorkflowConfig } from './workflow-config.mjs';
 import { copiedScreenshots, dedupeShots, designPairs, designWarnings, filesRead, listImages, onlyFilter, parseDesignLine, parseScreenshotsLine, sameInBothThemes, shotHash, verifyReview } from './design-guard.mjs';
@@ -618,7 +618,7 @@ export const scopeDesignShots =({ shots, only = [], dirs = [], refs = [] }) => {
 };
 export const reviewPairsPerCall =(orchestrator) => orchestrator.limits.reviewPairsPerCall ?? REVIEW_PAIRS_PER_CALL[orchestrator.workers?.reviewer?.side] ?? REVIEW_PAIRS_PER_CALL.paid;
 const AUDIT_LINES = 12; // plan audit warnings printed at the start of a run; the report file holds all of them
-const DEFAULT_LIMITS = { maxPromptTokens: null, maxAttempts: 2, maxOutputChars: 200000, checkTimeoutSeconds: 600, e2eTimeoutSeconds: 1200, reviewPairsPerCall: null, maxBucketSteps: null, crawlTimeoutSeconds: 2700, e2eWorkers: 2, handoffQuietSeconds: 300 };
+const DEFAULT_LIMITS = { maxPromptTokens: null, maxAttempts: 2, maxOutputChars: 200000, checkTimeoutSeconds: 600, e2eTimeoutSeconds: 7200, reviewPairsPerCall: null, maxBucketSteps: null, crawlTimeoutSeconds: 2700, e2eWorkers: null, handoffQuietSeconds: 300 };
 const E2E_OUT = 'e2e-out';
 
 function savedBaseline(root) {
@@ -2358,7 +2358,7 @@ async function run({ root, env, out, pushApproved, sourcesOnly = false, ghComman
   for (const note of pre.notes ?? []) out(`note: ${note}`);
   // A run that fills the memory is stopped by the system without a word (three times in one day, during the browser tests).
   const freeGb = freemem() / 1024 ** 3;
-  if (freeGb < 6) out(`warning: only ${freeGb.toFixed(1)} GB of memory is free. The browser tests, the build and a model server together need more; close browsers and other programs, or stop the local database and model if nothing needs them. The tests run with ${orchestrator.limits.e2eWorkers} browser worker(s) (limits.e2eWorkers in .claude/orchestrator.json).`);
+  if (freeGb < 6) out(`warning: only ${freeGb.toFixed(1)} GB of memory is free. The browser tests, the build and a model server together need more; close browsers and other programs, or stop the local database and model if nothing needs them. The tests run with ${orchestrator.limits.e2eWorkers ?? workersForMemory(freemem())} browser worker(s), fitted to the free memory unless limits.e2eWorkers in .claude/orchestrator.json sets a number.`);
   // What the tests need running (a database, say) is started before the first check, on every start.
   const serviceProblem = startServices({ root, agentsText, env, out });
   if (serviceProblem) return { status: 'not-ready', problems: [serviceProblem] };
@@ -4044,7 +4044,7 @@ async function assess({ verifyCommands, root, handoff, agentsText, env = {}, bas
     if (!command) return finish({ kind: 'halt', reason: 'the bucket says E2E: yes and tests.e2e is on, but AGENTS.md names no e2e command (a command line ending in `# e2e`).', details: '' });
     const outDir = join(root, E2E_OUT);
     if (existsSync(outDir)) for (const file of readdirSync(outDir)) if (/\.png$/i.test(file)) rmSync(join(outDir, file), { force: true });
-    const { exit, output, note, log } = await check('e2e', capWorkers(command, root, limits.e2eWorkers), limits.e2eTimeoutSeconds);
+    const { exit, output, note, log } = await check('e2e', capWorkers(command, root, limits.e2eWorkers ?? workersForMemory(freemem())), limits.e2eTimeoutSeconds);
     ran.push({ name: 'e2e', command, exit, tail: tailOf(output), preExisting: false });
     if (exit !== 0) {
       const missing = missingPlatform(output);
