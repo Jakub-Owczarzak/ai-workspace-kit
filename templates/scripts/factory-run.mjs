@@ -67,7 +67,7 @@ import { copiedScreenshots, dedupeShots, designPairs, designWarnings, filesRead,
 import { SPEC_FILE, connectSources, exportDesignReferences, extraNodesFor, missingDesignNodes, parseImagesLine, parseNodesLine, parseSourcesLine, readSavedSpec, saveSpec, scopeSpec, specSummary, whyNotCovered } from './figma-spec.mjs';
 import { completePlan } from './plan-complete.mjs';
 import { freemem, tmpdir } from 'node:os';
-import { cleanRunFiles, failedAtBaseline, parseBucketMap as bucketRows, serviceCommands, unmarkedServiceLine } from './factory-guard.mjs';
+import { cleanRunFiles, failedAtBaseline, missingProgram, parseBucketMap as bucketRows, serviceCommands, unmarkedServiceLine } from './factory-guard.mjs';
 import { readdirSync as listEntries, renameSync as moveEntry } from 'node:fs';
 import { REPORT_FILE as AUDIT_FILE, auditPlan, runPlanAudit } from './plan-audit.mjs';
 import { coverage, formatSweep, withSweepSection } from './final-sweep.mjs';
@@ -4002,7 +4002,10 @@ async function assess({ verifyCommands, root, handoff, agentsText, env = {}, bas
         out(`Bucket ${id}: ${name} is flaky: it failed (exit ${first.exit}) and passed on a second run.`);
       }
     }
-    ran.push({ name, command, exit, tail: tailOf(output), preExisting: exit !== 0 && before !== 0, flaky });
+    const missing = missingProgram(command, exit, output);
+    ran.push({ name, command, exit, tail: tailOf(output), preExisting: exit !== 0 && before !== 0 && !missing, flaky, ...(missing ? { missing } : {}) });
+    // A program the shell cannot find is no work for a fixer: the run stops before a round is spent.
+    if (missing) return finish({ kind: 'halt', reason: `the program \`${missing}\` was not found, so \`${command}\` never ran. Put it on PATH and start the run again.`, details: tailOf(output) });
     if (exit !== 0 && before === 0) failing.push({ command, exit, output, note, log });
   }
   // The commands of the bucket's "Verify by" line (the rest of that line is the reviewer's checklist). A command the script
