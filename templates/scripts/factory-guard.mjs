@@ -65,6 +65,7 @@
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { appendFileSync, copyFileSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { freemem } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { loadWorkflowConfig } from './workflow-config.mjs';
@@ -1816,13 +1817,44 @@ function openGaps(root) {
 const safeId = (id) => String(id).replace(/[^\w.-]+/g, '-');
 
 /**
+ * The e2e command with a cap on Playwright's parallel workers (each worker is a browser with about ten processes; without a cap
+ * it starts half the machine's cores, next to a build, a database and a model server). Only a `playwright test` command, or an
+ * npm script that is one, is touched; a command that already says --workers is left alone.
+ */
+export function capWorkers(command, root, workers) {
+  if (!workers || /--workers\b/.test(command)) return command;
+  const run = command.match(/^(npm|pnpm|yarn|bun)\s+(?:run\s+)?([\w:-]+)\s*$/);
+  let script = command;
+  if (run) {
+    try {
+      script = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')).scripts?.[run[2]] ?? '';
+    } catch {
+      script = '';
+    }
+  }
+  if (!/\bplaywright\s+test\b/.test(script)) return command;
+  return `${command}${run?.[1] === 'npm' ? ' --' : ''} --workers=${workers}`;
+}
+
+/** `limits.e2eWorkers` of .claude/orchestrator.json; without it, one worker for each free gigabyte, from 2 to 8. */
+function e2eWorkerCap(root, freeBytes) {
+  try {
+    const set = JSON.parse(readFileSync(join(root, '.claude', 'orchestrator.json'), 'utf8')).limits?.e2eWorkers;
+    if (set !== undefined) return set;
+  } catch {
+    // No settings file: decide from the memory.
+  }
+  return Math.min(8, Math.max(2, Math.floor(freeBytes / 2 ** 30)));
+}
+
+/**
  * The verification of one bucket in one call: the handoff check, every project command of AGENTS.md (lint, type check, test,
  * build) and, with `e2e`, the e2e command. A command that failed at the baseline and fails again is pre-existing and does not
  * fail the verification. The result is kept as evidence in .claude/factory/evidence/<id>.md, so a claim that a bucket was
  * verified can be checked against what really ran. After a passing e2e run the screenshots of e2e-out/ are copied to
  * .claude/factory/shots/<id>/ (the old ones were removed before the run, so a stale picture cannot pass for a new one).
  */
-export function verifyBucket(root, bucket, { e2e = false, run = defaultRun, timeoutMs = 600000, e2eTimeoutMs = 1800000 } = {}) {
+export function verifyBucket(root, bucket, { e2e = false, run = defaultRun, timeoutMs = 600000, e2eTimeoutMs = 3600000, freeBytes = freemem() } = {}) {
   let agents = '';
   try {
     agents = readFileSync(join(root, 'AGENTS.md'), 'utf8');
@@ -1875,7 +1907,7 @@ export function verifyBucket(root, bucket, { e2e = false, run = defaultRun, time
     } else {
       const runE2e = () => {
         if (existsSync(outDir)) for (const file of readdirSync(outDir)) if (/\.png$/i.test(file)) rmSync(join(outDir, file), { force: true });
-        return record('e2e', command, e2eTimeoutMs);
+        return record('e2e', capWorkers(command, root, e2eWorkerCap(root, freeBytes)), e2eTimeoutMs);
       };
       let result = runE2e();
       // A test server that died with the machine (too many open files) says nothing about the code: run it once more.
