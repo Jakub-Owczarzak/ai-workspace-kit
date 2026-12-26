@@ -510,6 +510,19 @@ function machineError(exit, output) {
 }
 
 /**
+ * The program a command starts with, when the shell could not find it (`pnpm` missing from PATH): the check never ran, so
+ * no change to the code can fix it. A path (`./scripts/x.sh`) is left out: that file may be one the work has to add.
+ */
+export function missingProgram(command, exit, output) {
+  if (exit === 0 || output.trimEnd().split(/\r?\n/).length > 20) return null;
+  const program = command.trim().replace(/^(\w+=\S*\s+)+/, '').split(/\s+/)[0];
+  if (!/^[\w.-]+$/.test(program)) return null;
+  const name = program.replace(/\./g, '\\.');
+  const found = new RegExp(`'${name}' is not recognized as an internal or external command|(^|: )${name}: (command )?not found`, 'im');
+  return found.test(output) ? program : null;
+}
+
+/**
  * Run the project's checks once, before anything is built, and write what happened to
  * `.claude/factory/baseline.json`: `{ commands: { <name>: { command, exit, tail, cannotRun? } } }`. A check that already
  * fails at the start is "pre-existing": it is named in every PR and is not this run's to fix unless the plan says so; a
@@ -1836,8 +1849,9 @@ export function verifyBucket(root, bucket, { e2e = false, run = defaultRun, time
     const output = `${result.stdout ?? ''}${result.stderr ?? ''}`.trimEnd();
     const exit = result.status ?? 1;
     const machine = machineError(exit, output);
-    const preExisting = exit !== 0 && !machine && failedAtBaseline(baseline[name]);
-    return { name, command, exit, tail: output.split(/\r?\n/).slice(-12).join('\n').slice(-1500), preExisting, ...(machine ? { machine } : {}), ...(timedOut ? { timedOut } : {}) };
+    const missing = missingProgram(command, exit, output);
+    const preExisting = exit !== 0 && !machine && !missing && failedAtBaseline(baseline[name]);
+    return { name, command, exit, tail: output.split(/\r?\n/).slice(-12).join('\n').slice(-1500), preExisting, ...(machine ? { machine } : {}), ...(missing ? { missing } : {}), ...(timedOut ? { timedOut } : {}) };
   };
   // What the tests need running (a database) is started first, as the script driver does: starting is safe to repeat, and a
   // stack a worker stopped would otherwise fail the checks for a reason that has nothing to do with the code.
@@ -1908,7 +1922,7 @@ export function writeEvidence(root, bucket, { handoff = [], results = [], source
     `Handoff: ${handoff.length ? handoff.join(' ') : 'complete and done'}`,
     ...(sourceProblems.length ? ['', `Design sources: ${sourceProblems.join(' ')}`] : []),
     '',
-    ...results.flatMap((result) => [`## ${result.name}: ${result.flaky ? `FLAKY: failed (exit ${result.flaky.exit}), then passed on a second run` : result.exit === 0 ? 'passes' : result.preExisting ? `fails (exit ${result.exit}), as it did before the run` : `FAILS (exit ${result.exit}${result.retried ? ', tried twice' : ''})${result.machine ? `: it ran out of a system resource (${result.machine}) before it could judge the code; find what uses it up (the machine, or what the check serves or watches), then verify again` : ''}${result.timedOut ? `: stopped at the time limit of ${result.timedOut} minutes, before it finished` : ''}`}`, '', `Command: \`${result.command}\``, '', '```', result.tail, '```', '', ...(result.flaky ? ['The failed first run:', '', '```', result.flaky.tail, '```', ''] : [])]),
+    ...results.flatMap((result) => [`## ${result.name}: ${result.flaky ? `FLAKY: failed (exit ${result.flaky.exit}), then passed on a second run` : result.exit === 0 ? 'passes' : result.preExisting ? `fails (exit ${result.exit}), as it did before the run` : `FAILS (exit ${result.exit}${result.retried ? ', tried twice' : ''})${result.machine ? `: it ran out of a system resource (${result.machine}) before it could judge the code; find what uses it up (the machine, or what the check serves or watches), then verify again` : ''}${result.missing ? `: the program \`${result.missing}\` was not found, so the check never ran. This is the setup of this shell, not the code: do not give it to a builder; put \`${result.missing}\` on PATH, then verify again` : ''}${result.timedOut ? `: stopped at the time limit of ${result.timedOut} minutes, before it finished` : ''}`}`, '', `Command: \`${result.command}\``, '', '```', result.tail, '```', '', ...(result.flaky ? ['The failed first run:', '', '```', result.flaky.tail, '```', ''] : [])]),
     ...(e2e ? [`Screenshots copied to .claude/factory/shots/${safeId(bucket)}/: ${shots}`, ''] : []),
   ].join('\n');
   try {
