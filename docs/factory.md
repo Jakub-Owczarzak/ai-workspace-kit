@@ -328,8 +328,9 @@ backticks on a bucket's "Verify by" line (optional) run like the checks, and the
 `PLAN.md` is read again before every check, so a command added during the run is run too. With
 `tests.e2e` on, an `E2E: yes` bucket gets the e2e command from AGENTS.md after the checks pass; its screenshots are kept in
 `.claude/factory/shots/<bucket>/` for the reviewer, and a missing browser, emulator or device stops the run with its name.
-A Playwright e2e command runs with `--workers=2` (`limits.e2eWorkers`; each worker is a browser of about ten processes, and
-without a cap Playwright starts half the machine's cores). A run that ends (closed window, Ctrl+C, a crash) also ends the
+A Playwright e2e command runs with `--workers` fitted to the free memory: one for each free gigabyte less one, from 2 to 8
+(`limits.e2eWorkers` sets a number instead; each worker is a browser of about ten processes, and without a cap Playwright
+starts half the machine's cores). A command that already says `--workers` keeps its own. A run that ends (closed window, Ctrl+C, a crash) also ends the
 test processes it started, and a start with less than 6 GB of free memory says so.
 A review finding in code the bucket did not change is listed for you, not fixed. A worker that commits or switches
 branches, or a fix that leaves a failure exactly as it was, stops the run. Each run ends with a short summary in
@@ -358,7 +359,7 @@ calls. Without one the worker's `timeoutSeconds` applies, raised to at most twic
 buckets came close to it (one finished build is enough). A builder that ran out of time after it had changed files gets one
 more try on top of `limits.maxAttempts`, because it was working, not stuck. The next builder or fixer after a time-out is told
 how long the last one ran, what it did last and where its log is. Each check has its own limit (`limits.checkTimeoutSeconds`, default 600; `limits.e2eTimeoutSeconds`,
-default 1200) and leaves its whole output in `.claude/factory/logs/<bucket>-check-<name>.log`. After two time-outs of a
+default 7200) and leaves its whole output in `.claude/factory/logs/<bucket>-check-<name>.log`. After two time-outs of a
 bucket the supervisor is asked for the cause and a split. The preflight warns about a pending bucket with far more numbered
 steps and design nodes than any finished one.
 
