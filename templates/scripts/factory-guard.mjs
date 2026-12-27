@@ -499,6 +499,19 @@ const NOT_FOUND_EXITS = [127, 9009];
 // Out of file handles, memory or disk: the check did not get far enough to say anything.
 const MACHINE_ERRORS = /\b(EMFILE|ENFILE|ENOMEM|ENOSPC)\b|(JavaScript heap out of memory)/;
 
+/**
+ * Whether AGENTS.md marks this check as expected to fail for now (`npm run check:x   # expected to fail until ...`).
+ * The marked line holds the check's own command, or ends with its script name.
+ */
+export function expectedToFail(agentsText, { name, command }) {
+  let inFence = false;
+  return String(agentsText ?? '').split(/\r?\n/).some((line) => {
+    if (/^\s*```/.test(line)) inFence = !inFence;
+    const match = inFence ? line.match(/^\s*(\S.*?)\s+#.*\bexpected to fail\b/i) : null;
+    return Boolean(match) && (match[1] === command || match[1].split(/\s+/).pop() === name);
+  });
+}
+
 /** Only a check that really ran and failed at the baseline excuses a failure now (`saved` is its baseline.json entry). */
 export function failedAtBaseline(saved) {
   return saved !== undefined && saved.exit !== 0 && !saved.cannotRun && !saved.machine;
@@ -1893,8 +1906,9 @@ export function verifyBucket(root, bucket, { e2e = false, run = defaultRun, time
     const exit = result.status ?? 1;
     const machine = machineError(exit, output);
     const missing = missingProgram(command, exit, output);
-    const preExisting = exit !== 0 && !machine && !missing && failedAtBaseline(baseline[name]);
-    return { name, command, exit, tail: output.split(/\r?\n/).slice(-12).join('\n').slice(-1500), preExisting, ...(machine ? { machine } : {}), ...(missing ? { missing } : {}), ...(timedOut ? { timedOut } : {}) };
+    const expected = exit !== 0 && !machine && !missing && !timedOut && expectedToFail(agents, { name, command });
+    const preExisting = expected || (exit !== 0 && !machine && !missing && failedAtBaseline(baseline[name]));
+    return { name, command, exit, tail: output.split(/\r?\n/).slice(-12).join('\n').slice(-1500), preExisting, ...(expected ? { expected } : {}),...(machine ? { machine } : {}), ...(missing ? { missing } : {}), ...(timedOut ? { timedOut } : {}) };
   };
   // What the tests need running (a database) is started first, as the script driver does: starting is safe to repeat, and a
   // stack a worker stopped would otherwise fail the checks for a reason that has nothing to do with the code.
@@ -1965,7 +1979,7 @@ export function writeEvidence(root, bucket, { handoff = [], results = [], source
     `Handoff: ${handoff.length ? handoff.join(' ') : 'complete and done'}`,
     ...(sourceProblems.length ? ['', `Design sources: ${sourceProblems.join(' ')}`] : []),
     '',
-    ...results.flatMap((result) => [`## ${result.name}: ${result.flaky ? `FLAKY: failed (exit ${result.flaky.exit}), then passed on a second run` : result.exit === 0 ? 'passes' : result.preExisting ? `fails (exit ${result.exit}), as it did before the run` : `FAILS (exit ${result.exit}${result.retried ? ', tried twice' : ''})${result.machine ? `: it ran out of a system resource (${result.machine}) before it could judge the code; find what uses it up (the machine, or what the check serves or watches), then verify again` : ''}${result.missing ? `: the program \`${result.missing}\` was not found, so the check never ran. This is the setup of this shell, not the code: do not give it to a builder; put \`${result.missing}\` on PATH, then verify again` : ''}${result.timedOut ? `: stopped at the time limit of ${result.timedOut} minutes, before it finished` : ''}`}`, '', `Command: \`${result.command}\``, '', '```', result.tail, '```', '', ...(result.flaky ? ['The failed first run:', '', '```', result.flaky.tail, '```', ''] : [])]),
+    ...results.flatMap((result) => [`## ${result.name}: ${result.flaky ? `FLAKY: failed (exit ${result.flaky.exit}), then passed on a second run` : result.exit === 0 ? 'passes' : result.expected ? `fails (exit ${result.exit}), as AGENTS.md expects for now` : result.preExisting ? `fails (exit ${result.exit}), as it did before the run` :`FAILS (exit ${result.exit}${result.retried ? ', tried twice' : ''})${result.machine ? `: it ran out of a system resource (${result.machine}) before it could judge the code; find what uses it up (the machine, or what the check serves or watches), then verify again` : ''}${result.missing ? `: the program \`${result.missing}\` was not found, so the check never ran. This is the setup of this shell, not the code: do not give it to a builder; put \`${result.missing}\` on PATH, then verify again` : ''}${result.timedOut ? `: stopped at the time limit of ${result.timedOut} minutes, before it finished` : ''}`}`, '', `Command: \`${result.command}\``, '', '```', result.tail, '```', '', ...(result.flaky ? ['The failed first run:', '', '```', result.flaky.tail, '```', ''] : [])]),
     ...(e2e ? [`Screenshots copied to .claude/factory/shots/${safeId(bucket)}/: ${shots}`, ''] : []),
   ].join('\n');
   try {
@@ -2279,7 +2293,7 @@ async function main(argv) {
         // No stop report, or a program holds it open: the check runs either way.
       }
       const result = verifyBucket(options.root, options.bucket, { e2e: options.e2e === true });
-      for (const check of result.results) console.log(`${check.name}: ${check.flaky ? 'passes on a second run (FLAKY)' : check.exit === 0 ? 'passes' :check.preExisting ? `FAILS (exit ${check.exit}), as before the run` : `FAILS (exit ${check.exit})`}  [${check.command}]`);
+      for (const check of result.results) console.log(`${check.name}: ${check.flaky ? 'passes on a second run (FLAKY)' : check.exit === 0 ? 'passes' :check.expected ? `FAILS (exit ${check.exit}), as AGENTS.md expects` : check.preExisting ? `FAILS (exit ${check.exit}), as before the run` : `FAILS (exit ${check.exit})`}  [${check.command}]`);
       console.log(result.handoffProblems.length ? result.handoffProblems.map((problem) => `handoff: ${problem}`).join('\n') : 'handoff: complete and done');
       for (const problem of result.sourceProblems) console.log(`sources: ${problem}`);
       if (result.shots !== null) console.log(`screenshots: ${result.shots} copied to .claude/factory/shots/${String(options.bucket).replace(/[^\w.-]+/g, '-')}/`);
