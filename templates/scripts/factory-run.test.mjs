@@ -325,6 +325,25 @@ describe('reporting', () => {
     assert.doesNotMatch(git(project.root, 'show', '--name-only', '--format=', 'HEAD'), /build\.out/, 'not committed');
     assert.match(readFileSync(join(project.root, '.claude', 'factory', 'summary.md'), 'utf8'), /Untracked before the run and not committed: build\.out/);
   });
+
+  it('keeps a file that appeared between two starts, with no bucket in progress, out of the next bucket', async () => {
+    const project = makeProject({ names: ['Alpha', 'Beta'] });
+    const planPath = join(project.root, 'PLAN.md');
+    const full = readFileSync(planPath, 'utf8');
+    const row = '| 2 | Beta | Beta file | todo |\n';
+    const second = full.indexOf('**Bucket 2:');
+    writeFileSync(planPath, full.slice(0, second).replace(row, ''));
+    git(project.root, 'commit', '-q', '-a', '--amend', '--no-edit');
+    assert.equal((await project.run()).status, 'done', project.output.join('\n'));
+    writeFileSync(join(project.root, 'old-plan.md'), 'kept by the owner\n');
+    const added = readFileSync(planPath, 'utf8').replace('\n## Current bucket', `${row}\n## Current bucket`);
+    writeFileSync(planPath, `${added}\n${full.slice(second)}`);
+    const result = await project.run();
+    assert.equal(result.status, 'done', project.output.join('\n'));
+    assert.equal(git(project.root, 'log', '--format=%s', '-1'), 'Beta (factory bucket 2)');
+    assert.doesNotMatch(git(project.root, 'show', '--name-only', '--format=', 'HEAD'), /old-plan\.md/, 'not committed');
+    assert.match(readFileSync(join(project.root, '.claude', 'factory', 'summary.md'), 'utf8'), /Untracked before the run and not committed: old-plan\.md/);
+  });
 });
 
 describe('Verify by and the end-to-end test', () => {
