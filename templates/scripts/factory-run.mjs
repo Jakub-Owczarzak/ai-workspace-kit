@@ -67,7 +67,7 @@ import { copiedScreenshots, dedupeShots, designPairs, designWarnings, filesRead,
 import { SPEC_FILE, connectSources, exportDesignReferences, extraNodesFor, missingDesignNodes, parseImagesLine, parseNodesLine, parseSourcesLine, readSavedSpec, saveSpec, scopeSpec, specSummary, whyNotCovered } from './figma-spec.mjs';
 import { completePlan } from './plan-complete.mjs';
 import { freemem, tmpdir } from 'node:os';
-import { cleanRunFiles, failedAtBaseline, missingProgram, parseBucketMap as bucketRows, serviceCommands, unmarkedServiceLine } from './factory-guard.mjs';
+import { cleanRunFiles, failedAtBaseline, expectedToFail, missingProgram, parseBucketMap as bucketRows, serviceCommands, unmarkedServiceLine } from './factory-guard.mjs';
 import { readdirSync as listEntries, renameSync as moveEntry } from 'node:fs';
 import { REPORT_FILE as AUDIT_FILE, auditPlan, runPlanAudit } from './plan-audit.mjs';
 import { coverage, formatSweep, withSweepSection } from './final-sweep.mjs';
@@ -3998,7 +3998,7 @@ async function assess({ verifyCommands, root, handoff, agentsText, env = {}, bas
   }
   for (const { name, command } of checks) {
     let { exit, output, note, log } = await check(name, command);
-    const before = failedAtBaseline(baseline?.commands?.[name]) ? 1 : 0;
+    const before = expectedToFail(agentsText, { name, command }) || failedAtBaseline(baseline?.commands?.[name]) ? 1 : 0;
     // A test that fails once is run again, as `factory-guard.mjs verify` does: passing then makes it flaky, not broken.
     let flaky;
     if (exit !== 0 && before === 0 && /test/i.test(name)) {

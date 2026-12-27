@@ -29,7 +29,9 @@
 <e2e>           # e2e (end-to-end tests, only if the project uses them; see the e2e-tests skill)
 <build>         # build
 ```
-Run lint, type check and tests before declaring any task done.
+Run lint, type check and tests before declaring any task done. A check that cannot pass yet for a known reason gets
+`expected to fail until <what>` in its line's comment: the factory still runs it but does not count the failure.
+Remove the words once it should pass.
 
 **Architecture** (folder → responsibility)
 - `<folder>/`: <what lives here and what must not>
