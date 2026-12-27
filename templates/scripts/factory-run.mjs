@@ -1853,9 +1853,9 @@ function lastActions(output) {
 /** Starts one worker as a fresh process (no shell, unless a command line is given) and waits for it, with a time limit. Never throws. */
 // What a worker starts can outlive it: a server it ran in the background keeps the call open until the time limit (a local
 // builder left `supabase functions serve` running and the run waited an hour), or keeps its port and memory afterwards. The
-// run notes a call's processes while it works and ends the ones still there when it is over. Docker and the model server are
-// shared with the user and the next step, so they stay.
-const KEEP_RUNNING = /docker|wsl|vmmem|llama-server/i;
+// run notes a call's processes while it works and ends the ones still there when it is over. Docker, the model server, the
+// Android device bridge and the browser extension's host are shared with the user and the next step, so they stay.
+const KEEP_RUNNING = /docker|wsl|vmmem|llama-server|^adb(\.exe)?$|chrome-native-host/i;
 
 /**
  * Every process of this machine as { pid, parent, born (ms), name }; null when they cannot be listed, also on a second try
@@ -1878,7 +1878,7 @@ export function processTable(exec = execFile, tries = 2) {
 }
 
 /** Adds to `seen` (pid -> process) everything the worker, or a process already seen, has started since the call began. */
-function noteStarted(table, rootPid, seen, since) {
+export function noteStarted(table, rootPid, seen, since) {
   const parents = new Set([rootPid, ...seen.keys()]);
   for (let grew = true; grew; ) {
     grew = false;
