@@ -2381,6 +2381,13 @@ async function run({ root, env, out, pushApproved, sourcesOnly = false, ghComman
     // The last start stopped on a command that does not exist: try again, it may be there now.
     recordBaseline(root);
   }
+  // With no bucket half way, a file that appeared since the first start is not a bucket's work either.
+  // The factory's own files (design exports, review records) are, so they are left in.
+  if (state.untrackedAtStart && !inProgress.length) {
+    const appeared = git(root, ['ls-files', '--others', '--exclude-standard']).stdout.split(/\r?\n/)
+      .filter((file) => file && !/^(design|\.claude)\//.test(file) && !state.untrackedAtStart.includes(file));
+    state.untrackedAtStart.push(...appeared);
+  }
   const conventions = projectConventions(root);
   out(conventions.sections.length
     ? `note: project conventions are taken from ${conventions.sections.map((section) => section.file).join(', ')}.`
