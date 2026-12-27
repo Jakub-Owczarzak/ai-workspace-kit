@@ -132,6 +132,20 @@ describe('commit-kit-update', () => {
     });
   });
 
+  it('commits the kit update beside uncommitted work of a bucket, staged or not', () => {
+    updated((root, git, write) => {
+      write('app.js', 'work\n');
+      git('add', 'app.js');
+      git('commit', '--quiet', '-m', 'app', '--', 'app.js');
+      write('app.js', 'half built\n');
+      git('add', 'app.js');
+      const result = commitKitUpdate(root);
+      assert.equal(result.ok, true, result.message);
+      assert.doesNotMatch(git('show', '--name-only', '--format='), /app\.js/);
+      assert.equal(git('status', '--porcelain').trim(), 'M  app.js');
+    });
+  });
+
   it('never commits on the default branch', () => {
     updated((root) => assert.equal(commitKitUpdate(root).ok, false), { branch: 'main' });
   });

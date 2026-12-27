@@ -960,8 +960,8 @@ function kitWritten(root, paths, changed) {
 const onlyKitWrote = (root, paths, changed) => kitWritten(root, paths, changed).length === paths.length;
 
 /**
- * Commit a kit install or update as its own commit, when every changed tracked file is one the kit wrote and nobody
- * edited since. New files the manifest names go with it. Anything else in the tree is left as it is. Hooks run; only the
+ * Commit a kit install or update as its own commit, when nobody edited a changed kit file since the kit wrote it.
+ * New files the manifest names go with it. Anything else in the tree is left as it is. Hooks run; only the
  * changelog entry is skipped, since nothing of the product changes. Returns `{ ok, files, message }`.
  */
 export function commitKitUpdate(root, { env = process.env } = {}) {
@@ -970,15 +970,21 @@ export function commitKitUpdate(root, { env = process.env } = {}) {
   const branch = String(git(['branch', '--show-current']).stdout ?? '').trim();
   const defaultBranch = String(git(['symbolic-ref', '--short', 'refs/remotes/origin/HEAD']).stdout ?? '').trim().replace(/^origin\//, '') || 'main';
   if (!branch || branch === defaultBranch) return refuse(`A kit update is not committed on ${branch || 'a detached HEAD'}: switch to a branch first.`);
-  // -z keeps paths with spaces whole; a rename would add a second path, and is then refused as not the kit's.
+  // -z keeps paths with spaces whole.
   const entries = String(git(['status', '--porcelain', '-z', '--untracked-files=all']).stdout ?? '').split('\0').filter(Boolean);
   const changed = entries.map((entry) => entry.slice(3));
   const tracked = entries.filter((entry) => !entry.startsWith('??') && !['PLAN.md'].includes(entry.slice(3)) && !entry.slice(3).startsWith('.claude/factory/')).map((entry) => entry.slice(3));
-  if (!tracked.length) return refuse('There is no kit update to commit.');
-  if (!onlyKitWrote(root, tracked, changed)) return refuse('Not committed: some changed files are not the kit\'s, or were edited after the kit wrote them.');
+  // Other changed files (a half-built bucket, say) stay as they are; a kit file edited by hand stops the commit.
+  let listed = {};
+  try {
+    listed = JSON.parse(readFileSync(join(root, KIT_MANIFEST), 'utf8')).files ?? {};
+  } catch { /* no manifest: nothing here is the kit's */ }
+  const mine = tracked.filter((path) => Object.hasOwn(listed, path) || path.startsWith(KIT_FOLDER));
+  if (!mine.length) return refuse('There is no kit update to commit.');
+  if (!onlyKitWrote(root, mine, changed)) return refuse('Not committed: some kit files were edited after the kit wrote them.');
   const added = kitWritten(root, entries.filter((entry) => entry.startsWith('??')).map((entry) => entry.slice(3)), changed);
   if (added.length && git(['add', '--', ...added]).status !== 0) return refuse('Not committed: git add failed.');
-  const files = [...tracked, ...added];
+  const files = [...mine, ...added];
   const commit = git(['commit', '--quiet', '-m', 'Update the workspace kit', '--', ...files], { CHANGELOG_SKIP: '1' });
   if (commit.status !== 0) return refuse(`Not committed: git commit failed. ${String(commit.stderr ?? '').trim()}`);
   return { ok: true, files, message: `Committed the workspace kit update (${files.length} file${files.length === 1 ? '' : 's'}) as its own commit on ${branch}.` };
