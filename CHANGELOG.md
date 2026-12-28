@@ -83,6 +83,9 @@ it has run with stand-in workers or a few real runs only. Releases before 0.6.0 
 
 ### Fixed
 
+- With several tools, `config` no longer cuts the rules block from a `CLAUDE.md` that git keeps while git ignores
+  `AGENTS.md`; `apply` keeps both copies up to date.
+
 - A new plan no longer takes over the progress of an old one, including when both share a bucket. [#63, #68]
 - Moved files, ignored but tracked files, and files that appeared between two starts no longer break or pollute a
   bucket commit. [#27, #35, #102]
