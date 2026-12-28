@@ -4278,7 +4278,7 @@ const USAGE = `node scripts/factory-run.mjs [options]   (without options it star
   --all-local              --local, and every worker must be a local model
   --require-local-workers  refuse a worker that is not local
   --push-approved          the owner approved pushing
-  --answer <file>          the owner's answer to a question of the run (may repeat)
+  --answer "<text>"        the owner's answer to a question of the run (may repeat)
   --budget <dollars>       the most the run may cost
   --root <folder>          the project, when not the current folder
   --detach                 start the run as a process of its own

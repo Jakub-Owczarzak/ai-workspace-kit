@@ -65,13 +65,8 @@ add it later, run step 2 again and answer yes.
 
 Then, with an approved `PLAN.md`, start it by hand with `/wk-run-factory` (Codex: `$wk-run-factory`). It builds,
 verifies, reviews and commits each bucket; in `pr` mode it also pushes feature branches, opens the pull requests and
-watches CI. It never merges. Details and proof: [`docs/factory.md`](docs/factory.md).
-
-**New in 0.6.0 (experimental, GitHub only): the script-driven factory.** A script instead of an AI manager runs the
-plan: it starts a fresh worker for each build, fix and review step and judges the result by the project's own
-checks. Start it with `/wk-run-factory-driver` (or `/wk-run-factory-driver-local` for a local model); it keeps
-running after you close the chat. To let a run go from the approved plan to the pull requests without questions,
-see [autonomous mode](docs/autonomous-mode.md) (off by default). Everything new is in the [changelog](CHANGELOG.md).
+watches CI. It never merges. Details and proof: [`docs/factory.md`](docs/factory.md). **New in 0.6.0 (experimental, GitHub
+only):** `/wk-run-factory-driver` (`-local` for a local model) has a script run the plan with a fresh worker per step; [autonomous mode](docs/autonomous-mode.md), off by default, runs without questions.
 
 **6. Optional: end-to-end tests and screenshots** (works with the factory on or off). Paste:
 
@@ -130,16 +125,14 @@ Every other feature and setting, which ones the factory turns on and locks, and 
 | Solo, team and org: [flow diagrams](docs/profile-flows.md#the-flow-in-each-profile-what-is-automated-what-needs-you) (each step, who does it, what blocks, where you decide) | [docs/profile-flows.md](docs/profile-flows.md) |
 | The factory (agents carry a plan to pull requests), the clean start that cuts its token use, and a run that needs no person between plan and merge (autonomous mode, how a design's numbers are saved) | [docs/factory.md](docs/factory.md), [docs/clean-start.md](docs/clean-start.md), [docs/autonomous-mode.md](docs/autonomous-mode.md), [docs/design-sources.md](docs/design-sources.md) |
 | Install in detail, uninstall, updating the kit | [docs/install-and-update.md](docs/install-and-update.md) |
-| What changed in each release, and how to upgrade | [CHANGELOG.md](CHANGELOG.md) |
 | Design principles, how it was checked, what is not proven, what is not in the kit | [docs/design-and-evidence.md](docs/design-and-evidence.md) |
 | Where each file lives in the kit, and the glossary | [docs/reference.md](docs/reference.md) |
 | Using it in Cursor, Codex, OpenCode or Cline | [docs/other-tools-checklist.md](docs/other-tools-checklist.md) |
 
 ## Status and feedback
 
-`ai-workspace-kit` is on npm. It is an early version (0.x), so expect rough edges (the version is in `package.json`).
-To remove everything the kit installed, see [Uninstall](#uninstall). How releases are made: [`RELEASING.md`](RELEASING.md).
-What is proven and what is not: [how it was checked](docs/design-and-evidence.md#11-how-it-was-checked-and-what-is-not-proven).
+`ai-workspace-kit` is on npm. It is an early version (0.x), so expect rough edges. What changed, and how to upgrade: [`CHANGELOG.md`](CHANGELOG.md).
+To remove everything the kit installed, see [Uninstall](#uninstall). How releases are made: [`RELEASING.md`](RELEASING.md). What is proven and what is not: [how it was checked](docs/design-and-evidence.md#11-how-it-was-checked-and-what-is-not-proven).
 
 **Want to contribute?** Open an issue first, then a pull request from a fork: see [CONTRIBUTING.md](CONTRIBUTING.md).
 

@@ -60,6 +60,22 @@ stops without changing anything (a dirty tree, a bucket without "Done when", an 
    and watches CI bottom layer first. A red layer gets a capped number of fix attempts, then it stops and writes a
    report.
 
+## Cleaning up after a run
+
+A finished run should leave nothing to delete by hand. The script-driven factory does this itself in `pr` mode;
+the interactive factory runs `node scripts/factory-guard.mjs finish` once every layer is green. It removes the
+run's untracked leftovers (exported design pictures, `design/sources`, screenshots, `e2e-out`, scratch files in
+`.claude/factory/`), writes `.claude/factory/finished.json` and lists the known gaps. It deletes nothing in
+`local` mode or while a bucket is still pending, never touches a tracked file, keeps screenshots that were not
+published, and ends with an error that lists what `git status` still shows.
+
+## Merged branches
+
+The optional GitHub workflow `workflow.delete-merged-branch` (off by default) deletes a pull request's branch
+when it is merged, so GitHub points the next layer of a stack at the default branch. It never deletes the default
+or a protected branch, or a branch of a fork. Turn it on with
+`node .claude/workspace-kit/bin/cli.mjs config on workflow.delete-merged-branch`.
+
 ## The controls (`.claude/workflow.json`)
 
 | Control | Values | Default (solo / team / org) | What it does |
@@ -326,7 +342,9 @@ layers above a fixed one are restacked by merge. It never merges or force-pushes
 The checks of a bucket are the commands in the Commands block of AGENTS.md plus what `package.json` has on top: a lint,
 type check, test or build script the block leaves out, and every `check:*` script (not one that fixes or watches).
 The plan does not have to name them. They run once before anything is built; a command that does not exist stops the run
-right there. Claude workers are allowed to run them, with any package manager. Commands in
+right there. A command that cannot pass yet for a known reason gets `expected to fail until <what>` in the comment
+on its line in `AGENTS.md`: it still runs, but its failure does not count; remove the words once it should pass.
+Claude workers are allowed to run them, with any package manager. Commands in
 backticks on a bucket's "Verify by" line (optional) run like the checks, and the rest of that line is the reviewer's checklist;
 `PLAN.md` is read again before every check, so a command added during the run is run too. With
 `tests.e2e` on, an `E2E: yes` bucket gets the e2e command from AGENTS.md after the checks pass; its screenshots are kept in
@@ -457,6 +475,11 @@ real-project trial the orchestrator was about 70% of the cost (`docs/factory-tri
 orchestrator's context small (a plan excerpt instead of the whole `PLAN.md`, batched and filtered commands, handoff
 files instead of relayed reports) and lets the builder carry the build-check-fix loop. Whether that helps is being
 measured against the trial's numbers, which are in `docs/factory-trial.md`.
+
+`node scripts/token-watcher.mjs` (option `check.token-watcher`) shows where the tokens of a session went: turns
+and tokens per step, for paid and local models, also saved in `.claude/factory/token-usage.md`. Its cost column is
+a fixed ratio between token kinds, not money. `--update-pr <number>` puts the table into a pull request's body
+(needs `gh`). Only Claude Code transcripts are read.
 
 ## Permissions
 
