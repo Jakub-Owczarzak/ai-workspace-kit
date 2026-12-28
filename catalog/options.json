@@ -280,6 +280,7 @@
     {
       "id": "rule.current-docs",
       "kind": "rule",
+      "since": "0.6.0",
       "source": "rules/current-docs.md",
       "title": "Current, version-correct code",
       "what": "Checks the project's version and the official documentation before writing; looks up the current release when none is stated.",
@@ -290,6 +291,7 @@
     {
       "id": "skill.code-rules",
       "kind": "skill",
+      "since": "0.6.0",
       "source": "skills/code-rules",
       "installAs": "wk-code-rules",
       "title": "Code rules for your versions",
@@ -384,6 +386,7 @@
     {
       "id": "rule.ui-markup",
       "kind": "rule",
+      "since": "0.6.0",
       "source": "rules/ui-markup.md",
       "title": "Name UI elements in the markup",
       "what": "Tables, column headers, tabs, buttons and links carry the right role and a name.",
@@ -418,6 +421,7 @@
     {
       "id": "skill.wrap-up",
       "kind": "skill",
+      "since": "0.6.0",
       "source": "skills/wrap-up",
       "installAs": "wk-wrap-up",
       "title": "Wrap up a session",
@@ -556,6 +560,7 @@
     {
       "id": "workflow.delete-merged-branch",
       "kind": "workflow",
+      "since": "0.6.0",
       "title": "Delete merged branches workflow",
       "what": "A GitHub Actions workflow that deletes the branch of a pull request when it is merged, so merged branches do not pile up. In a stack of pull requests GitHub then points the next layer at the default branch.",
       "impact": "Runs in CI on your repository, only after a merge; it never deletes the default or a protected branch, nor a branch of another repository (a fork).",
