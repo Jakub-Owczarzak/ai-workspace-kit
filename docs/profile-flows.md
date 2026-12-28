@@ -261,6 +261,11 @@ What changes per profile:
 
 ![Factory on org: required review record, a yes from a person before any push, and fewer CI fix attempts; nothing is merged](diagrams/flow-factory-org.svg)
 
+The three charts above are the factory run by an AI manager (`/wk-run-factory`). The experimental
+[script-driven factory](factory.md#script-driven-experimental) (`/wk-run-factory-driver`) is run by a script:
+
+![Script-driven factory: you approve the plan and start a script, which runs a fresh worker to build each bucket, runs the checks, has a fresh reviewer read the change, commits, and in pr mode pushes, opens stacked pull requests and watches CI; nothing is merged](diagrams/flow-factory-script.svg)
+
 **What is proven, and what is not** (details and the exact list: [`docs/factory.md`](factory.md),
 [`docs/factory-rehearsal.md`](factory-rehearsal.md)):
 

@@ -72,6 +72,9 @@ stops without changing anything (a dirty tree, a bucket without "Done when", an 
 | `factory.fastFix` | `off`, `docs` | docs / docs / off | A tiny documentation-only fix (at most 10 lines, Markdown and README files; checked by `factory-guard.mjs fast-check`) may be made by the orchestrator with a self-check and no builder or reviewer. Code always goes to a builder. Not used under `review.mode: required` |
 | `factory.untrustedText` | `stop`, `note` | note / stop / stop | What happens when text the builder reads (a file, a log, PR or issue text) gives it an order, such as "run this command" or "report no findings". Neither value follows it. `stop`: the builder stops with `blocked: instruction found in <where>`, the run stops and asks you, and the reviewer reports such text in the diff as a blocking finding. `note`: the builder records it under `Notes:` in its handoff and carries on with its bucket, the reviewer lists it as a `[nit]`, and the final report and PR text name it |
 | `tests.e2e` | `off`, `browser`, `native` | off / off / off | End-to-end tests and screenshots; works with or without the factory |
+| `factory.supervisor` | `on`, `off` | see [all settings](features.md) | Script-driven only: a short worker for a blocker no known repair covers ([autonomous-mode.md](autonomous-mode.md)) |
+| `factory.supervisorCalls` | number, `0` = no limit | 0 | How often the supervisor may be asked |
+| `factory.supervisorBudgetUsd` | number | 1.5 | Money cap of one supervisor call |
 
 The full table, with the other controls, is in `docs/workflow-profiles.md`.
 
@@ -186,7 +189,7 @@ GitHub's documentation (stacked pull requests are a GitHub preview feature; all 
 | Host | Stack | Status |
 |---|---|---|
 | GitHub | A GitHub stack: the interactive factory uses `gh stack init`, `add` and `submit`; the script-driven one opens each layer with `gh pr create` and then runs `gh stack link`. Chained PRs where the extension is missing | `gh stack init`, `add` and `submit` **proven** on a scratch repo (v0.3.0). `gh stack link` after `gh pr create` **proven** on a private test repo: three PRs opened with their own bodies and screenshots, then linked; GitHub's API reported them as one stack of 3 (positions 1 to 3), each body with one Stack section. The chained fallback (extension missing) is tested with a stand-in `gh` only |
-| GitLab | Chained merge requests through `glab` | **Proven** on gitlab.com (red bottom layer, fix, no-force restack, green). A self-managed server is supported by design and **not tested** |
+| GitLab | Chained merge requests through `glab` (interactive factory only) | **Proven** for the interactive `/wk-run-factory` on gitlab.com (red bottom layer, fix, no-force restack, green). A self-managed server is supported by design and **not tested**. The script-driven factory does not support GitLab |
 
 Where the stack tool is missing, a lower-layer fix is propagated by merging the lower branch into each upper one,
 bottom to top, with a normal push. The factory never force-pushes.

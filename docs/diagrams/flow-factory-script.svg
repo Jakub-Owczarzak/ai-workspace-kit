@@ -1,0 +1,108 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 620" width="1200" height="620" role="img" aria-label="Script-driven factory: you approve the plan and start a script, which runs a fresh worker to build each bucket, runs the checks, has a fresh reviewer read the change, commits, and in pr mode pushes, opens stacked pull requests and watches CI; nothing is merged" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, Helvetica, Arial, sans-serif">
+<title>Script-driven factory: you approve the plan and start a script, which runs a fresh worker to build each bucket, runs the checks, has a fresh reviewer read the change, commits, and in pr mode pushes, opens stacked pull requests and watches CI; nothing is merged</title>
+<defs><marker id="arrow" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#9da7b3"/></marker><marker id="arrow-entry" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#e3b341"/></marker><marker id="arrow-fail" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#f0883e"/></marker><marker id="arrow-changes" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#58a6ff"/></marker><marker id="arrow-ci" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#f85149"/></marker></defs>
+<rect x="1" y="1" width="1198" height="618" rx="16" fill="#0d1117" stroke="#3d444d" stroke-width="2"/>
+<text x="37" y="48" font-size="24" font-weight="700" fill="#e6edf3">Script-driven factory: a script runs the plan (experimental)</text>
+<text x="37" y="72" font-size="14" fill="#9da7b3">No AI manager: the script decides each step. Every worker starts fresh. GitHub only. You merge.</text>
+<line x1="12" y1="238" x2="58" y2="238" stroke="#e3b341" stroke-width="1.8" marker-end="url(#arrow-entry)"/>
+<text x="12" y="230" font-size="11.5" font-weight="700" fill="#e3b341">you start</text>
+<text x="120" y="110" text-anchor="middle" font-size="12" fill="#9da7b3">you approve the</text>
+<text x="120" y="125" text-anchor="middle" font-size="12" fill="#9da7b3">plan. The script</text>
+<text x="120" y="140" text-anchor="middle" font-size="12" fill="#9da7b3">checks it, the</text>
+<text x="120" y="155" text-anchor="middle" font-size="12" fill="#9da7b3">commands and the</text>
+<text x="120" y="170" text-anchor="middle" font-size="12" fill="#9da7b3">programs it needs</text>
+<rect x="62" y="196" width="116" height="84" rx="12" fill="#161b22" stroke="#3d444d" stroke-width="1.4"/>
+<text x="120" y="234" text-anchor="middle" font-size="16" font-weight="700" fill="#e6edf3">Plan</text>
+<text x="120" y="252" text-anchor="middle" font-size="12" fill="#9da7b3">approved by you</text>
+<rect x="70" y="187" width="32" height="17" rx="8.5" fill="#e3b341"/><text x="86" y="199.2" text-anchor="middle" font-size="10.5" font-weight="700" fill="#0d1117">YOU</text>
+<rect x="107" y="187" width="25" height="17" rx="8.5" fill="#58a6ff"/><text x="119.5" y="199.2" text-anchor="middle" font-size="10.5" font-weight="700" fill="#0d1117">AI</text>
+<line x1="181" y1="238" x2="198.28571428571428" y2="238" stroke="#9da7b3" stroke-width="1.6" marker-end="url(#arrow)"/>
+<text x="260.2857142857143" y="110" text-anchor="middle" font-size="12" fill="#9da7b3">Claude Code or a</text>
+<text x="260.2857142857143" y="125" text-anchor="middle" font-size="12" fill="#9da7b3">local model. Design</text>
+<text x="260.2857142857143" y="140" text-anchor="middle" font-size="12" fill="#9da7b3">numbers are saved</text>
+<text x="260.2857142857143" y="155" text-anchor="middle" font-size="12" fill="#9da7b3">before the first</text>
+<text x="260.2857142857143" y="170" text-anchor="middle" font-size="12" fill="#9da7b3">bucket</text>
+<rect x="202.28571428571428" y="196" width="116" height="84" rx="12" fill="#161b22" stroke="#3d444d" stroke-width="1.4"/>
+<text x="260.2857142857143" y="234" text-anchor="middle" font-size="16" font-weight="700" fill="#e6edf3">Build</text>
+<text x="260.2857142857143" y="252" text-anchor="middle" font-size="12" fill="#9da7b3">fresh worker</text>
+<rect x="210.28571428571428" y="187" width="25" height="17" rx="8.5" fill="#58a6ff"/><text x="222.78571428571428" y="199.2" text-anchor="middle" font-size="10.5" font-weight="700" fill="#0d1117">AI</text>
+<line x1="321.2857142857143" y1="238" x2="338.57142857142856" y2="238" stroke="#9da7b3" stroke-width="1.6" marker-end="url(#arrow)"/>
+<text x="400.57142857142856" y="110" text-anchor="middle" font-size="12" fill="#9da7b3">lint, types, tests,</text>
+<text x="400.57142857142856" y="125" text-anchor="middle" font-size="12" fill="#9da7b3">build and check:*</text>
+<text x="400.57142857142856" y="140" text-anchor="middle" font-size="12" fill="#9da7b3">scripts. A check</text>
+<text x="400.57142857142856" y="155" text-anchor="middle" font-size="12" fill="#9da7b3">that failed before</text>
+<text x="400.57142857142856" y="170" text-anchor="middle" font-size="12" fill="#9da7b3">the run is named</text>
+<rect x="342.57142857142856" y="196" width="116" height="84" rx="12" fill="#161b22" stroke="#f85149" stroke-width="2"/>
+<text x="400.57142857142856" y="234" text-anchor="middle" font-size="16" font-weight="700" fill="#e6edf3">Checks</text>
+<text x="400.57142857142856" y="252" text-anchor="middle" font-size="12" fill="#9da7b3">run by the</text>
+<text x="400.57142857142856" y="266" text-anchor="middle" font-size="12" fill="#9da7b3">script</text>
+<rect x="350.57142857142856" y="187" width="32" height="17" rx="8.5" fill="#3fb950"/><text x="366.57142857142856" y="199.2" text-anchor="middle" font-size="10.5" font-weight="700" fill="#0d1117">RUN</text>
+<rect x="412.57142857142856" y="271" width="38" height="17" rx="8.5" fill="#f85149"/><text x="431.57142857142856" y="283.2" text-anchor="middle" font-size="10.5" font-weight="700" fill="#ffffff">HARD</text>
+<line x1="461.57142857142856" y1="238" x2="478.85714285714283" y2="238" stroke="#9da7b3" stroke-width="1.6" marker-end="url(#arrow)"/>
+<text x="540.8571428571429" y="110" text-anchor="middle" font-size="12" fill="#9da7b3">open items go to a</text>
+<text x="540.8571428571429" y="125" text-anchor="middle" font-size="12" fill="#9da7b3">ledger. A diagnoser</text>
+<text x="540.8571428571429" y="140" text-anchor="middle" font-size="12" fill="#9da7b3">looks for the cause</text>
+<text x="540.8571428571429" y="155" text-anchor="middle" font-size="12" fill="#9da7b3">before the third fix</text>
+<text x="540.8571428571429" y="170" text-anchor="middle" font-size="12" fill="#9da7b3">round</text>
+<rect x="482.85714285714283" y="196" width="116" height="84" rx="12" fill="#161b22" stroke="#3d444d" stroke-width="1.4"/>
+<text x="540.8571428571429" y="234" text-anchor="middle" font-size="16" font-weight="700" fill="#e6edf3">Review</text>
+<text x="540.8571428571429" y="252" text-anchor="middle" font-size="12" fill="#9da7b3">fresh reviewer</text>
+<rect x="490.85714285714283" y="187" width="25" height="17" rx="8.5" fill="#58a6ff"/><text x="503.35714285714283" y="199.2" text-anchor="middle" font-size="10.5" font-weight="700" fill="#0d1117">AI</text>
+<line x1="601.8571428571429" y1="238" x2="619.1428571428571" y2="238" stroke="#9da7b3" stroke-width="1.6" marker-end="url(#arrow)"/>
+<text x="681.1428571428571" y="140" text-anchor="middle" font-size="12" fill="#9da7b3">through the normal</text>
+<text x="681.1428571428571" y="155" text-anchor="middle" font-size="12" fill="#9da7b3">hooks, never</text>
+<text x="681.1428571428571" y="170" text-anchor="middle" font-size="12" fill="#9da7b3">--no-verify</text>
+<rect x="623.1428571428571" y="196" width="116" height="84" rx="12" fill="#161b22" stroke="#f85149" stroke-width="2"/>
+<text x="681.1428571428571" y="234" text-anchor="middle" font-size="16" font-weight="700" fill="#e6edf3">Commit</text>
+<text x="681.1428571428571" y="252" text-anchor="middle" font-size="12" fill="#9da7b3">one per bucket,</text>
+<text x="681.1428571428571" y="266" text-anchor="middle" font-size="12" fill="#9da7b3">hooks</text>
+<rect x="631.1428571428571" y="187" width="32" height="17" rx="8.5" fill="#3fb950"/><text x="647.1428571428571" y="199.2" text-anchor="middle" font-size="10.5" font-weight="700" fill="#0d1117">RUN</text>
+<rect x="693.1428571428571" y="271" width="38" height="17" rx="8.5" fill="#f85149"/><text x="712.1428571428571" y="283.2" text-anchor="middle" font-size="10.5" font-weight="700" fill="#ffffff">HARD</text>
+<line x1="742.1428571428571" y1="238" x2="759.4285714285713" y2="238" stroke="#9da7b3" stroke-width="1.6" marker-end="url(#arrow)"/>
+<text x="821.4285714285713" y="125" text-anchor="middle" font-size="12" fill="#9da7b3">factory.mode pr</text>
+<text x="821.4285714285713" y="140" text-anchor="middle" font-size="12" fill="#9da7b3">only. pushConfirm</text>
+<text x="821.4285714285713" y="155" text-anchor="middle" font-size="12" fill="#9da7b3">ask waits for your</text>
+<text x="821.4285714285713" y="170" text-anchor="middle" font-size="12" fill="#9da7b3">yes</text>
+<rect x="763.4285714285713" y="196" width="116" height="84" rx="12" fill="#161b22" stroke="#f85149" stroke-width="2" stroke-dasharray="6 4"/>
+<text x="821.4285714285713" y="234" text-anchor="middle" font-size="16" font-weight="700" fill="#e6edf3">Push</text>
+<text x="821.4285714285713" y="252" text-anchor="middle" font-size="12" fill="#9da7b3">feature branches</text>
+<text x="821.4285714285713" y="266" text-anchor="middle" font-size="12" fill="#9da7b3">only</text>
+<rect x="771.4285714285713" y="187" width="32" height="17" rx="8.5" fill="#3fb950"/><text x="787.4285714285713" y="199.2" text-anchor="middle" font-size="10.5" font-weight="700" fill="#0d1117">RUN</text>
+<rect x="833.4285714285713" y="271" width="38" height="17" rx="8.5" fill="#f85149"/><text x="852.4285714285713" y="283.2" text-anchor="middle" font-size="10.5" font-weight="700" fill="#ffffff">HARD</text>
+<line x1="882.4285714285713" y1="238" x2="899.7142857142856" y2="238" stroke="#9da7b3" stroke-width="1.6" marker-end="url(#arrow)"/>
+<text x="961.7142857142857" y="140" text-anchor="middle" font-size="12" fill="#9da7b3">pr mode only. The</text>
+<text x="961.7142857142857" y="155" text-anchor="middle" font-size="12" fill="#9da7b3">first one targets</text>
+<text x="961.7142857142857" y="170" text-anchor="middle" font-size="12" fill="#9da7b3">the default branch</text>
+<rect x="903.7142857142857" y="196" width="116" height="84" rx="12" fill="#161b22" stroke="#3d444d" stroke-width="1.4" stroke-dasharray="6 4"/>
+<text x="961.7142857142857" y="234" text-anchor="middle" font-size="16" font-weight="700" fill="#e6edf3">Pull request</text>
+<text x="961.7142857142857" y="252" text-anchor="middle" font-size="12" fill="#9da7b3">a stack</text>
+<rect x="911.7142857142857" y="187" width="32" height="17" rx="8.5" fill="#3fb950"/><text x="927.7142857142857" y="199.2" text-anchor="middle" font-size="10.5" font-weight="700" fill="#0d1117">RUN</text>
+<rect x="948.7142857142857" y="187" width="25" height="17" rx="8.5" fill="#58a6ff"/><text x="961.2142857142857" y="199.2" text-anchor="middle" font-size="10.5" font-weight="700" fill="#0d1117">AI</text>
+<line x1="1022.7142857142857" y1="238" x2="1040" y2="238" stroke="#9da7b3" stroke-width="1.6" marker-end="url(#arrow)"/>
+<text x="1102" y="140" text-anchor="middle" font-size="12" fill="#9da7b3">red: a fixer, up to</text>
+<text x="1102" y="155" text-anchor="middle" font-size="12" fill="#9da7b3">factory.ciFixAttempts.</text>
+<text x="1102" y="170" text-anchor="middle" font-size="12" fill="#9da7b3">Green: you merge</text>
+<rect x="1044" y="196" width="116" height="84" rx="12" fill="#161b22" stroke="#3d444d" stroke-width="1.4" stroke-dasharray="6 4"/>
+<text x="1102" y="234" text-anchor="middle" font-size="16" font-weight="700" fill="#e6edf3">Watch CI</text>
+<text x="1102" y="252" text-anchor="middle" font-size="12" fill="#9da7b3">bottom layer</text>
+<text x="1102" y="266" text-anchor="middle" font-size="12" fill="#9da7b3">first</text>
+<rect x="1052" y="187" width="32" height="17" rx="8.5" fill="#3fb950"/><text x="1068" y="199.2" text-anchor="middle" font-size="10.5" font-weight="700" fill="#0d1117">RUN</text>
+<rect x="1089" y="187" width="25" height="17" rx="8.5" fill="#58a6ff"/><text x="1101.5" y="199.2" text-anchor="middle" font-size="10.5" font-weight="700" fill="#0d1117">AI</text>
+<path d="M 400.57142857142856 282 V 324 H 260.2857142857143 V 284" fill="none" stroke="#f0883e" stroke-width="2" stroke-linejoin="round" marker-end="url(#arrow-fail)"/>
+<text x="284.2857142857143" y="341" font-size="12.5" fill="#f0883e">FAIL: the real output goes to a fixer</text>
+<path d="M 540.8571428571429 282 V 372 H 243.28571428571428 V 284" fill="none" stroke="#58a6ff" stroke-width="2" stroke-linejoin="round" marker-end="url(#arrow-changes)"/>
+<text x="284.2857142857143" y="389" font-size="12.5" fill="#58a6ff">CHANGES: a fixer works on the findings, then the review runs again (3 rounds at most)</text>
+<path d="M 1102 282 V 420 H 226.28571428571428 V 284" fill="none" stroke="#f85149" stroke-width="2" stroke-linejoin="round" marker-end="url(#arrow-ci)"/>
+<text x="284.2857142857143" y="437" font-size="12.5" fill="#f85149">RED CI: the failed log goes to a fixer, then checks, review, commit and push</text>
+<rect x="37" y="484" width="32" height="17" rx="8.5" fill="#e3b341"/><text x="53" y="496.2" text-anchor="middle" font-size="10.5" font-weight="700" fill="#0d1117">YOU</text>
+<text x="79" y="497" font-size="12.5" fill="#9da7b3">a person decides or acts: approves, asks, pushes, merges</text>
+<rect x="597" y="484" width="25" height="17" rx="8.5" fill="#58a6ff"/><text x="609.5" y="496.2" text-anchor="middle" font-size="10.5" font-weight="700" fill="#0d1117">AI</text>
+<text x="632" y="497" font-size="12.5" fill="#9da7b3">the assistant, working under the rules and skills</text>
+<rect x="37" y="510" width="32" height="17" rx="8.5" fill="#3fb950"/><text x="53" y="522.2" text-anchor="middle" font-size="10.5" font-weight="700" fill="#0d1117">RUN</text>
+<text x="79" y="523" font-size="12.5" fill="#9da7b3">a script, a git hook or a CI job</text>
+<rect x="597" y="510" width="38" height="17" rx="8.5" fill="#f85149"/><text x="616" y="522.2" text-anchor="middle" font-size="10.5" font-weight="700" fill="#ffffff">HARD</text>
+<text x="645" y="523" font-size="12.5" fill="#9da7b3">something blocks (only where the hook or tool is installed)</text>
+<rect x="37" y="536" width="34" height="17" rx="6" fill="none" stroke="#9da7b3" stroke-width="1.4" stroke-dasharray="4 3"/>
+<text x="81" y="549" font-size="12.5" fill="#9da7b3">dashed box: happens only in some cases (the note says when)</text>
+<text x="37" y="576" font-size="12.5" fill="#9da7b3">It never merges or force-pushes. When it cannot go on, it stops with a report or a question for you.</text>
+</svg>
