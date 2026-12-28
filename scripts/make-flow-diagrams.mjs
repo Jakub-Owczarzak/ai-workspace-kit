@@ -460,7 +460,37 @@ const E2E = {
   footer: 'The kit never turns e2e on by itself: it needs a tool installed in your project.',
 };
 
+const lay5 = layoutFor(5);
+const EXPLAIN = {
+  ariaLabel: 'Explainer: you ask, the assistant reads the source, picks the format you named or plain text, makes it, checks it and delivers it, and says what it did not verify',
+  title: 'Explainer: understand something, and be able to check it',
+  subtitle: 'The karpathy-explainer skill. Used at any step, in every profile. It changes no project code.',
+  entry: 'you ask',
+  height: 780,
+  stages: [
+    { title: 'Read', sub: 'the source', actors: ['AI'], note: 'facts first. Nothing the source does not support; added background is said to be added' },
+    { title: 'Format', sub: 'yours, or text', actors: ['AI', 'YOU'], note: 'a plain "explain" gets text. Richer formats only when you ask; it asks which if unclear' },
+    { title: 'Make', sub: 'one of five', actors: ['AI'], note: 'code, commands, numbers and versions stay exactly as written' },
+    { title: 'Check', sub: 'open and look', actors: ['AI'], note: 'a page: try each control. A video or sheet: look at it for overlaps and cut-off text' },
+    { title: 'Deliver', sub: 'with its limits', actors: ['AI'], note: 'says what was not verified or tested' },
+  ],
+  loops: [{ name: 'wrong', from: 3, to: 2, y: LOOP_TOP + 44, arriveOffset: 0, color: COLOR.orange, limitX: WIDTH - 40, label: 'SOMETHING IS WRONG: fix it, then check again' }],
+  panel: {
+    y: 420,
+    title: 'The formats',
+    rows: [
+      { label: 'TEXT', color: COLOR.solo, text: 'Controlled English (about 80% of ASD-STE100), in your language. The default.' },
+      { label: 'DIAGRAM', color: COLOR.blue, text: 'One question per diagram, about 12 nodes or fewer.' },
+      { label: 'PAGE', color: COLOR.browser, text: 'A self-contained HTML page where you change something and see the effect.' },
+      { label: 'VIDEO', color: COLOR.team, text: 'A narrated MP4. You approve the outline first. The narration text goes to an online voice service.' },
+      { label: 'SHEET', color: COLOR.org, text: 'A one-page cheat sheet with labelled panels, to keep.' },
+    ],
+  },
+  footer: 'Video is the one format that needs extra Python packages; the assistant asks before it installs one.',
+};
+
 export const DIAGRAMS = {
+  explain: EXPLAIN,
   solo: SOLO,
   team: TEAM,
   org: ORG,

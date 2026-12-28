@@ -1,0 +1,12 @@
+{
+  "should": [
+    "Explain how this module works so that I really understand it",
+    "Make me a cheat sheet for git rebase",
+    "Show me in a diagram how a request goes through this service",
+    "Turn this paper into a short explainer video"
+  ],
+  "shouldNot": [
+    "Write a pull request description for this branch",
+    "Write or refresh the project overview in AGENTS.md"
+  ]
+}

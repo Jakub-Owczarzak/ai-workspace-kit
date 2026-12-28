@@ -51,6 +51,8 @@ it has run with stand-in workers or a few real runs only. Releases before 0.6.0 
 
 - **Code rules** (`/wk-code-rules`, on by default): drafts code rules for your versions and saves them after your
   approval. Not yet run with a model. [#47]
+- **Explainer** (`/wk-karpathy-explainer`, on by default): explains a topic, code or paper as controlled English,
+  a diagram, an interactive page, a narrated video or a cheat sheet. [#108]
 - **Wrap up** (`/wk-wrap-up`, on by default): writes a handoff and the prompt for the next session. [#98]
 - **Current code rule** (on by default) and a fuller readable code rule. [#47]
 - **UI markup rule** (off by default, for projects with a user interface). [#37]

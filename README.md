@@ -66,7 +66,7 @@ add it later, run step 2 again and answer yes.
 Then, with an approved `PLAN.md`, start it by hand with `/wk-run-factory` (Codex: `$wk-run-factory`). It builds,
 verifies, reviews and commits each bucket; in `pr` mode it also pushes feature branches, opens the pull requests and
 watches CI. It never merges. Details and proof: [`docs/factory.md`](docs/factory.md). **New in 0.6.0 (experimental, GitHub
-only):** `/wk-run-factory-driver` (`-local` for a local model) has a script run the plan with a fresh worker per step; [autonomous mode](docs/autonomous-mode.md), off by default, runs without questions.
+only):** `/wk-run-factory-driver` (`-local` for a local model) has a script run the plan with a fresh worker per step; [autonomous mode](docs/autonomous-mode.md), off by default, runs without questions. Also new: `/wk-karpathy-explainer` ([chart](docs/profile-flows.md#explaining-something-the-explainer-skill)) explains as text, diagram, page, video or cheat sheet.
 
 **6. Optional: end-to-end tests and screenshots** (works with the factory on or off). Paste:
 

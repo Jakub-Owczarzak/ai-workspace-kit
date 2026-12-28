@@ -431,6 +431,18 @@
       "touches": [".claude/skills/wk-wrap-up/"]
     },
     {
+      "id": "skill.karpathy-explainer",
+      "kind": "skill",
+      "since": "0.6.0",
+      "source": "skills/karpathy-explainer",
+      "installAs": "wk-karpathy-explainer",
+      "title": "Explainer",
+      "what": "Explains a topic, code or paper in plain controlled English, a diagram, an interactive page, a narrated video or a one-page cheat sheet.",
+      "impact": "No effect until you ask for an explanation. A video needs Python packages and sends the narration text to an online voice service.",
+      "default": true,
+      "touches": [".claude/skills/wk-karpathy-explainer/"]
+    },
+    {
       "id": "skill.pr-description",
       "kind": "skill",
       "source": "skills/pr-description",

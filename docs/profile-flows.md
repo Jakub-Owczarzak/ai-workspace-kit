@@ -295,6 +295,14 @@ written from the tool's documentation and **not verified on a device**.
 
 ![End-to-end path: the bucket is marked E2E yes, a builder writes the tests, the orchestrator runs them, checks the screenshots, publishes them and puts them in the pull request](diagrams/flow-e2e.svg)
 
+### Explaining something: the explainer skill
+
+`karpathy-explainer` is used at any step, in every profile. Ask for an explanation and, if you like, name the format.
+A video needs Python with `pillow`, `imageio-ffmpeg` and `edge-tts`; `edge-tts` sends the narration text to
+Microsoft's online voice service.
+
+![Explainer: you ask, the assistant reads the source, picks the format you named or plain text, makes it, checks it and delivers it, and says what it did not verify](diagrams/flow-explain.svg)
+
 ### Turning pieces on and off: what changes in the flow
 
 The profile sets how strictly the workflow uses a piece. Whether a piece is **installed at all** is your choice at
