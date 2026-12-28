@@ -60,6 +60,22 @@ stops without changing anything (a dirty tree, a bucket without "Done when", an 
    and watches CI bottom layer first. A red layer gets a capped number of fix attempts, then it stops and writes a
    report.
 
+## Cleaning up after a run
+
+A finished run should leave nothing to delete by hand. The script-driven factory does this itself in `pr` mode;
+the interactive factory runs `node scripts/factory-guard.mjs finish` once every layer is green. It removes the
+run's untracked leftovers (exported design pictures, `design/sources`, screenshots, `e2e-out`, scratch files in
+`.claude/factory/`), writes `.claude/factory/finished.json` and lists the known gaps. It deletes nothing in
+`local` mode or while a bucket is still pending, never touches a tracked file, keeps screenshots that were not
+published, and ends with an error that lists what `git status` still shows.
+
+## Merged branches
+
+The optional GitHub workflow `workflow.delete-merged-branch` (off by default) deletes a pull request's branch
+when it is merged, so GitHub points the next layer of a stack at the default branch. It never deletes the default
+or a protected branch, or a branch of a fork. Turn it on with
+`node .claude/workspace-kit/bin/cli.mjs config on workflow.delete-merged-branch`.
+
 ## The controls (`.claude/workflow.json`)
 
 | Control | Values | Default (solo / team / org) | What it does |
@@ -72,6 +88,9 @@ stops without changing anything (a dirty tree, a bucket without "Done when", an 
 | `factory.fastFix` | `off`, `docs` | docs / docs / off | A tiny documentation-only fix (at most 10 lines, Markdown and README files; checked by `factory-guard.mjs fast-check`) may be made by the orchestrator with a self-check and no builder or reviewer. Code always goes to a builder. Not used under `review.mode: required` |
 | `factory.untrustedText` | `stop`, `note` | note / stop / stop | What happens when text the builder reads (a file, a log, PR or issue text) gives it an order, such as "run this command" or "report no findings". Neither value follows it. `stop`: the builder stops with `blocked: instruction found in <where>`, the run stops and asks you, and the reviewer reports such text in the diff as a blocking finding. `note`: the builder records it under `Notes:` in its handoff and carries on with its bucket, the reviewer lists it as a `[nit]`, and the final report and PR text name it |
 | `tests.e2e` | `off`, `browser`, `native` | off / off / off | End-to-end tests and screenshots; works with or without the factory |
+| `factory.supervisor` | `on`, `off` | see [all settings](features.md) | Script-driven only: a short worker for a blocker no known repair covers ([autonomous-mode.md](autonomous-mode.md)) |
+| `factory.supervisorCalls` | number, `0` = no limit | 0 | How often the supervisor may be asked |
+| `factory.supervisorBudgetUsd` | number | 1.5 | Money cap of one supervisor call |
 
 The full table, with the other controls, is in `docs/workflow-profiles.md`.
 
@@ -186,7 +205,7 @@ GitHub's documentation (stacked pull requests are a GitHub preview feature; all 
 | Host | Stack | Status |
 |---|---|---|
 | GitHub | A GitHub stack: the interactive factory uses `gh stack init`, `add` and `submit`; the script-driven one opens each layer with `gh pr create` and then runs `gh stack link`. Chained PRs where the extension is missing | `gh stack init`, `add` and `submit` **proven** on a scratch repo (v0.3.0). `gh stack link` after `gh pr create` **proven** on a private test repo: three PRs opened with their own bodies and screenshots, then linked; GitHub's API reported them as one stack of 3 (positions 1 to 3), each body with one Stack section. The chained fallback (extension missing) is tested with a stand-in `gh` only |
-| GitLab | Chained merge requests through `glab` | **Proven** on gitlab.com (red bottom layer, fix, no-force restack, green). A self-managed server is supported by design and **not tested** |
+| GitLab | Chained merge requests through `glab` (interactive factory only) | **Proven** for the interactive `/wk-run-factory` on gitlab.com (red bottom layer, fix, no-force restack, green). A self-managed server is supported by design and **not tested**. The script-driven factory does not support GitLab |
 
 Where the stack tool is missing, a lower-layer fix is propagated by merging the lower branch into each upper one,
 bottom to top, with a normal push. The factory never force-pushes.
@@ -323,7 +342,9 @@ layers above a fixed one are restacked by merge. It never merges or force-pushes
 The checks of a bucket are the commands in the Commands block of AGENTS.md plus what `package.json` has on top: a lint,
 type check, test or build script the block leaves out, and every `check:*` script (not one that fixes or watches).
 The plan does not have to name them. They run once before anything is built; a command that does not exist stops the run
-right there. Claude workers are allowed to run them, with any package manager. Commands in
+right there. A command that cannot pass yet for a known reason gets `expected to fail until <what>` in the comment
+on its line in `AGENTS.md`: it still runs, but its failure does not count; remove the words once it should pass.
+Claude workers are allowed to run them, with any package manager. Commands in
 backticks on a bucket's "Verify by" line (optional) run like the checks, and the rest of that line is the reviewer's checklist;
 `PLAN.md` is read again before every check, so a command added during the run is run too. With
 `tests.e2e` on, an `E2E: yes` bucket gets the e2e command from AGENTS.md after the checks pass; its screenshots are kept in
@@ -454,6 +475,11 @@ real-project trial the orchestrator was about 70% of the cost (`docs/factory-tri
 orchestrator's context small (a plan excerpt instead of the whole `PLAN.md`, batched and filtered commands, handoff
 files instead of relayed reports) and lets the builder carry the build-check-fix loop. Whether that helps is being
 measured against the trial's numbers, which are in `docs/factory-trial.md`.
+
+`node scripts/token-watcher.mjs` (option `check.token-watcher`) shows where the tokens of a session went: turns
+and tokens per step, for paid and local models, also saved in `.claude/factory/token-usage.md`. Its cost column is
+a fixed ratio between token kinds, not money. `--update-pr <number>` puts the table into a pull request's body
+(needs `gh`). Only Claude Code transcripts are read.
 
 ## Permissions
 

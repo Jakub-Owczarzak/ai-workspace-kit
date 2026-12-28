@@ -23,7 +23,7 @@ A **variant** is a profile (**Solo**, **Team** or **Org**), with or without the 
 
 | Feature | Solo | Team | Org | Factory Solo | Factory Team | Factory Org | Needs |
 |---|:-:|:-:|:-:|:-:|:-:|:-:|---|
-| Current, version-correct code (`rule.current-docs`) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |   |
+| Current, version-correct code (`rule.current-docs`) *new in 0.6.0* | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |   |
 | Readable, self-documenting code (`rule.readable-code`) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |   |
 | Tidy repository (`rule.repo-tidiness`) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |   |
 | Keep the docs fresh (`rule.docs-fresh`) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |   |
@@ -32,17 +32,17 @@ A **variant** is a profile (**Solo**, **Team** or **Org**), with or without the 
 | Test discipline (`rule.test-discipline`) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |   |
 | Use the project's skills (`rule.skill-routing`) | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ |   |
 | Flag user-visible UI changes (`rule.ui-change-flagging`) | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | `skill.figma-sync` |
-| Name UI elements in the markup (`rule.ui-markup`) | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ |   |
+| Name UI elements in the markup (`rule.ui-markup`) *new in 0.6.0* | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ |   |
 | Expo: skill and docs first (`rule.expo-docs-first`) | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | `stack.expo-react-native` |
 
 **Skills**
 
 | Feature | Solo | Team | Org | Factory Solo | Factory Team | Factory Org | Needs |
 |---|:-:|:-:|:-:|:-:|:-:|:-:|---|
-| Code rules for your versions (`skill.code-rules`) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |   |
+| Code rules for your versions (`skill.code-rules`) *new in 0.6.0* | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |   |
 | Router (`skill.workspace-router`) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |   |
 | Goal-first planner (`skill.goal-first-planner`) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |   |
-| Wrap up a session (`skill.wrap-up`) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |   |
+| Wrap up a session (`skill.wrap-up`) *new in 0.6.0* | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |   |
 | Pull request description (`skill.pr-description`) | ✅ | ✅ | ✅ | 🔒 | 🔒 | 🔒 |   |
 | Readable fix plan (`skill.readable-fix-plan`) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |   |
 | Harsh maintainability review (`skill.ultra-code-quality-review`) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |   |
@@ -63,7 +63,7 @@ A **variant** is a profile (**Solo**, **Team** or **Org**), with or without the 
 | Pre-commit hook (`hook.pre-commit`) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |   |
 | Pre-push hook (`hook.pre-push`) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | `review-gate` |
 | Release version-bump workflow (`workflow.release-bump`) | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | `skill.changelog-bump` |
-| Delete merged branches workflow (`workflow.delete-merged-branch`) | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ |   |
+| Delete merged branches workflow (`workflow.delete-merged-branch`) *new in 0.6.0* | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ |   |
 
 **Review, checks and the factory core**
 

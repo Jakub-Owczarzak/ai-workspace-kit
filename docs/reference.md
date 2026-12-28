@@ -8,8 +8,9 @@ Sections 13 and 14 of the former README: where each file lives in the kit, and t
  workspace-kit/
    README.md                 this file
    package.json LICENSE      the npm package `ai-workspace-kit` (MIT)
+   CHANGELOG.md              what changes for users in each release (shipped in the package)
    RELEASING.md              how a release is made (a version tag); not shipped in the package
-   bin/cli.mjs               the command: init, apply and uninstall
+   bin/cli.mjs               the command: init, apply, config and uninstall
    lib/                      the installer: init, apply, uninstall and its manifest, marked blocks, hooks,
                              settings.json merge, project files, skill renaming, where each tool reads (each with
                              its tests)
@@ -23,17 +24,20 @@ Sections 13 and 14 of the former README: where each file lives in the kit, and t
      agents/reviewer.md      the reviewer subagent
      agents/factory-builder.md  the builder subagent the factory starts for each bucket
      hooks/                  pre-commit and pre-push wrappers
-     workflows/              release_bump.yaml
+     workflows/              release_bump.yaml, delete_merged_branch.yaml
+     orchestrator.*.json     worker files for the script-driven factory; opencode/ its OpenCode command
      scripts/                the checks, the profile resolver and their tests
    docs/                     workflow-profiles, config-checks, test-discipline, project-overview,
                              review-gate, playbook-mapping, setup-prompt, factory, permissions,
                              factory-host-interface, factory-spike, factory-rehearsal, factory-trial, other-tools-checklist,
                              uninstall-prompt, concepts, workflow-steps, profile-flows, install-and-update, design-and-evidence, reference
-                             (the guide that used to be the README), diagrams/ (generated SVGs)
+                             (the guide that used to be the README), autonomous-mode, clean-start, design-sources, features,
+                             config-prompt, diagrams/ (generated SVGs)
    adapters/                 where each piece goes: Claude Code, Codex and AGENTS.md readers, Cursor, OpenCode, Cline
    stacks/expo-react-native/ routing rows and an always-on rule for one framework (optional)
    scripts/                  kit development only, not shipped: run-tests.mjs, ci-smoke.mjs, matrix-install.mjs,
-                             make-flow-diagrams.mjs, token-report.mjs (each with its test where it has one)
+                             make-flow-diagrams.mjs, make-feature-matrix.mjs, build-shipped-hashes.mjs, token-report.mjs
+                             (each with its test where it has one)
    .github/workflows/ci.yml  tests and the install smoke test on 3 operating systems and 2 Node versions
    .github/workflows/publish.yml   publishes to npm when a version tag is pushed (guards: the tag matches
                              package.json, the commit is on main, the tests pass)

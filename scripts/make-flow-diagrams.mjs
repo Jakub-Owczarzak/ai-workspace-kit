@@ -2,7 +2,7 @@
 // boxed pipeline: a box per stage with a title and a subtitle, who acts on it, whether something blocks there, a
 // note above, and colored loops for the ways back.
 //
-//   node scripts/make-flow-diagrams.mjs     writes docs/diagrams/flow-solo|team|org|tdd.svg
+//   node scripts/make-flow-diagrams.mjs     writes docs/diagrams/flow-<name>.svg for every entry of DIAGRAMS
 //
 // A test checks that the committed files are exactly what this script produces, so the diagrams cannot drift.
 import { mkdirSync, realpathSync, writeFileSync } from 'node:fs';
@@ -391,6 +391,29 @@ const FACTORY_ORG = {
   footer: FACTORY_FOOTER,
 };
 
+const FACTORY_SCRIPT = {
+  ariaLabel: 'Script-driven factory: you approve the plan and start a script, which runs a fresh worker to build each bucket, runs the checks, has a fresh reviewer read the change, commits, and in pr mode pushes, opens stacked pull requests and watches CI; nothing is merged',
+  title: 'Script-driven factory: a script runs the plan (experimental)',
+  subtitle: 'No AI manager: the script decides each step. Every worker starts fresh. GitHub only. You merge.',
+  entry: 'you start',
+  stages: [
+    { title: 'Plan', sub: 'approved by you', actors: ['YOU', 'AI'], note: 'you approve the plan. The script checks it, the commands and the programs it needs' },
+    { title: 'Build', sub: 'fresh worker', actors: ['AI'], note: 'Claude Code or a local model. Design numbers are saved before the first bucket' },
+    { title: 'Checks', sub: 'run by the script', actors: ['RUN'], hard: true, note: 'lint, types, tests, build and check:* scripts. A check that failed before the run is named' },
+    { title: 'Review', sub: 'fresh reviewer', actors: ['AI'], note: 'open items go to a ledger. A diagnoser looks for the cause before the third fix round' },
+    { title: 'Commit', sub: 'one per bucket, hooks', actors: ['RUN'], hard: true, note: 'through the normal hooks, never --no-verify' },
+    { title: 'Push', sub: 'feature branches only', actors: ['RUN'], hard: true, conditional: true, note: 'factory.mode pr only. pushConfirm ask waits for your yes' },
+    { title: 'Pull request', sub: 'a stack', actors: ['RUN', 'AI'], conditional: true, note: 'pr mode only. The first one targets the default branch' },
+    { title: 'Watch CI', sub: 'bottom layer first', actors: ['RUN', 'AI'], conditional: true, note: 'red: a fixer, up to factory.ciFixAttempts. Green: you merge' },
+  ],
+  loops: [
+    { name: 'fail', from: 2, to: 1, y: LOOP_TOP + 44, arriveOffset: 0, color: COLOR.orange, limitX: lay8.centerX(3), label: 'FAIL: the real output goes to a fixer' },
+    { name: 'changes', from: 3, to: 1, y: LOOP_TOP + 92, arriveOffset: -17, color: COLOR.blue, limitX: lay8.centerX(7), label: 'CHANGES: a fixer works on the findings, then the review runs again (3 rounds at most)' },
+    { name: 'ci', from: 7, to: 1, y: LOOP_TOP + 140, arriveOffset: -34, color: COLOR.hard, limitX: WIDTH - 40, label: 'RED CI: the failed log goes to a fixer, then checks, review, commit and push' },
+  ],
+  footer: 'It never merges or force-pushes. When it cannot go on, it stops with a report or a question for you.',
+};
+
 // ---- the end-to-end test and screenshot path ---------------------------------------------------------------------
 
 const lay6e = layoutFor(6);
@@ -431,6 +454,7 @@ export const DIAGRAMS = {
   'factory-solo': FACTORY_SOLO,
   'factory-team': FACTORY_TEAM,
   'factory-org': FACTORY_ORG,
+  'factory-script': FACTORY_SCRIPT,
   e2e: E2E,
 };
 

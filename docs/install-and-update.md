@@ -8,6 +8,10 @@ Sections 8 and 9 of the former README: requirements, what the installer does, wh
 
 - **Node 18 or newer.** The installer is plain Node with no dependencies.
 - **git** is needed only for the hook step; without a git repository the hooks are reported, not written.
+- **Only if you use them:** the GitHub CLI `gh` (or `glab` for GitLab, interactive factory only) for a factory in
+  `pr` mode, `gh extension install github/gh-stack` to link stacks, Claude Code or OpenCode with a local model
+  server for the script-driven factory's workers, a `FIGMA_TOKEN` variable to read designs, and Playwright for
+  browser tests (`node scripts/e2e-setup.mjs` installs it).
 - Windows, macOS and Linux. The tests and the install smoke test run on all three, on Node 18 and 22, in CI
   (current state: [section 11](design-and-evidence.md#11-how-it-was-checked-and-what-is-not-proven)).
 
@@ -179,7 +183,8 @@ After the setup has run, you change it with `config`, not by running the setup a
 Turning something off removes only what the kit installed for it (a file you edited since is kept and reported); turning
 it on installs it again from the kit folder, with no network. A change that other things depend on is refused with the
 list, unless you add `--cascade`. Pieces a feature pulled in stay on, and the plan names them (`--prune` turns them off
-too). The level of a feature is a name, not a mode: the factory is `on` for local, `pr` or `pr-watch`.
+too). The level of a feature is a name, not a mode: the factory is `on` for local, `pr`, `pr-watch` or
+`script-driven` (experimental).
 
 **Running the setup again** starts from your recorded choices (`choices.json`), not from the defaults, so it keeps what
 you turned off with the manager and turns on again only what your answers include, saying so in a NOTE. It never turns
@@ -201,6 +206,10 @@ checked and what was not: [design-and-evidence.md](design-and-evidence.md#11-how
 | `node scripts/check-review-gate.mjs record --blocking <n> ...` | Records a finished review | No |
 | `node scripts/test-edit-guard.mjs start / lock / stop / status` | Fix mode for the test-edit guard | No |
 | `node scripts/run-claude-checks.mjs --yes` | Asks `claude -p` about `@` imports and skill triggers | **Yes** (opt-in, uses your usage) |
+| `node scripts/factory-run.mjs` (`--detach`, `--wait`, `--help`) | The script-driven factory ([factory.md](factory.md#script-driven-experimental)) | **Yes** (its workers) |
+| `node scripts/factory-guard.mjs status` | Buckets, cost and last activity of a factory run | No |
+| `node scripts/local-llm-check.mjs --all-local` | Is the local model server up and the model loaded? | No |
+| `node scripts/token-watcher.mjs` | Turns and tokens per factory step | No |
 
 **By hand, without the installer:** pick pieces from the tables, follow `adapters/<your tool>.md` for the
 locations, fill the `<...>` placeholders in the templates, and wire the hooks yourself.

@@ -65,7 +65,8 @@ add it later, run step 2 again and answer yes.
 
 Then, with an approved `PLAN.md`, start it by hand with `/wk-run-factory` (Codex: `$wk-run-factory`). It builds,
 verifies, reviews and commits each bucket; in `pr` mode it also pushes feature branches, opens the pull requests and
-watches CI. It never merges. Details, proof and the script-driven `/wk-run-factory-driver`: [`docs/factory.md`](docs/factory.md).
+watches CI. It never merges. Details and proof: [`docs/factory.md`](docs/factory.md). **New in 0.6.0 (experimental, GitHub
+only):** `/wk-run-factory-driver` (`-local` for a local model) has a script run the plan with a fresh worker per step; [autonomous mode](docs/autonomous-mode.md), off by default, runs without questions.
 
 **6. Optional: end-to-end tests and screenshots** (works with the factory on or off). Paste:
 
@@ -130,9 +131,8 @@ Every other feature and setting, which ones the factory turns on and locks, and 
 
 ## Status and feedback
 
-`ai-workspace-kit` is on npm. It is an early version (0.x), so expect rough edges (the version is in `package.json`).
-To remove everything the kit installed, see [Uninstall](#uninstall). How releases are made: [`RELEASING.md`](RELEASING.md).
-What is proven and what is not: [how it was checked](docs/design-and-evidence.md#11-how-it-was-checked-and-what-is-not-proven).
+`ai-workspace-kit` is on npm. It is an early version (0.x), so expect rough edges. What changed, and how to upgrade: [`CHANGELOG.md`](CHANGELOG.md).
+To remove everything the kit installed, see [Uninstall](#uninstall). How releases are made: [`RELEASING.md`](RELEASING.md). What is proven and what is not: [how it was checked](docs/design-and-evidence.md#11-how-it-was-checked-and-what-is-not-proven).
 
 **Want to contribute?** Open an issue first, then a pull request from a fork: see [CONTRIBUTING.md](CONTRIBUTING.md).
 

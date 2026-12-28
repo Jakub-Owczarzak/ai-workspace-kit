@@ -78,15 +78,15 @@ folder; the setup prompt and the `apply` program then put each piece you chose w
  npx ... init  ---copies everything--->             .claude/workspace-kit/     the kit's own folder
                                                           |   setup prompt + `apply`: only what you choose
                                                           v
- rules/        9 short rules          --apply-->    a marked block in CLAUDE.md (Claude Code alone)
+ rules/        10 short rules         --apply-->    a marked block in CLAUDE.md (Claude Code alone)
                                                     or in AGENTS.md (any other tool)
- skills/       11 skills              --apply-->    .claude/skills/wk-<name>/   (or .agents/skills/, .cline/skills/)
+ skills/       16 skills              --apply-->    .claude/skills/wk-<name>/   (or .agents/skills/, .cline/skills/)
  templates/    AGENTS.md, PLAN.md,    --apply-->    AGENTS.md, PLAN.md, REVIEW.md, CHANGELOG.md (only if missing),
                REVIEW.md, agents/,                  .claude/agents/reviewer.md, .claude/workflow.json,
                workflow.json, hooks/                a marked block in your git hooks (pre-commit, pre-push)
  templates/scripts/  the checks       --apply-->    scripts/*.mjs
  catalog/      every option, explained (read by the questionnaire)
- bin/ lib/     the installer: init, apply, uninstall (copied too, so setup needs no network)
+ bin/ lib/     the installer: init, apply, config, uninstall (copied too, so setup needs no network)
  docs/ adapters/ stacks/                            reference only; they stay in .claude/workspace-kit/
 ```
 

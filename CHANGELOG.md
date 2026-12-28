@@ -1,0 +1,101 @@
+# Changelog
+
+What changes for a user of the kit, per release. Numbers in brackets are pull requests. **Experimental** means
+it has run with stand-in workers or a few real runs only. Releases before 0.6.0 have no entry here.
+
+## 0.6.0 (not released yet)
+
+### Upgrading
+
+- In the project: `npx ai-workspace-kit@latest init --force`, then `apply --dry-run`, then `apply`. Skills and
+  scripts you did not edit are updated; edited ones are skipped. [#55, #77]
+- An upgrade turns no new option on. The secret read guard is on by default in a new install; in an existing one
+  you get a notice, and you add `check.secret-read-guard` to `enabled` in `.claude/workspace-kit/choices.json`. [#79]
+- Model workers no longer receive secret-looking shell variables. If a worker needs one (for example
+  `NPM_TOKEN`), name it in `passEnv` in `.claude/orchestrator.json`. [#77]
+- Commit the kit's changed files before a factory run; the factory does not start with them uncommitted. An
+  unedited kit update is committed for you. [#59, #83, #104]
+- The factory stays off until `factory.mode` is set. Autonomous mode is off unless `"autonomy": "full"` is set. [#18]
+
+### Added: the factory
+
+- **Script-driven factory (experimental, GitHub only).** `scripts/factory-run.mjs` takes an approved plan through
+  build, checks, review, commit, push and pull requests. Start it with `/wk-run-factory-driver` or
+  `/wk-run-factory-driver-local`. `--detach` keeps it running after the chat ends, `--wait` follows it and
+  `--help` lists the options. [#18, #27, #49, #54, #62, #63, #66, #78]
+- **Workers you configure** in `.claude/orchestrator.json`: Claude Code, or a local model through OpenCode. A
+  Claude worker starts clean, without your CLAUDE.md, memory, hooks, settings or connectors, which costs fewer
+  tokens. [#18, #49]
+- **Autonomous mode (opt-in, experimental):** a decision policy in the plan, no permission prompts but a deny
+  list, an AI manager that waits out a usage limit, and a budget for the whole run. See
+  [autonomous mode](docs/autonomous-mode.md). [#18, #33, #66]
+- **Supervisor (experimental):** a short worker for a blocker that no known repair covers (`factory.supervisor`,
+  `factory.supervisorCalls`, `factory.supervisorBudgetUsd`). [#22, #43, #66]
+- **Design numbers are saved before the first bucket**, in `design/sources/`, not committed by default. [#18, #20, #21, #68]
+- **Plan audit:** warns when the plan and the design disagree. It never stops a run. [#41]
+- **Interaction check (experimental):** clicks through a running web app and reports dead controls, headers
+  without names and sideways scrolling. [#38, #40]
+- **Review follow-up:** open review items are kept in a ledger you can answer; before the third fix round a
+  read-only worker looks for the cause; a final report shows which design frames were built. [#42, #44, #46]
+- **New plan lines:** `Changes tests:`, `Needs:`, `Time limit:`, `Layout check:`, `Conventions:`, several folders
+  on a `Design:` line, a `Figma:` link on its own, and `# services` lines in `AGENTS.md`. [#29, #30, #52, #63, #65, #70, #75, #82]
+- **`expected to fail until <what>`** on a command in `AGENTS.md`: the check runs, its failure does not count. [#105]
+- **New `factory-guard.mjs` commands**, among them `verify`, `status`, `report`, `finish` and `reset-run`. [#18, #20, #25, #71, #81, #83, #86]
+- Token use per step in the pull request text. [#18]
+- Python, .NET, Go and Rust projects are recognised by the factory checks (not run on a real project). [#45]
+- Browser test setup in one script (`scripts/e2e-setup.mjs`, checked with Expo only) and a static server for
+  end-to-end tests without packages (`scripts/e2e-serve.mjs`, not yet run with a real suite). [#74, #94]
+- A run log in `.claude/factory/run-log.txt`, for interactive runs too. [#73, #86]
+
+### Added: skills, rules and options
+
+- **Code rules** (`/wk-code-rules`, on by default): drafts code rules for your versions and saves them after your
+  approval. Not yet run with a model. [#47]
+- **Wrap up** (`/wk-wrap-up`, on by default): writes a handoff and the prompt for the next session. [#98]
+- **Current code rule** (on by default) and a fuller readable code rule. [#47]
+- **UI markup rule** (off by default, for projects with a user interface). [#37]
+- **Secret read guard** (on by default): see Security. [#79, #89]
+- **Delete merged branches** (GitHub workflow, off by default). [#25]
+- The builder and fixer can read official documentation on the web. [#58]
+
+### Changed
+
+- Pull requests are stacked and the first one targets the default branch, so a merged stack reaches `main`. [#25]
+- Checks run the project's build, `check:*`, lint, type and test scripts in every bucket; a missing command stops
+  the run before anything is built. [#62, #99]
+- A failed test is run once more and reported as flaky when it passes. [#85, #92]
+- Only bugs hold a commit; in an interactive run, bugs that do not block are recorded as known gaps after three
+  fix rounds. [#65, #80]
+- A test-first bucket runs its new tests on the old code first, and the reviewer is told the result. [#65]
+- A test that an earlier bucket added may be updated with the new behaviour; removed, skipped or loosened checks
+  still block. [#75, #76]
+- Questions only you can answer (a login, a secret, a yes to a push or deploy) come to you. [#70, #72]
+- Recovery may repair a crashing end-to-end test server, within limits, and names it in the pull request. [#93]
+- Browser workers are limited by free memory (`limits.e2eWorkers` sets a number). [#64, #100, #101]
+- A usage limit that resets within 6 hours is waited out. [#66]
+- One run at a time per folder; a new start says why the last one stopped. [#27, #54, #81]
+- A finished run removes what it left behind and lists the known gaps. [#46, #71, #84, #90]
+- Design review compares table columns and scroll width, six pictures at a time. [#31, #36]
+- Each screenshot is kept once; long pull request texts are cut to fit. [#50, #51, #60, #67, #96]
+- A kit file that differs only in line endings counts as unchanged. [#73, #91]
+
+### Fixed
+
+- A new plan no longer takes over the progress of an old one, including when both share a bucket. [#63, #68]
+- Moved files, ignored but tracked files, and files that appeared between two starts no longer break or pollute a
+  bucket commit. [#27, #35, #102]
+- A worker time-out ends everything the worker started; `adb` and the browser extension keep running. [#27, #103]
+- A restarted builder gets the last open review and your answers. [#28]
+- A stale lock is removed; a missing program or a stopped Docker stops the run instead of wasting fix rounds. [#73, #99]
+- Workers no longer stop your database or Docker services, and tool-installed files stay out of commits. [#70, #72]
+- Old test evidence, old handoffs and checks that could not run no longer give a wrong result. [#68, #88, #91]
+- The final summary says what was pushed and waits for CI. [#50, #54]
+- A misspelled argument starts nothing. [#78]
+
+### Security
+
+- **Secret read guard:** refuses to print `.env`, `.env.*` and `.dev.vars`, and a bare `env` or `printenv`. It is
+  not a sandbox: it does not cover `echo $NAME` or PowerShell's `Env:`. [#79, #89]
+- Autonomous mode keeps a deny list that nothing switches off. A local OpenCode worker has no such list. [#18, #49]
+- The supervisor cannot switch tests off, and its edits outside the factory folder are undone. [#43]
+- A commit is refused after a failed check; `--owner-accepted` overrides it and is logged. [#97]

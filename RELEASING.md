@@ -75,8 +75,9 @@ needs `id-token: write` (it has it), npm 11.5.1 or later (it installs one) and t
 ## Later releases
 
 1. Merge your work to `main` and wait for CI (all six jobs ran and passed).
-2. Set the new version in `package.json` (`npm version patch --no-git-tag-version`, or edit it), open a pull request
-   and merge it.
+2. Set the new version in `package.json` (`npm version patch --no-git-tag-version`, or edit it) and give the
+   version its section in `CHANGELOG.md`: everything a user will notice since the last tag, with the upgrade steps,
+   and the release date. Open a pull request and merge it.
 3. Tag the commit on `main` and push the tag:
 
    ```text

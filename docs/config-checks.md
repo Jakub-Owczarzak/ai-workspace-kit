@@ -5,7 +5,7 @@ of what is loaded every session. The playbook this kit follows says the configur
 deserves the regression testing that code gets. These checks are the local, cheap version of that.
 
 Install by copying `templates/scripts/` (the `*.mjs` files, not the tests) into the project's `scripts/`
-folder. They need Node 22+ and no packages.
+folder. They need Node 18 or newer and no packages.
 
 ## The commands
 
@@ -23,6 +23,14 @@ Useful flags: `--root <dir>` (check another project), `--skills-dir <dir>` (repe
 in installed skills; do not use it on the kit itself, whose skills are templates).
 
 Add a shortcut to the project's `package.json`: `"check:config": "node scripts/check-config.mjs"`.
+
+## The secret read guard (`check.secret-read-guard`)
+
+A Claude Code hook, installed into `.claude/settings.json`, that refuses to read `.env`, `.env.*` and `.dev.vars`
+and to run a bare `env` or `printenv`, so keys do not end up in a conversation. There is nothing to run by hand.
+It is on by default in a new install; an existing install turns it on by adding its id to `enabled` in
+`.claude/workspace-kit/choices.json` and running `apply` again. It is not a sandbox: `echo $NAME` and
+PowerShell's `Env:` get through, and other AI tools do not run it.
 
 ## What each check proves, and what it does not
 
