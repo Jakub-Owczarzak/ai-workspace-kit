@@ -1,7 +1,7 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 620" width="1200" height="620" role="img" aria-label="Script-driven factory: you approve the plan and start a script, which runs a fresh worker to build each bucket, runs the checks, has a fresh reviewer read the change, commits, and in pr mode pushes, opens stacked pull requests and watches CI; nothing is merged" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, Helvetica, Arial, sans-serif">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 900" width="1200" height="900" role="img" aria-label="Script-driven factory: you approve the plan and start a script, which runs a fresh worker to build each bucket, runs the checks, has a fresh reviewer read the change, commits, and in pr mode pushes, opens stacked pull requests and watches CI; nothing is merged" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, Helvetica, Arial, sans-serif">
 <title>Script-driven factory: you approve the plan and start a script, which runs a fresh worker to build each bucket, runs the checks, has a fresh reviewer read the change, commits, and in pr mode pushes, opens stacked pull requests and watches CI; nothing is merged</title>
 <defs><marker id="arrow" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#9da7b3"/></marker><marker id="arrow-entry" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#e3b341"/></marker><marker id="arrow-fail" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#f0883e"/></marker><marker id="arrow-changes" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#58a6ff"/></marker><marker id="arrow-ci" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#f85149"/></marker></defs>
-<rect x="1" y="1" width="1198" height="618" rx="16" fill="#0d1117" stroke="#3d444d" stroke-width="2"/>
+<rect x="1" y="1" width="1198" height="898" rx="16" fill="#0d1117" stroke="#3d444d" stroke-width="2"/>
 <text x="37" y="48" font-size="24" font-weight="700" fill="#e6edf3">Script-driven factory: a script runs the plan (experimental)</text>
 <text x="37" y="72" font-size="14" fill="#9da7b3">No AI manager: the script decides each step. Every worker starts fresh. GitHub only. You merge.</text>
 <line x1="12" y1="238" x2="58" y2="238" stroke="#e3b341" stroke-width="1.8" marker-end="url(#arrow-entry)"/>
@@ -94,15 +94,32 @@
 <text x="284.2857142857143" y="389" font-size="12.5" fill="#58a6ff">CHANGES: a fixer works on the findings, then the review runs again (3 rounds at most)</text>
 <path d="M 1102 282 V 420 H 226.28571428571428 V 284" fill="none" stroke="#f85149" stroke-width="2" stroke-linejoin="round" marker-end="url(#arrow-ci)"/>
 <text x="284.2857142857143" y="437" font-size="12.5" fill="#f85149">RED CI: the failed log goes to a fixer, then checks, review, commit and push</text>
-<rect x="37" y="484" width="32" height="17" rx="8.5" fill="#e3b341"/><text x="53" y="496.2" text-anchor="middle" font-size="10.5" font-weight="700" fill="#0d1117">YOU</text>
-<text x="79" y="497" font-size="12.5" fill="#9da7b3">a person decides or acts: approves, asks, pushes, merges</text>
-<rect x="597" y="484" width="25" height="17" rx="8.5" fill="#58a6ff"/><text x="609.5" y="496.2" text-anchor="middle" font-size="10.5" font-weight="700" fill="#0d1117">AI</text>
-<text x="632" y="497" font-size="12.5" fill="#9da7b3">the assistant, working under the rules and skills</text>
-<rect x="37" y="510" width="32" height="17" rx="8.5" fill="#3fb950"/><text x="53" y="522.2" text-anchor="middle" font-size="10.5" font-weight="700" fill="#0d1117">RUN</text>
-<text x="79" y="523" font-size="12.5" fill="#9da7b3">a script, a git hook or a CI job</text>
-<rect x="597" y="510" width="38" height="17" rx="8.5" fill="#f85149"/><text x="616" y="522.2" text-anchor="middle" font-size="10.5" font-weight="700" fill="#ffffff">HARD</text>
-<text x="645" y="523" font-size="12.5" fill="#9da7b3">something blocks (only where the hook or tool is installed)</text>
-<rect x="37" y="536" width="34" height="17" rx="6" fill="none" stroke="#9da7b3" stroke-width="1.4" stroke-dasharray="4 3"/>
-<text x="81" y="549" font-size="12.5" fill="#9da7b3">dashed box: happens only in some cases (the note says when)</text>
-<text x="37" y="576" font-size="12.5" fill="#9da7b3">It never merges or force-pushes. When it cannot go on, it stops with a report or a question for you.</text>
+<text x="37" y="490" font-size="15" font-weight="700" fill="#e6edf3">What else the script does</text>
+<rect x="37" y="508" width="52" height="17" rx="8.5" fill="#6e7681"/><text x="63" y="520.2" text-anchor="middle" font-size="10.5" font-weight="700" fill="#ffffff">BEFORE</text>
+<text x="101" y="521" font-size="12.5" fill="#9da7b3">Preflight checks the plan and the programs and keys it needs. The plan audit warns when plan and design disagree. Design numbers are saved.</text>
+<rect x="37" y="536" width="45" height="17" rx="8.5" fill="#f0883e"/><text x="59.5" y="548.2" text-anchor="middle" font-size="10.5" font-weight="700" fill="#ffffff">STUCK</text>
+<text x="94" y="549" font-size="12.5" fill="#9da7b3">Supervisor: a short worker for a blocker that no known repair covers (factory.supervisor, 1.5 dollars per call). Diagnoser: finds the cause</text>
+<text x="94" y="565" font-size="12.5" fill="#9da7b3">before the third fix round.</text>
+<rect x="37" y="580" width="58" height="17" rx="8.5" fill="#2ea043"/><text x="66" y="592.2" text-anchor="middle" font-size="10.5" font-weight="700" fill="#ffffff">SCREENS</text>
+<text x="107" y="593" font-size="12.5" fill="#9da7b3">With tests.e2e on: end-to-end tests and screenshots, design comparison pair by pair, and an interaction check that clicks through a web app.</text>
+<rect x="37" y="608" width="52" height="17" rx="8.5" fill="#a371f7"/><text x="63" y="620.2" text-anchor="middle" font-size="10.5" font-weight="700" fill="#ffffff">MEMORY</text>
+<text x="101" y="621" font-size="12.5" fill="#9da7b3">Open review items go to a ledger that you answer. The state is saved, so a stopped run goes on. A run log and token use per step are kept.</text>
+<rect x="37" y="636" width="58" height="17" rx="8.5" fill="#58a6ff"/><text x="66" y="648.2" text-anchor="middle" font-size="10.5" font-weight="700" fill="#ffffff">CONTROL</text>
+<text x="107" y="649" font-size="12.5" fill="#9da7b3">--detach keeps it running after the chat ends, --wait follows it, --budget caps the money. Autonomous mode (off by default) runs without</text>
+<text x="107" y="665" font-size="12.5" fill="#9da7b3">questions.</text>
+<rect x="37" y="680" width="52" height="17" rx="8.5" fill="#db61a2"/><text x="63" y="692.2" text-anchor="middle" font-size="10.5" font-weight="700" fill="#ffffff">SAFETY</text>
+<text x="101" y="693" font-size="12.5" fill="#9da7b3">Workers start clean and get no secret-looking variables of your shell. A worker that commits or switches branches stops the run.</text>
+<rect x="37" y="708" width="45" height="17" rx="8.5" fill="#57606a"/><text x="59.5" y="720.2" text-anchor="middle" font-size="10.5" font-weight="700" fill="#ffffff">AFTER</text>
+<text x="94" y="721" font-size="12.5" fill="#9da7b3">A final report of which design frames were built, then the run removes its leftovers (pr mode).</text>
+<rect x="37" y="764" width="32" height="17" rx="8.5" fill="#e3b341"/><text x="53" y="776.2" text-anchor="middle" font-size="10.5" font-weight="700" fill="#0d1117">YOU</text>
+<text x="79" y="777" font-size="12.5" fill="#9da7b3">a person decides or acts: approves, asks, pushes, merges</text>
+<rect x="597" y="764" width="25" height="17" rx="8.5" fill="#58a6ff"/><text x="609.5" y="776.2" text-anchor="middle" font-size="10.5" font-weight="700" fill="#0d1117">AI</text>
+<text x="632" y="777" font-size="12.5" fill="#9da7b3">the assistant, working under the rules and skills</text>
+<rect x="37" y="790" width="32" height="17" rx="8.5" fill="#3fb950"/><text x="53" y="802.2" text-anchor="middle" font-size="10.5" font-weight="700" fill="#0d1117">RUN</text>
+<text x="79" y="803" font-size="12.5" fill="#9da7b3">a script, a git hook or a CI job</text>
+<rect x="597" y="790" width="38" height="17" rx="8.5" fill="#f85149"/><text x="616" y="802.2" text-anchor="middle" font-size="10.5" font-weight="700" fill="#ffffff">HARD</text>
+<text x="645" y="803" font-size="12.5" fill="#9da7b3">something blocks (only where the hook or tool is installed)</text>
+<rect x="37" y="816" width="34" height="17" rx="6" fill="none" stroke="#9da7b3" stroke-width="1.4" stroke-dasharray="4 3"/>
+<text x="81" y="829" font-size="12.5" fill="#9da7b3">dashed box: happens only in some cases (the note says when)</text>
+<text x="37" y="856" font-size="12.5" fill="#9da7b3">It never merges or force-pushes. When it cannot go on, it stops with a report or a question for you.</text>
 </svg>

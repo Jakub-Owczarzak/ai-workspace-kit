@@ -159,7 +159,7 @@ function panelSvg(panel) {
   const parts = [`<text x="37" y="${panel.y}" font-size="15" font-weight="700" fill="${COLOR.text}">${escapeXml(panel.title)}</text>`];
   let y = panel.y + 18;
   for (const row of panel.rows) {
-    const made = chip(37, y, row.label, COLOR[row.label.toLowerCase()], '#ffffff');
+    const made = chip(37, y, row.label, row.color ?? COLOR[row.label.toLowerCase()], '#ffffff');
     parts.push(made.svg);
     const lines = wrap(row.text, 142);
     lines.forEach((line, i) => {
@@ -411,6 +411,20 @@ const FACTORY_SCRIPT = {
     { name: 'changes', from: 3, to: 1, y: LOOP_TOP + 92, arriveOffset: -17, color: COLOR.blue, limitX: lay8.centerX(7), label: 'CHANGES: a fixer works on the findings, then the review runs again (3 rounds at most)' },
     { name: 'ci', from: 7, to: 1, y: LOOP_TOP + 140, arriveOffset: -34, color: COLOR.hard, limitX: WIDTH - 40, label: 'RED CI: the failed log goes to a fixer, then checks, review, commit and push' },
   ],
+  height: 900,
+  panel: {
+    y: 490,
+    title: 'What else the script does',
+    rows: [
+      { label: 'BEFORE', color: COLOR.solo, text: 'Preflight checks the plan and the programs and keys it needs. The plan audit warns when plan and design disagree. Design numbers are saved.' },
+      { label: 'STUCK', color: COLOR.orange, text: 'Supervisor: a short worker for a blocker that no known repair covers (factory.supervisor, 1.5 dollars per call). Diagnoser: finds the cause before the third fix round.' },
+      { label: 'SCREENS', color: COLOR.browser, text: 'With tests.e2e on: end-to-end tests and screenshots, design comparison pair by pair, and an interaction check that clicks through a web app.' },
+      { label: 'MEMORY', color: COLOR.team, text: 'Open review items go to a ledger that you answer. The state is saved, so a stopped run goes on. A run log and token use per step are kept.' },
+      { label: 'CONTROL', color: COLOR.blue, text: '--detach keeps it running after the chat ends, --wait follows it, --budget caps the money. Autonomous mode (off by default) runs without questions.' },
+      { label: 'SAFETY', color: COLOR.org, text: 'Workers start clean and get no secret-looking variables of your shell. A worker that commits or switches branches stops the run.' },
+      { label: 'AFTER', color: COLOR.off, text: 'A final report of which design frames were built, then the run removes its leftovers (pr mode).' },
+    ],
+  },
   footer: 'It never merges or force-pushes. When it cannot go on, it stops with a report or a question for you.',
 };
 
