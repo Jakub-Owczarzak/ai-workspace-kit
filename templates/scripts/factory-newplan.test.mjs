@@ -26,6 +26,31 @@ describe('a new plan in a folder that already ran one', () => {
     const archive = join(project.root, '.claude', 'factory', 'archive');
     assert.ok(existsSync(join(archive, readdirSync(archive)[0], 'driver-state.json')));
   });
+
+  // The new plan's bucket 1 has the number and name of the old one's, and the rest is different.
+  const retitle = (project, edit) => {
+    const file = join(project.root, 'PLAN.md');
+    writeFileSync(file, edit(readFileSync(file, 'utf8').replace(/^#\s+.+$/m, '# Another plan')));
+    git(project.root, 'commit', '-q', '-a', '-m', 'retitled');
+  };
+  const afterFirstPlan = async (edit) => {
+    const project = makeProject({ names: ['Alpha', 'Beta'] });
+    assert.equal((await project.run()).status, 'done', project.output.join('\n'));
+    git(project.root, 'checkout', '-q', 'main');
+    retitle(project, edit);
+    await project.run();
+    return project;
+  };
+
+  it('does not take over a bucket that only shares its number and name with an old one', async () => {
+    const project = await afterFirstPlan((plan) => plan.replaceAll('Beta', 'Gamma').replace(/\| done[^|\n]*\|/g, '| todo |'));
+    assert.match(project.output.join('\n'), /PLAN\.md is a new plan/);
+  });
+
+  it('keeps the progress when only the title changed', async () => {
+    const project = await afterFirstPlan((plan) => plan);
+    assert.doesNotMatch(project.output.join('\n'), /PLAN\.md is a new plan/);
+  });
 });
 
 describe('a start that saved no bucket yet', () => {

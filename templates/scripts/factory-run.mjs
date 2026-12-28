@@ -1348,10 +1348,11 @@ function writeState(root, state) {
 
 /**
  * A new PLAN.md in a folder that already ran another one: the saved progress is the old plan's, and its "bucket 1 is done"
- * would skip the new bucket 1. When no saved bucket is in the plan (same number and name), everything saved is moved to
- * `.claude/factory/archive/<time>/` and the run starts clean. A start that saved no bucket yet (`--sources-only`) still saved the
- * old plan's design sources and start point: there the plan's title, against the copy kept of the last start, tells the plans apart.
- * Returns that folder, or null.
+ * would skip the new bucket 1. The plan is new when no saved bucket is in it (same number and name), or when only some are and
+ * the plan has another title than the copy kept of the last start and lost rows of that copy: two plans often share a first
+ * bucket. Then everything saved is moved to `.claude/factory/archive/<time>/` and the run starts clean. A start that saved no
+ * bucket yet (`--sources-only`) still saved the old plan's design sources and start point: there the title alone tells the plans
+ * apart. Returns that folder, or null.
  */
 function setOldPlanAside(root) {
   const saved = Object.entries(readState(root).buckets);
@@ -1360,14 +1361,18 @@ function setOldPlanAside(root) {
   const planText = readFileSync(planFile, 'utf8');
   const rows = bucketRows(planText);
   if (!rows.length) return null;
+  const title = (text) => text.match(/^#\s+(.+)$/m)?.[1].trim();
+  const last = join(root, PLAN_COPY);
+  const lastText = existsSync(last) ? readFileSync(last, 'utf8') : '';
+  const before = title(lastText);
+  const retitled = Boolean(before && title(planText) && before !== title(planText));
+  const inPlan = (id, name) => rows.some((row) => row.id === id && (!name || row.name === name));
   if (saved.length) {
-    if (saved.some(([id, bucket]) => rows.some((row) => row.id === id && (!bucket.name || row.name === bucket.name)))) return null;
-  } else {
-    const title = (text) => text.match(/^#\s+(.+)$/m)?.[1].trim();
-    const last = join(root, PLAN_COPY);
-    if (!existsSync(statePath(root)) || !existsSync(last)) return null;
-    const before = title(readFileSync(last, 'utf8'));
-    if (!before || !title(planText) || before === title(planText)) return null;
+    const kept = saved.filter(([id, bucket]) => inPlan(id, bucket.name)).length;
+    const lostRows = () => bucketRows(lastText).some((row) => !inPlan(row.id, row.name));
+    if (kept === saved.length || (kept && !(retitled && lostRows()))) return null;
+  } else if (!existsSync(statePath(root)) || !retitled) {
+    return null;
   }
   const archive = join(FACTORY_DIR, 'archive', new Date().toISOString().replace(/[:.]/g, '-'));
   mkdirSync(join(root, archive), { recursive: true });
