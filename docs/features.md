@@ -17,7 +17,7 @@ A **variant** is a profile (**Solo**, **Team** or **Org**), with or without the 
 
 **How you change things.** Every ✅ and ⬜ row is yours to switch. A *feature* (option) is chosen in the setup questions, or later by editing the `enabled` list in `.claude/workspace-kit/choices.json` and running `node .claude/workspace-kit/bin/cli.mjs apply --choices .claude/workspace-kit/choices.json`. A *setting* (control) is changed with `overrides` in `.claude/workflow.json` (for example `"factory.mode": "pr"`), or for one command with the environment variable in the last column (for example `FACTORY_MODE=pr`). The *fixed safeguards* below are not settings.
 
-<details><summary>Features you can switch on or off (50)</summary>
+<details><summary>Features you can switch on or off (51)</summary>
 
 **Rules**
 
@@ -43,6 +43,7 @@ A **variant** is a profile (**Solo**, **Team** or **Org**), with or without the 
 | Router (`skill.workspace-router`) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |   |
 | Goal-first planner (`skill.goal-first-planner`) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |   |
 | Wrap up a session (`skill.wrap-up`) *new in 0.6.0* | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |   |
+| Explainer (`skill.karpathy-explainer`) *new in 0.6.0* | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |   |
 | Pull request description (`skill.pr-description`) | ✅ | ✅ | ✅ | 🔒 | 🔒 | 🔒 |   |
 | Readable fix plan (`skill.readable-fix-plan`) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |   |
 | Harsh maintainability review (`skill.ultra-code-quality-review`) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |   |

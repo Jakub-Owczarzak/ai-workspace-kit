@@ -517,6 +517,12 @@
  "skills/wk-goal-first-planner/triggers.json": [
   "1f123e88fb77be5ee8c170aad33e53777963b41d0fc716bcac8e86cb136f21de"
  ],
+ "skills/wk-karpathy-explainer/SKILL.md": [
+  "54967212a9eb21cb563c20a5be67f87813eba9f077fe4806ec4566faad5f6f0b"
+ ],
+ "skills/wk-karpathy-explainer/triggers.json": [
+  "963f532b7ec25c773f50b37ef40816b23596cdc53103f1c639decc1a958e8557"
+ ],
  "skills/wk-pr-description/SKILL.md": [
   "93b50663f218880a5300c6d7c68d49496ff782c1990adf7e19e54a8cdf1ab4d8",
   "d314d6011ab24b088f9982fc6b29e0365fb1f364f54a4fbbbe1f54c67a7a8da3",
