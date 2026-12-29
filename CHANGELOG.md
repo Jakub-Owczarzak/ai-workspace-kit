@@ -7,8 +7,9 @@ it has run with stand-in workers or a few real runs only. Releases before 0.6.0 
 
 ### Upgrading
 
-- In the project: `npx ai-workspace-kit@latest init --force`, then `apply --dry-run`, then `apply`. Skills and
-  scripts you did not edit are updated; edited ones are skipped. [#55, #77]
+- In the project: `npx ai-workspace-kit@latest init --force`, then
+  `npx ai-workspace-kit@latest apply --choices .claude/workspace-kit/choices.json --dry-run`, then the same
+  command without `--dry-run`. Skills and scripts you did not edit are updated; edited ones are skipped. [#55, #77]
 - An upgrade turns no new option on. The secret read guard is on by default in a new install; in an existing one
   you get a notice, and you add `check.secret-read-guard` to `enabled` in `.claude/workspace-kit/choices.json`. [#79]
 - Model workers no longer receive secret-looking shell variables. If a worker needs one (for example
@@ -42,7 +43,8 @@ it has run with stand-in workers or a few real runs only. Releases before 0.6.0 
 - **`expected to fail until <what>`** on a command in `AGENTS.md`: the check runs, its failure does not count. [#105]
 - **New `factory-guard.mjs` commands**, among them `verify`, `status`, `report`, `finish` and `reset-run`. [#18, #20, #25, #71, #81, #83, #86]
 - Token use per step in the pull request text. [#18]
-- Python, .NET, Go and Rust projects are recognised by the factory checks (not run on a real project). [#45]
+- The factory checks work with Python, .NET and Go projects, and recognise `cargo` commands for Rust (none of
+  these run on a real project). [#45]
 - Browser test setup in one script (`scripts/e2e-setup.mjs`, checked with Expo only) and a static server for
   end-to-end tests without packages (`scripts/e2e-serve.mjs`, not yet run with a real suite). [#74, #94]
 - A run log in `.claude/factory/run-log.txt`, for interactive runs too. [#73, #86]
@@ -77,15 +79,17 @@ it has run with stand-in workers or a few real runs only. Releases before 0.6.0 
 - A usage limit that resets within 6 hours is waited out. [#66]
 - One run at a time per folder; a new start says why the last one stopped. [#27, #54, #81]
 - A finished run removes what it left behind and lists the known gaps. [#46, #71, #84, #90]
-- Design review compares table columns and scroll width, six pictures at a time. [#31, #36]
+- Design review compares table columns and scroll width, up to six screenshot-and-design pairs per reviewer call
+  (three with a local reviewer). [#31, #36]
 - Each screenshot is kept once; long pull request texts are cut to fit. [#50, #51, #60, #67, #96]
 - A kit file that differs only in line endings counts as unchanged. [#73, #91]
 
 ### Fixed
 
 - With several tools, `config` no longer cuts the rules block from a `CLAUDE.md` that git keeps while git ignores
-  `AGENTS.md`; `apply` keeps both copies up to date.
-
+  `AGENTS.md`; `apply` keeps both copies up to date. [#109]
+- An upgrade no longer counts a new option as announced while something it requires is off; you hear about it
+  once that is on. [#110]
 - A new plan no longer takes over the progress of an old one, including when both share a bucket. [#63, #68]
 - Moved files, ignored but tracked files, and files that appeared between two starts no longer break or pollute a
   bucket commit. [#27, #35, #102]

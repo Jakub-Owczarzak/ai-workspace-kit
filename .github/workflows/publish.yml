@@ -64,7 +64,8 @@ jobs:
     name: publish to npm
     needs: verify
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    # "npm publish" runs the whole test suite again (prepublishOnly), so this needs room for that.
+    timeout-minutes: 20
     # An environment named "npm" lets the owner add "required reviewers" in the repository settings, which turns
     # this job into a manual approval step. Without that setting it runs straight away.
     environment: npm
