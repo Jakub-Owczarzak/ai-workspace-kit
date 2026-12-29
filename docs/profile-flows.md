@@ -275,8 +275,8 @@ The three charts above are the factory run by an AI manager (`/wk-run-factory`).
 | GitLab (gitlab.com): chained merge requests, a red bottom layer, a fix, a no-force restack, green | A self-managed GitLab server |
 | A real CI pipeline with a fixable and an unfixable red check (and a one-line documentation fix made by the orchestrator under `factory.fastFix: docs`, approved by `fast-check`, with no builder or reviewer): found, read, fixed by a fresh builder, re-reviewed, restacked by merge with no force push; a stop with a written report for a check that needs an outside approval (twice); the counter's stop (`ciFixAttempts: 0`, report-only) with a report; a resume in a fresh session that rebuilds nothing and watches CI | The attempt counter's stop with a positive cap, reached after real fix attempts in a live loop (the live stop was with `ciFixAttempts: 0`; the earlier stops were the agent's judgment) |
 | `org` profile, end to end on a small project: `pushConfirm: ask` stopped before the first push, a `[bug]` from the reviewer was fixed and re-reviewed before any PR, a recorded review for every pushed tip (a CI fix and a merge commit included) passed the required pre-push gate, and the by-hand restack worked | `org` on a large project; a yes for each later push (the skill now asks, not yet run) |
-| The kit's own tests and install smoke test on Ubuntu, macOS and Windows with Node 18 and 22 (CI, all six jobs green); an install matrix from the packed tarball, 12 combinations (Windows only) | The matrix on macOS and Linux (it is not part of CI yet) |
-| Browser e2e with screenshots in the PR body | Native e2e; any tool other than Claude Code (Cursor, Codex, OpenCode, Cline were written from their documentation and not run) |
+| The kit's own tests and install smoke test on Ubuntu, macOS and Windows with Node 18 and 22 (CI, all six jobs green); an install matrix from the packed tarball, 12 combinations (also in CI on all three) | The installer against a real project on macOS or Linux |
+| Browser e2e with screenshots in the PR body; OpenCode 2.3.0 with a local model, on Windows ([results](other-tools-checklist.md#5-results-so-far)) | Native e2e; Cursor, Codex and Cline (written from their documentation and not run) |
 
 Outside Claude Code the factory runs as a **single agent**: the same steps as separate passes, with no fresh context
 and no independent reader. Its review is a labeled self-review, which the gate does not count under
@@ -324,6 +324,7 @@ setup (and you can run the setup again). Each row says what the flow looks like 
 | **`pr-description`**: not installed | The pull request text is drafted from the real diff and `PLAN.md` | You write it | You |
 | **Overview skill**: `write-project-overview` not installed | `AGENTS.md` is written from the code and refreshed with your line-by-line approval | You keep `AGENTS.md` by hand; the docs-fresh check still compares it against changes | You |
 | **Design sync**: `figma-sync` and `ui-change-flagging` not installed (off by default) | UI changes are logged turn by turn; before the commit the assistant shows its plan and asks before it draws or writes anything | No design step | You approve less |
+| **Secret read guard**: `check.secret-read-guard` not installed | Claude Code is refused when it tries to read `.env` files or print the environment | Nothing stops a key from being read into the conversation | You |
 | **Harsh review**: `ultra-code-quality-review` | Runs only when you call it; it is not part of the gate and leaves no record | Nothing; the normal review is unaffected | You |
 | **Claude-powered checks**: `claude.runChecks` = `false` (default) | You can run the two checks that call `claude -p`; they use your Claude usage and never run from a hook or CI | They cannot run | You start them |
 
@@ -352,6 +353,7 @@ Precedence: environment variable, then `overrides`, then the profile default. A 
 | Pre-push: review gate | `review.mode` is `required` (org by default) |
 | Factory `push-check` | `factory.mode` is `pr`: anything but a feature branch is refused; a stop is written to `.claude/factory/report.md` |
 | Factory push confirmation | `factory.pushConfirm` is `ask` (org by default), or a single-agent run under `review.mode: required` |
+| Secret read guard | Claude Code only, if `check.secret-read-guard` is installed (on by default in a new install): reading `.env`, `.env.*` or `.dev.vars`, and printing the environment with `env` or `printenv` |
 
 Everything else is a rule or a warning. A hook that cannot run (no git, a crash, no `node`) allows the action
 and says so; a broken profile file falls back to `solo` with a warning.

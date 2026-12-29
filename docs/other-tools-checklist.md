@@ -1,7 +1,7 @@
 # Trying the kit in Cursor, Codex, OpenCode or Cline (a checklist)
 
-The kit's author could run only Claude Code. The four tools below are supported **from their documentation, not from a
-run**. If you use one of them, this checklist is the short path to find out whether it works, and what to send back if it
+The kit is mainly run in Claude Code. OpenCode was also tried, on Windows only (results in section 5); Cursor, Codex and
+Cline are supported **from their documentation, not from a run**. If you use one of the four, this checklist is the short path to find out whether it works, and what to send back if it
 does not. It takes about 20 minutes and uses a throw-away project, so nothing of yours is touched.
 
 Use a scratch git repository with a tiny project (a `package.json` with a `test` script is enough), on a branch, with a remote
@@ -134,7 +134,7 @@ without `--cascade`. Claude models only: this is evidence, not proof, and says n
 Caveats: the review record named the tree before the commit, and the changelog hook then changed it, so
 `check-review-gate` said "no review record for this content" for the committed tree (the known "a hook that rewrites
 files changes the tree" limit in [review-gate.md](review-gate.md); advisory here). The run used a small free model, one
-session, and OpenCode 1.x, not 2.x. Not run: Cursor, Codex, Cline, OpenCode 2.x, `pr` mode, macOS and Linux.
+session, and OpenCode 1.x (2.3.0 was run later, below). Not run in this session: `pr` mode.
 
 **OpenCode 2.3.0, Windows 11, 2026-11-14 to 2026-11-16, a local model (`Qwen3.8-27B-GGUF` served by Unsloth Studio, no
 cost), the React Native starter pack, kit 0.4.0, `solo` profile.** Four sessions by the kit's author, read back from

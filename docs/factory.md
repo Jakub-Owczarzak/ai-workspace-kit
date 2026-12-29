@@ -290,8 +290,9 @@ list. Findings never stop the run. A review fix round that is not the last one d
 Subagents and hooks are Claude Code features. In Cursor, Codex, OpenCode and Cline the factory runs as a
 **single agent**: the same steps as separate passes, with no fresh context and no independent reader. The review is
 a labeled self-review (`record --self-review`), which the gate does not count under `review.mode: required`, so the
-push stops and asks you. These tools were **not run** here; the adapters were written from their documentation
-dated 2026-11-11. See `adapters/`.
+push stops and asks you. Only OpenCode was run here, on Windows
+([results](other-tools-checklist.md#5-results-so-far)); Cursor, Codex and Cline were **not run**, and the adapters were
+written from documentation dated 2026-11-11. See `adapters/`.
 
 ## Script-driven (experimental)
 
@@ -464,7 +465,7 @@ everything as it is.
 a `single` layout in `pr` mode; a builder returning `blocked`; a review with blocking findings across the 3-round limit; the
 counter's stop with a positive cap after real fix attempts (the live counter stop used `ciFixAttempts: 0`; the other live
 stops were the agent's judgment about a check that needs an outside approval); the `--self-review` block in a real push; a separate yes for each fix push under `pushConfirm: ask` (the skill
-asks now; not run); the diagnoser with a real model (fake workers only); native e2e; any non-Claude tool (see `docs/other-tools-checklist.md`). The unit tests cover
+asks now; not run); the diagnoser with a real model (fake workers only); native e2e; Cursor, Codex and Cline (for OpenCode see `docs/other-tools-checklist.md`). The unit tests cover
 the guard script; the live runs above cover the rest. What the last round did prove is in
 `docs/factory-rehearsal.md` (the CI fix loop on a repository with CI) and `docs/factory-trial.md`.
 
