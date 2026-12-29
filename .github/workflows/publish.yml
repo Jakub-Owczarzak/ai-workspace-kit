@@ -74,6 +74,8 @@ jobs:
       id-token: write # trusted publishing: npm logs in with a short-lived identity token, no stored secret
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # prepublishOnly runs the tests, and some of them read earlier releases from git history
       - uses: actions/setup-node@v4
         with:
           node-version: 22
