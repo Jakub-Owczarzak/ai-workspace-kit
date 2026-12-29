@@ -195,7 +195,7 @@ export const RECOVERIES = [
 // A stop the table cannot repair and that is not the owner's goes to one short worker whose only job is to find out why the run
 // cannot go on, and to put right what is broken in the environment or the tooling. It has to show evidence (the failing command, the
 // same command working after the change). It may not change product code, tests, the plan or git history, raise the budget, or
-// answer a question about what to build. At most two calls per run, each capped at 1.5 dollars, counted in the run's cost.
+// answer a question about what to build. Each call is capped at 1.5 dollars by default and counted in the run's cost.
 // The calls per run and the cost of a call are controls of .claude/workflow.json (factory.supervisor, factory.supervisorCalls, factory.supervisorBudgetUsd; 0 = no limit
 // and no cap of its own). The same blocker is never handed to the supervisor more than twice, whatever the limit, so that a run with no limit
 // cannot loop on one problem.

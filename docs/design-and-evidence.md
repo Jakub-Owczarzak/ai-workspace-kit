@@ -43,8 +43,8 @@ other way, and a test holds each one.
 Numbers are from 2026-11-10 unless a line says otherwise; they change as the kit does.
 
 - **Tests:** `npm test` runs every `*.test.mjs` file in its own process, with a time limit and closed stdin:
-  762 tests pass locally on Windows with Node 22 (2026-11-16); the CI runs below were last read at 473 tests
-  (2026-11-11), on Ubuntu, macOS and Windows with Node 18 and Node 22.
+  1820 tests pass locally on Windows with Node 22 (2026-12-29); CI runs them on Ubuntu, macOS and Windows with
+  Node 18 and Node 22.
   None calls Claude. They include real runs in
   throw-away git repositories, a hook run through a symlink, and the installer's collision cases: a skill with
   the same name, a hand-written `CLAUDE.md`, a `settings.json` with comments, a `git-lfs` pre-push hook, and an
@@ -56,10 +56,9 @@ Numbers are from 2026-11-10 unless a line says otherwise; they change as the kit
   passed on commits `9ce5221` and `acbf13e`, so the installer, the hooks and the settings merge have run green on
   macOS and Linux as well as Windows. Ubuntu and Windows pass on every commit since. **The macOS jobs are
   unreliable:** on some commits no runner picked them up and they sat in the queue until GitHub cancelled them
-  (`6481ca0`, `2c5369d`, `e4a94f2`). The repository is private, where macOS minutes are billed at a higher rate;
-  the cause is not confirmed. A cancelled macOS job says nothing about the code, so check that all six jobs ran
+  (`6481ca0`, `2c5369d`, `e4a94f2`). The cause is not confirmed. A cancelled macOS job says nothing about the code, so check that all six jobs ran
   before reading a CI result as proof of portability.
-- **Skill lint:** 11 skills, 0 errors, 0 warnings. This checks structure only; it does not prove a skill triggers.
+- **Skill lint:** 17 skills, 0 errors, 0 warnings (2026-12-29). This checks structure only; it does not prove a skill triggers.
 - **A real project, on a copy:** `the Expo starter project`, which already had an older kit copy, plain-named
   skills, husky hooks, imported rules and a wired guard hook. `init` refused until `--force`. `apply` replaced
   nothing the project owned, did not add what its hook already ran, and a second run changed nothing. With
@@ -75,8 +74,8 @@ Numbers are from 2026-11-10 unless a line says otherwise; they change as the kit
 - **Reviews:** five reviews by fresh subagents given the `reviewer` instructions (2026-11-09): the review gate
   (twice), the planner changes, the mapping page and the earlier README. The installer, the catalog and the
   setup questionnaire have **not** been reviewed by a fresh reader.
-- **The config manager** (`config list|on|off|set|unset|profile|feature|menu`, the `manage-workspace` prompt; not yet
-  released, its options are labelled `since 0.5.0`). Checked on 2026-11-13 to 2026-11-16, Windows 11:
+- **The config manager** (`config list|on|off|set|unset|profile|feature|menu`, the `manage-workspace` prompt; released
+  in 0.5.0). Checked before that release, on 2026-11-13 to 2026-11-16, Windows 11:
   - 762 tests pass on Node 22 (Windows); the 12-combination install matrix and the tarball smoke test pass. Node 18 passed
     the suite, the smoke test and the matrix on Windows on 2026-11-14, **before** the last additions; it was not run again.
   - CI on the pull request, first run (2026-11-14): Ubuntu and Windows (Node 18 and 22) and macOS Node 22 passed;
@@ -93,7 +92,8 @@ Numbers are from 2026-11-10 unless a line says otherwise; they change as the kit
   - The whole path on that local model in a scratch project: setup, manager, plan, factory (local, then `pr`), a pull
     request opened by the factory with CI green. Details and limits:
     [other-tools-checklist.md](other-tools-checklist.md#5-results-so-far).
-  - **Not proven:** Linux and macOS (CI runs them only after a push); Cursor, Codex and Cline following the manager;
+  - **Not proven:** the manual runs above on Linux and macOS (CI runs only the tests and install scripts there);
+    Cursor, Codex and Cline following the manager;
     the menu, a profile switch and `--prune` driven by a non-Claude model; native e2e; Ctrl-C inside `config menu`.
   - Bugs those runs found, now fixed: a hand-edited kit file kept by `config off` was dropped from the manifest;
     `config` made `workflow.json` look edited; a re-run of the setup could disagree with `workflow.json`; the kit folder
@@ -105,9 +105,7 @@ Numbers are from 2026-11-10 unless a line says otherwise; they change as the kit
   stdin findings change headless. See [factory.md](factory.md#starting-it).
 - **Not yet run:** the setup questionnaire in Claude Code (it was run once in OpenCode 1.19.5 on 2026-11-13: it asked
   in rounds, waited, and showed a dry run before writing anything; the installer behind it is tested); plan mode; a real `git push` through the pre-push hook; the
-  installer against a real project on macOS or Linux (CI covers it on throw-away projects only); a release made
-  *through* the publish workflow with trusted publishing (as of 2026-11-10 the workflow had only run on the
-  v0.1.0 tag, where it correctly skipped publishing because that version, published by hand, was already on npm).
+  installer against a real project on macOS or Linux (CI covers it on throw-away projects only).
 
 The status of every playbook practice, and how it was checked, is in
 [`docs/playbook-mapping.md`](playbook-mapping.md). Known limits: a review record is an attestation (the

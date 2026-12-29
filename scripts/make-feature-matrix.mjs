@@ -52,6 +52,9 @@ function factoryClosure(options) {
 /** The control behind a catalog `control.<name>` requirement, shown as its name; other ids stay as they are. */
 const needLabel = (id) => (id.startsWith('control.') ? id.slice('control.'.length) : id);
 
+/** Controls added after the first releases: the catalog marks new options with `since`, controls are listed here. */
+const CONTROL_SINCE = { 'factory.supervisor': '0.6.0', 'factory.supervisorCalls': '0.6.0', 'factory.supervisorBudgetUsd': '0.6.0' };
+
 /** Structured data for the matrix: one row per option and per control, with a state for each of the six variants. */
 export function buildVariantData() {
   const { options: all } = readCatalog();
@@ -79,7 +82,7 @@ export function buildVariantData() {
       else cells[variant.key] = String(PROFILES[variant.profile][name]);
     }
     const values = spec.allowed ? spec.allowed.join(' / ') : spec.type === 'boolean' ? 'true / false' : 'a number';
-    return { name, title: catalogEntry?.title ?? name, values, env: spec.env, cells };
+    return { name, title: catalogEntry?.title ?? name, values, env: spec.env, cells, since: CONTROL_SINCE[name] ?? null };
   });
 
   return { options: optionRows, controls: controlRows };
@@ -115,7 +118,7 @@ function optionTables(rows) {
 function controlTable(rows) {
   const lines = [`| Setting (control) | Values | ${VARIANTS.map((v) => v.label).join(' | ')} | Environment variable |`, `|---|---|${VARIANTS.map(() => ':-:').join('|')}|---|`];
   for (const row of rows) {
-    lines.push(`| ${row.title} (\`${row.name}\`) | ${row.values} | ${VARIANTS.map((v) => `${row.cells[v.key]}`).join(' | ')} | \`${row.env}\` |`);
+    lines.push(`| ${row.title} (\`${row.name}\`)${row.since ? ` *new in ${row.since}*` : ''} | ${row.values} | ${VARIANTS.map((v) => `${row.cells[v.key]}`).join(' | ')} | \`${row.env}\` |`);
   }
   return lines.join('\n');
 }

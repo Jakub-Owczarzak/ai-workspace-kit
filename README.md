@@ -24,9 +24,9 @@ was then aligned with Anthropic's
   is then the agent checking its own work, labelled `SELF-REVIEW`, and the review gate does not count it as independent.
   A single agent also re-reads the same context every turn, so a factory run costs more tokens than the subagent layout
   (see [Cost](docs/factory.md#cost)).
-- **Proven and not proven.** Claude Code and browser e2e were run. OpenCode 1.19.5 was run once (setup, planner and a
-  single-agent factory run, on Windows with a free model); Cursor, Codex and Cline were written from their
-  documentation and have not been run; native e2e (Maestro) is experimental. The
+- **Proven and not proven.** Claude Code and browser e2e were run. OpenCode was tried on Windows (1.19.5 with a free
+  model; 2.3.0 with a local model, from setup to a factory pull request); Cursor, Codex and Cline were written from
+  their documentation and have not been run; native e2e (Maestro) is experimental. The
   [checklist](docs/other-tools-checklist.md) is the short path to find out whether it works for you.
 
 ## Quick setup
@@ -50,7 +50,7 @@ developers, **org** for strict policies), explains every switchable rule, skill,
 together with what it changes in your workflow, shows a dry run, and installs only what you choose. It never
 overwrites a file of yours. More in [Install and use](docs/install-and-update.md#8-install-and-use).
 
-**3. Check it.** Paste:
+**3. Commit what was installed** (a factory run does not start with uncommitted kit files), then check it. Paste:
 
 > Run `node scripts/workflow-config.mjs` and tell me which profile is active and what each control is set to.
 

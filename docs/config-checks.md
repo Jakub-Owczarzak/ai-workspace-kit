@@ -27,7 +27,7 @@ Add a shortcut to the project's `package.json`: `"check:config": "node scripts/c
 ## The secret read guard (`check.secret-read-guard`)
 
 A Claude Code hook, installed into `.claude/settings.json`, that refuses to read `.env`, `.env.*` and `.dev.vars`
-and to run a bare `env` or `printenv`, so keys do not end up in a conversation. There is nothing to run by hand.
+and to run a bare `env` or `printenv` (or `printenv NAME` for a secret-looking name), so keys do not end up in a conversation. There is nothing to run by hand.
 It is on by default in a new install; an existing install turns it on by adding its id to `enabled` in
 `.claude/workspace-kit/choices.json` and running `apply` again. It is not a sandbox: `echo $NAME` and
 PowerShell's `Env:` get through, and other AI tools do not run it.

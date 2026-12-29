@@ -420,7 +420,7 @@ const FACTORY_SCRIPT = {
       { label: 'STUCK', color: COLOR.orange, text: 'Supervisor: a short worker for a blocker that no known repair covers (factory.supervisor, 1.5 dollars per call). Diagnoser: finds the cause before the third fix round.' },
       { label: 'SCREENS', color: COLOR.browser, text: 'With tests.e2e on: end-to-end tests and screenshots, design comparison pair by pair, and an interaction check that clicks through a web app.' },
       { label: 'MEMORY', color: COLOR.team, text: 'Open review items go to a ledger that you answer. The state is saved, so a stopped run goes on. A run log and token use per step are kept.' },
-      { label: 'CONTROL', color: COLOR.blue, text: '--detach keeps it running after the chat ends, --wait follows it, --budget caps the money. Autonomous mode (off by default) runs without questions.' },
+      { label: 'CONTROL', color: COLOR.blue, text: '--detach outlives the chat, --wait follows it, --answer replies to its question, --budget caps money. Autonomous mode (off by default) asks nothing.' },
       { label: 'SAFETY', color: COLOR.org, text: 'Workers start clean and get no secret-looking variables of your shell. A worker that commits or switches branches stops the run.' },
       { label: 'AFTER', color: COLOR.off, text: 'A final report of which design frames were built, then the run removes its leftovers (pr mode).' },
     ],

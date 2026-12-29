@@ -59,6 +59,9 @@ node .claude/workspace-kit/bin/cli.mjs apply --choices .claude/workspace-kit/ans
 node .claude/workspace-kit/bin/cli.mjs apply --choices .claude/workspace-kit/answers.json
 ```
 
+The installer does not commit. Check `git status` and commit what it installed: a factory run does not start while
+the kit's changed files are uncommitted, and `apply` prints the `git add` command for them when a factory is installed.
+
 ```json
 {
   "profile": "team",
@@ -85,7 +88,7 @@ them: it creates new things, adds clearly marked blocks, and otherwise leaves yo
 | Your file or folder | What the kit does |
 |---|---|
 | Your skills | Kit skills are installed as `wk-<name>` (for example `wk-pr-description`), and references between them are rewritten. A skill of yours with the plain name is never touched; if one exists, a note says both are now visible. |
-| `CLAUDE.md` / `AGENTS.md` | One block between `workspace-kit:start rules` and `workspace-kit:end rules`. Your text outside it is never touched. With several tools the rules are written **once**, in `AGENTS.md`, and `CLAUDE.md` gets a marked `@AGENTS.md` import. Rules you already import with `@.claude/workspace-kit/rules/...` are not repeated. |
+| `CLAUDE.md` / `AGENTS.md` | One block between `workspace-kit:start rules` and `workspace-kit:end rules`. Your text outside it is never touched. With several tools the rules are written **once**, in `AGENTS.md`, and `CLAUDE.md` gets a marked `@AGENTS.md` import. A rules block that git keeps in `CLAUDE.md` stays there, and up to date, while git ignores `AGENTS.md`. Rules you already import with `@.claude/workspace-kit/rules/...` are not repeated. |
 | Git hooks (husky, `core.hooksPath`, `.git/hooks`) | One marked block chained into your hook; your lines before and after stay as they are. Whatever the hook already runs (lint, tests, docs-fresh, changelog) is left out of the block. |
 | A hook the kit cannot edit safely | `lefthook`, the Python `pre-commit` tool, a non-shell hook, or a pre-push hook that reads stdin (git-lfs): nothing is written, and the exact lines to add are printed. |
 | `.claude/settings.json` | Keys are added, never replaced: `permissions.defaultMode` only if you have not set it, and one `PreToolUse` entry for the test-edit guard. A file with comments is never rewritten. |
@@ -120,7 +123,7 @@ node .claude/workspace-kit/bin/cli.mjs uninstall --yes     # does it, and keeps 
 node .claude/workspace-kit/bin/cli.mjs uninstall --purge --yes   # also removes what you changed (see below)
 ```
 
-(`npx ai-workspace-kit uninstall` also works once the package is on npm.) It can do this safely because `apply`
+(`npx ai-workspace-kit uninstall` works too.) It can do this safely because `apply`
 keeps a record, `.claude/workspace-kit/manifest.json`, of what it created and changed. The uninstaller removes only
 what that record lists:
 
@@ -223,6 +226,8 @@ npx ai-workspace-kit@latest init           # a newer kit than the installed one:
 npx ai-workspace-kit@latest init --force   # replaces the kit's own folder, .claude/workspace-kit/
 git diff .claude/workspace-kit                           # review it (the folder is yours to commit)
 node .claude/workspace-kit/bin/cli.mjs apply --choices .claude/workspace-kit/choices.json --dry-run
+node .claude/workspace-kit/bin/cli.mjs apply --choices .claude/workspace-kit/choices.json   # installs what the dry run listed
+git status                                               # then commit; a factory run waits for that
 ```
 
 `.claude/workspace-kit/choices.json` is the record of your last answers, so you do not answer the questions
@@ -239,7 +244,7 @@ files the kit owns, including any edit you made to an installed `wk-` skill or s
 **A new option is not turned on by an upgrade, but `apply` tells you about it once.** `apply` installs exactly what
 `choices.json` lists, so an option added in a newer kit (for example `check.reviewer-guard`, added in 0.4.0) stays off.
 When an option is on by default for your profile, is new since your install and has what it needs enabled, `apply`
-prints a `NOTE` naming it and changes nothing. To turn it on, add its id to the `enabled` list in
+prints a `NOTE` naming it and changes nothing. An option whose requirement is off is named once you turn that on. To turn it on, add its id to the `enabled` list in
 `.claude/workspace-kit/choices.json` and run `apply` again. `apply` records the options it has offered in `choices.json`
 (`offered`), so the note is not repeated, and a fresh install gets no note. An install made before `offered` existed
 hears only about options marked as added in a release (`since` in `catalog/options.json`), because it cannot tell an

@@ -65,7 +65,7 @@ On npmjs.com: the package > *Settings* > *Trusted Publisher* > GitHub Actions, a
 | Organization or user | `Jakub-Owczarzak` |
 | Repository | `ai-workspace-kit` |
 | Workflow filename | `publish.yml` (only the file name, not the path) |
-| Environment name | leave empty |
+| Environment name | `npm` (the publish job runs in an environment of that name) |
 | Allowed actions | direct `npm publish` must be allowed |
 
 npm does **not** check these values when you save them; a typo only shows up when a publish fails. The workflow
@@ -77,7 +77,8 @@ needs `id-token: write` (it has it), npm 11.5.1 or later (it installs one) and t
 1. Merge your work to `main` and wait for CI (all six jobs ran and passed).
 2. Set the new version in `package.json` (`npm version patch --no-git-tag-version`, or edit it) and give the
    version its section in `CHANGELOG.md`: everything a user will notice since the last tag, with the upgrade steps,
-   and the release date. Open a pull request and merge it.
+   and the release date. After a change to a file the kit installs, run `node scripts/build-shipped-hashes.mjs`
+   (a test fails otherwise). Open a pull request and merge it.
 3. Tag the commit on `main` and push the tag:
 
    ```text
