@@ -3,6 +3,13 @@
 What changes for a user of the kit, per release. Numbers in brackets are pull requests. **Experimental** means
 it has run with stand-in workers or a few real runs only. Releases before 0.6.0 have no entry here.
 
+## 0.6.1 (2026-12-29)
+
+### Changed
+
+- The README, which is also the npm page, now lists the features and fixes and how to upgrade. The package
+  description names the main features. No installed file changes, so there is nothing to upgrade. [#112]
+
 ## 0.6.0 (2026-12-29)
 
 ### Upgrading
