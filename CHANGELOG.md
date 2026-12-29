@@ -48,6 +48,16 @@ it has run with stand-in workers or a few real runs only. Releases before 0.6.0 
 - Browser test setup in one script (`scripts/e2e-setup.mjs`, checked with Expo only) and a static server for
   end-to-end tests without packages (`scripts/e2e-serve.mjs`, not yet run with a real suite). [#74, #94]
 - A run log in `.claude/factory/run-log.txt`, for interactive runs too. [#73, #86]
+- **Token watcher** (`scripts/token-watcher.mjs`, off by default): a table of model turns and tokens per step, for
+  the pull request text. [#18]
+- **Local model server check** (`scripts/local-llm-check.mjs`, off by default): says whether the server is up with
+  your model loaded, without sending a prompt. A local-only run also calls it at the start. [#18, #49]
+- A reviewer or fixer call that fails because of the model server is asked again, up to twice. [#56]
+- Before a run, `factory-guard.mjs preflight` warns about a bucket much larger than the finished ones, and about
+  names in its steps that the code does not have. [#32, #56]
+- More script options: `--local`, `--all-local`, `--require-local-workers`, `--push-approved`, `--sources-only`,
+  `--budget` and `--answer`. `"cleanStart": false` in `.claude/orchestrator.json` turns the clean worker start off.
+  [#18, #49]
 
 ### Added: skills, rules and options
 
@@ -61,6 +71,7 @@ it has run with stand-in workers or a few real runs only. Releases before 0.6.0 
 - **Secret read guard** (on by default): see Security. [#79, #89]
 - **Delete merged branches** (GitHub workflow, off by default). [#25]
 - The builder and fixer can read official documentation on the web. [#58]
+- The planner puts a private file it needs from you into `.gitignore` before it asks for it. [#95]
 
 ### Changed
 

@@ -50,7 +50,7 @@ developers, **org** for strict policies), explains every switchable rule, skill,
 together with what it changes in your workflow, shows a dry run, and installs only what you choose. It never
 overwrites a file of yours. More in [Install and use](docs/install-and-update.md#8-install-and-use).
 
-**3. Check it.** Paste:
+**3. Commit what was installed** (a factory run does not start with uncommitted kit files), then check it. Paste:
 
 > Run `node scripts/workflow-config.mjs` and tell me which profile is active and what each control is set to.
 
