@@ -1,5 +1,5 @@
 // Run: node --test templates/scripts/factory-run-packages.test.mjs
-// Packages and secrets that a worker adds during a run, in both factory modes.
+// Packages, secrets and dangerous code that a worker adds during a run, in both factory modes.
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -78,8 +78,31 @@ describe('new secrets in the script-driven factory', () => {
   });
 });
 
+describe('dangerous code in the script-driven factory', () => {
+  const LINE = 'src/a.ts:2 (sql-from-text)';
+  const FOUND = { kind: 'fix', open: [], notChecked: [], asked: ['src/a.ts|sql-from-text'], text: `The change contains code that may be dangerous:\n- ${LINE}` };
+  const LEFT = { ...FOUND, kind: 'ok', open: [{}], text: `STILL THERE after a fix was asked for\n- ${LINE}` };
+
+  it('goes to a fixer once, and what is left goes to the reviewer and the summary', async () => {
+    const project = makeProject({ names: ['Alpha'], review: {}, scenario: { '1:fixer:1': { writes: { 'fixed.txt': 'x' } } } });
+    const asked = [];
+    const codeCheck = async (options) => {
+      asked.push(options.asked);
+      return asked.length === 1 ? FOUND : LEFT;
+    };
+    const result = await project.run({ env: { ...ENV, REVIEW_MODE: 'required' }, codeCheck });
+    assert.equal(result.status, 'done', JSON.stringify(result));
+    assert.deepEqual(asked.slice(0, 2), [[], ['src/a.ts|sql-from-text']]);
+    const prompts = (role) => project.calls().filter((call) => call.role === role).map((call) => call.prompt);
+    assert.equal(prompts('fixer').length, 1);
+    assert.ok(prompts('fixer')[0].includes(LINE));
+    assert.match(prompts('reviewer')[0], /one fix round did not remove them[\s\S]*src\/a\.ts:2/);
+    assert.ok(factoryFile(project, 'summary.md').includes(LINE));
+  });
+});
+
 describe('factory-guard verify (the interactive factory)', () => {
-  const verify = (exit, { installed = true, script = 'security-changes.mjs' } = {}) => {
+  const verify = (exit, { installed = true, script = 'security-changes.mjs', output = 'output' } = {}) => {
     const { root } = makeProject({ names: ['Alpha'] });
     if (installed) {
       mkdirSync(join(root, 'scripts'), { recursive: true });
@@ -88,7 +111,7 @@ describe('factory-guard verify (the interactive factory)', () => {
     const commands = [];
     const run = (command) => {
       commands.push(command);
-      return { status: command.includes('security-') ? exit : 0, stdout: 'output' };
+      return { status: command.includes('security-') ? exit : 0, stdout: output };
     };
     return { ...verifyBucket(root, '1', { run }), commands };
   };
@@ -109,6 +132,16 @@ describe('factory-guard verify (the interactive factory)', () => {
     assert.deepEqual(verify(0, { script }).commands, ['node scripts/security-secrets.mjs', 'node check.mjs']);
     const failed = verify(1, { script });
     assert.deepEqual([failed.ok, failed.commands], [false, ['node scripts/security-secrets.mjs']]);
+  });
+
+  it('looks for dangerous code when that option is installed, and keeps the whole text', () => {
+    const script = 'security-code.mjs';
+    const command = 'node scripts/security-code.mjs --ask-once';
+    assert.deepEqual(verify(0, { script }).commands, [command, 'node check.mjs']);
+    const long = Array.from({ length: 30 }, (_, index) => `line ${index}`).join('\n');
+    const failed = verify(1, { script, output: long });
+    assert.deepEqual([failed.ok, failed.commands], [false, [command]]);
+    assert.equal(failed.results.at(-1).tail, long);
   });
 
   it('does nothing new without the option', () => {

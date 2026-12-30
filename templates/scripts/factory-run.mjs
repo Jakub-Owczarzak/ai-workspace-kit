@@ -835,6 +835,7 @@ export function finishSummary({ root, state }) {
     lines.push(`- Bucket ${id} ${bucket.name}: committed on ${bucket.branch}${bucket.commit ? ` (${bucket.commit})` : ''}.${ran ? ` Ran: ${ran}.` : ''}${plain ? ` Notes: ${plain}` : ''}`);
     if (bucket.packageNote) lines.push(`  New packages: ${cut(bucket.packageNote)}`);
     if (bucket.secretNote) lines.push(`  New secrets: ${cut(bucket.secretNote)}`);
+    if (bucket.codeNote) lines.push(`  New code: ${cut(bucket.codeNote)}`);
     if (bucket.shots?.length) lines.push(`  Screenshots:${dirname(bucket.shots[0]).replaceAll('\\', '/')}/ (${bucket.shots.length})`);
     if (state.prs?.[bucket.branch]) lines.push(`  Pull request: ${state.prs[bucket.branch].url}`);
     else if (bucket.prText) lines.push(`  PR text: ${bucket.prText.replaceAll('\\', '/')}`);
@@ -2031,7 +2032,7 @@ function runWorker({ root, args, worker, timeoutSeconds, env = {}, maxOutputChar
  * Builds every pending bucket of PLAN.md in local mode. Returns `{ status, problems?, reason?, built? }` where status is
  * `done`, `stopped` (a report was written) or `not-ready` (nothing was changed). `out(line)` prints progress.
  */
-export async function runFactory({ root, env = process.env, out: print = console.log, pushApproved = false, sourcesOnly = false, ghCommand = ['gh'], ciWaitMs = 60000, ciTimeoutMs = 3600000, recoveryRun = spawnSync, budgetUsd, requireLocalWorkers = false, answers = [], securityCheck = installedSecurityCheck, packageCheck = installedPackageCheck, secretCheck = installedSecretCheck, now = () => new Date(), sleep = (ms) => new Promise((done) => setTimeout(done, ms)) }) {
+export async function runFactory({ root, env = process.env, out: print = console.log, pushApproved = false, sourcesOnly = false, ghCommand = ['gh'], ciWaitMs = 60000, ciTimeoutMs = 3600000, recoveryRun = spawnSync, budgetUsd, requireLocalWorkers = false, answers = [], securityCheck = installedSecurityCheck, packageCheck = installedPackageCheck, secretCheck = installedSecretCheck, codeCheck = installedCodeCheck, now = () => new Date(), sleep = (ms) => new Promise((done) => setTimeout(done, ms)) }) {
   // Everything the run prints is also kept in .claude/factory/run-log.txt as UTF-8. A shell redirect of the output (PowerShell's
   // `>`) re-encodes it: the file comes out in UTF-16 or with broken dashes, and other tools cannot read it (the Qwen4 run).
   const logFile = join(root, FACTORY_DIR, 'run-log.txt');
@@ -2070,7 +2071,7 @@ export async function runFactory({ root, env = process.env, out: print = console
     let reply = answers;
     let waits = 0;
     for (;;) {
-      const result = await run({ root, env, out, pushApproved: approved, sourcesOnly, ghCommand, ciWaitMs, ciTimeoutMs, newStart, budgetUsd, warned, requireLocalWorkers, answers: reply, securityCheck, packageCheck, secretCheck });
+      const result = await run({ root, env, out, pushApproved: approved, sourcesOnly, ghCommand, ciWaitMs, ciTimeoutMs, newStart, budgetUsd, warned, requireLocalWorkers, answers: reply, securityCheck, packageCheck, secretCheck, codeCheck });
       reply = [];
       newStart = false;
       if (result.status === 'stopped') {
@@ -2304,6 +2305,32 @@ async function assessNewSecrets({ root, skip, entry, secretCheck }) {
   return null;
 }
 
+async function installedCodeCheck(options) {
+  if (!existsSync(join(options.root, 'scripts', 'security-code.mjs'))) return null;
+  const { checkNewCode } = await import('./security-code.mjs');
+  return checkNewCode(options);
+}
+
+/**
+ * Dangerous code in a worker's change: a `fix` verdict for `assess` the first time a rule fails for a file, or null. What is still there
+ * after that is kept in `entry.codeOpen` for the reviewer, and what could not be checked in `entry.codeNote` for the summary.
+ */
+async function assessNewCode({ root, skip, entry, codeCheck }) {
+  entry.codeNote = null;
+  entry.codeOpen = null;
+  try {
+    const result = await codeCheck({ root, skip, asked: entry.codeAsked ?? [] });
+    if (!result) return null;
+    entry.codeAsked = result.asked;
+    if (result.kind === 'fix') return { kind: 'fix', summary: 'the new code', text: result.text };
+    if (result.open.length) entry.codeOpen = result.text;
+    if (result.open.length || result.notChecked.length) entry.codeNote = result.text.replace(/\s+/g, ' ');
+  } catch (error) {
+    entry.codeNote = `NOT CHECKED: ${error.message}`;
+  }
+  return null;
+}
+
 /**
  * The security step of a start, before the project's own code runs. A new run may upgrade packages and commit that to a branch of its
  * own; a continued one only looks. Returns { status }, null when nothing was checked, and keeps the result in `state.security`.
@@ -2340,7 +2367,7 @@ function withBudgetFlag(orchestrator, budgetUsd) {
   return { ...orchestrator, budgetUsd: Number(budgetUsd) };
 }
 
-async function run({ root, env, out, pushApproved, sourcesOnly = false, ghCommand, ciWaitMs, ciTimeoutMs, newStart = false, budgetUsd, warned = new Set(), requireLocalWorkers = false, answers = [], securityCheck, packageCheck, secretCheck }) {
+async function run({ root, env, out, pushApproved, sourcesOnly = false, ghCommand, ciWaitMs, ciTimeoutMs, newStart = false, budgetUsd, warned = new Set(), requireLocalWorkers = false, answers = [], securityCheck, packageCheck, secretCheck, codeCheck }) {
   const settings = loadWorkflowConfig(root, env);
   const control = (name) => settings.controls[name].value;
   const orchestrator = withBudgetFlag(configFor(root, env), budgetUsd);
@@ -2985,6 +3012,7 @@ async function run({ root, env, out, pushApproved, sourcesOnly = false, ghComman
       // A crawl from before the latest fixes says nothing about the change under review.
       (!reviewPart || reviewPart.first) && !entry.crawlDeferred ? crawlReviewText(entry.crawl) : '',
       !reviewPart || reviewPart.first ? reviewerLedgerText(state.ledger, id) : '',
+      entry.codeOpen && (!reviewPart || reviewPart.first) ? `\n\nA code scan reported these places, and one fix round did not remove them. Judge each: it is blocking only when you can say who could abuse it, what they would send or do, and what they would get. Otherwise say in one line why it is safe.\n${entry.codeOpen}` : '',
       designFeedback ?`\n\nYour previous report was sent back by the script because:\n${designFeedback}\n${reviewPart ? 'Do this part again, this time opening and comparing every pair listed above, and write its whole report again.' : 'Review the change again, this time opening and comparing every pair, and write the whole report again.'}` : '',
       `\n\nThe files of this bucket (staged): ${stagedFiles().join(', ') || '(none)'}. A problem you find in any other file is old code: list it under Other findings as \`[pre-existing] <file:line> ...\`. It is never blocking and never a [bug] of this bucket, and the script sends it to no fixer; it is reported to the user.`,
       !reviewPart || reviewPart.first ? plannedText() + runTestsText() : '',
@@ -3328,13 +3356,15 @@ async function run({ root, env, out, pushApproved, sourcesOnly = false, ghComman
         addPlanCommands();
         const newPackages = () => assessNewPackages({ root, setting: control('factory.security'), skip: state.untrackedAtStart ?? [], entry, packageCheck });
         const newSecrets = () => assessNewSecrets({ root, skip: state.untrackedAtStart ?? [], entry, secretCheck });
-        const verdict = await assess({ newPackages, newSecrets, verifyCommands: verify.commands, env, limits: orchestrator.limits, ports: orchestrator.ports ?? [], out, root, handoff, agentsText, baseline, planText, id, e2eOn, skip: [...(state.untrackedAtStart ?? []), ...(entry.exportedRefs ?? [])], layoutFailsAtStart: state.layoutFailsAtStart ?? [], only:[...(designLine?.only ?? []), ...parseScreenshotsLine(planExcerpt(planText, id))], taken: takenShots(root, entry.branch), references: designRefs, design: Boolean(designLine), designDirs: designLine?.dirs ?? [] });
+        const newCode = () => assessNewCode({ root, skip: state.untrackedAtStart ?? [], entry, codeCheck });
+        const verdict = await assess({ newPackages, newSecrets, newCode, verifyCommands: verify.commands, env, limits: orchestrator.limits, ports: orchestrator.ports ?? [], out, root, handoff, agentsText, baseline, planText, id, e2eOn, skip: [...(state.untrackedAtStart ?? []), ...(entry.exportedRefs ?? [])], layoutFailsAtStart: state.layoutFailsAtStart ?? [], only:[...(designLine?.only ?? []), ...parseScreenshotsLine(planExcerpt(planText, id))], taken: takenShots(root, entry.branch), references: designRefs, design: Boolean(designLine), designDirs: designLine?.dirs ?? [] });
         // The platform is missing (or the e2e command is): nothing a worker can fix, and the build is fine, so the next run
         // checks again from here instead of building the bucket afresh.
         if (verdict.kind === 'halt') return stop(`Bucket ${id}: ${verdict.reason}`, verdict.details, 'What to do next: provide what is named above, then start `node scripts/factory-run.mjs` again. It runs the checks and the end-to-end test of this bucket again; the build is kept.');
         if (verdict.kind === 'malicious') return stop(`Bucket ${id}: ${verdict.reason}`, verdict.details, 'What to do next: do not install, build or run the project. Remove the package from the manifest and the lockfile, delete the installed packages, and replace secrets that were on this machine. Then start `node scripts/factory-run.mjs` again.');
         if (entry.packageNote) out(`Bucket ${id}: new packages: ${entry.packageNote}`);
         if (entry.secretNote) out(`Bucket ${id}: new secrets: ${entry.secretNote}`);
+        if (entry.codeNote) out(`Bucket ${id}: new code: ${entry.codeNote}`);
         if (verdict.kind === 'ok') {
           entry.shots = verdict.shots;
           entry.shotNotes = verdict.shotNotes ?? null;
@@ -4052,7 +4082,7 @@ export async function redCheck({ root, base, files, command, timeoutSeconds, res
 
 const TDD_BUCKET = /^[ \t]*(?:[-*][ \t]*)?(?:\*\*)?TDD(?:\*\*)?:(?:\*\*)?[ \t]*yes\b/im;
 
-async function assess({ newPackages = async () => null, newSecrets = async () => null, verifyCommands, root, handoff, agentsText, env = {}, baseline, planText, id, e2eOn, skip = [], only = [], designDirs = [], taken = {}, references = [], design = false, layoutFailsAtStart = [], limits = DEFAULT_LIMITS, ports = [], out = () => {} }) {
+async function assess({ newPackages = async () => null, newSecrets = async () => null, newCode = async () => null, verifyCommands, root, handoff, agentsText, env = {}, baseline, planText, id, e2eOn, skip = [], only = [], designDirs = [], taken = {}, references = [], design = false, layoutFailsAtStart = [], limits = DEFAULT_LIMITS, ports = [], out = () => {} }) {
   if (!existsSync(handoff)) return { kind: 'stop', reason: `the worker finished without writing its handoff file (${handoff}).`, details: '' };
   const text = readFileSync(handoff, 'utf8');
   const blocked = text.match(/^Status:\s*blocked:?\s*(.*)$/im);
@@ -4104,6 +4134,11 @@ async function assess({ newPackages = async () => null, newSecrets = async () =>
   if (secretProblem) {
     ran.push({ name: 'new secrets', command: 'node scripts/security-secrets.mjs', exit: 1, tail: secretProblem.text, preExisting: false });
     return finish(secretProblem);
+  }
+  const codeProblem = await newCode();
+  if (codeProblem) {
+    ran.push({ name: 'new code', command: 'node scripts/security-code.mjs', exit: 1, tail: codeProblem.text, preExisting: false });
+    return finish(codeProblem);
   }
   // What the tests need running is started again before every round of checks: a fixer, a crash or a closed Docker Desktop can
   // have left it down, and "not running" is no reason for a fix round (auth-package, bucket 16). Starting is safe to repeat.

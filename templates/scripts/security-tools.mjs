@@ -12,7 +12,8 @@ const DOWNLOAD_TIMEOUT_MS = 5 * 60 * 1000;
 // Projects on different kit versions share this cache, so another version may still be in use elsewhere.
 const UNUSED_AFTER_MS = 30 * 24 * 60 * 60 * 1000;
 
-// An asset with `program` is an archive: `sha256` is the archive's, `program.sha256` that of the one file taken out of it.
+// An asset with `program` is an archive: `sha256` is the archive's, `program.sha256` that of the file taken out of it, and
+// `program.libraries` names the files it needs beside it, each with its own checksum.
 export const TOOLS = {
   osvScanner: {
     name: 'osv-scanner',
@@ -82,6 +83,46 @@ export const TOOLS = {
       },
     },
   },
+  opengrep: {
+    name: 'opengrep',
+    version: '2.2.0',
+    url: (file) => `https://github.com/opengrep/opengrep/releases/download/v2.2.0/${file}`,
+    // There is no build for Windows on ARM.
+    assets: {
+      'win32-x64': {
+        file: 'opengrep_windows_x86.zip',
+        sha256: '2e48572b683226f2ee4aa76dfc00e58118499e133a595c8bd2dd86c7aeac940c',
+        program: {
+          name: 'opengrep.exe',
+          sha256: 'd146a128869e042653ec1ab04b99a6985cc54579a78eaa90f6a5f27627646ca3',
+          libraries: {
+            'libgcc_s_seh-1.dll': '645763b1b6f52c6a755444dfb781e6a606e1fda3061b2a3d9806780bb3dc54b4',
+            'libgmp-10.dll': 'c188e570157c109181e6788c2837fcead79747a7b10209cd82ebf5365787f508',
+            'libpcre2-8-0.dll': '563cb7436d6eba69b18080557bacaa5f620789a3b7a528a6eb2f8fad485e3dea',
+            'libstdc++-6.dll': '6244b77e3635c735ec7d463dcd748beef08a7e6facfa6e47e5463f388fa3b178',
+            'libwinpthread-1.dll': 'fe0259c7c8bf875cce79dc63f7af2c350138e77e60c51cb44d35aaee4d45e3ee',
+            'libzstd-1.dll': '1838f5de8eeac170af6901addf319c69fa70fad341b4a7b2fc73189bbbfa317b',
+          },
+        },
+      },
+      'darwin-x64': {
+        file: 'opengrep_osx_x86',
+        sha256: '764387bef0eab6ce0ce211c4e7c515530a772c1bd08c28e6863963bbe77035fc',
+      },
+      'darwin-arm64': {
+        file: 'opengrep_osx_arm64',
+        sha256: 'd7883ca87e3f6370cf3c86719ac478c688bbc91a6a959b52ed513b4e55f26618',
+      },
+      'linux-x64': {
+        file: 'opengrep_linux_x86',
+        sha256: 'c5c4eaa125fb86348107e90faedee4fb8dfcd69b02eede3d035a7dd798e73a74',
+      },
+      'linux-arm64': {
+        file: 'opengrep_linux_aarch64',
+        sha256: '135a399a546e555f386dec49fd66ccd4a569245d0e304b0109974c98d97470ca',
+      },
+    },
+  },
 };
 
 export function cacheRoot({ platform = process.platform, env = process.env, home = homedir() } = {}) {
@@ -104,6 +145,7 @@ function isIntact(path, expected) {
   }
 }
 
+/** Returns the contents of the files the tool consists of, by name. */
 async function download(tool, asset, { fetchFn, timeoutMs }) {
   const label = `${tool.name} ${tool.version}`;
   let content;
@@ -119,7 +161,9 @@ async function download(tool, asset, { fetchFn, timeoutMs }) {
     return bytes;
   };
   refuseOther(content, asset.sha256);
-  return asset.program ? refuseOther(extractFile(content, asset.file, asset.program.name), asset.program.sha256) : content;
+  if (!asset.program) return { [asset.file]: content };
+  const wanted = Object.entries({ [asset.program.name]: asset.program.sha256, ...asset.program.libraries });
+  return Object.fromEntries(wanted.map(([name, expected]) => [name, refuseOther(extractFile(content, asset.file, name), expected)]));
 }
 
 function store(content, path) {
@@ -154,11 +198,15 @@ export async function ensureTool(
   const asset = tool.assets[`${platform}-${arch}`];
   if (!asset) throw new Error(`${tool.name} ${tool.version} has no build for ${platform}-${arch}`);
 
-  const { name, sha256: expected } = asset.program ? { ...asset.program, name: `${platform}-${arch}-${asset.program.name}` } : { ...asset, name: asset.file };
-  const path = join(cacheDir, tool.name, tool.version, name);
-  if (!isIntact(path, expected)) {
-    mkdirSync(dirname(path), { recursive: true });
-    store(await download(tool, asset, { fetchFn, timeoutMs }), path);
+  const { name: program, sha256: expected, libraries = {} } = asset.program ?? { ...asset, name: asset.file };
+  const folder = join(cacheDir, tool.name, tool.version);
+  // A library keeps its name, or the program does not find it.
+  const placeOf = (name) => join(folder, asset.program && name === program ? `${platform}-${arch}-${name}` : name);
+  const path = placeOf(program);
+  if (!Object.entries({ [program]: expected, ...libraries }).every(([name, digest]) => isIntact(placeOf(name), digest))) {
+    mkdirSync(folder, { recursive: true });
+    const files = await download(tool, asset, { fetchFn, timeoutMs });
+    for (const [name, content] of Object.entries(files)) store(content, placeOf(name));
   }
 
   const now = new Date();

@@ -47,6 +47,11 @@ Answer these four questions. When you cannot, ask the user.
   clean.
 - Never edit `osv-scanner.toml` to silence a finding. Which findings are accepted is the owner's decision.
 
+## Findings of a code scan
+
+- A finding is a reason to look. Write the code in the safe way its line names. When it is safe as it is, leave it and say
+  why in your report. Do not add `nosemgrep` or `nosec`: they do not count.
+
 ## Secrets in the repository
 
 - When a scan reports a secret in your change, take it out: read it from an environment variable, and keep the value in a

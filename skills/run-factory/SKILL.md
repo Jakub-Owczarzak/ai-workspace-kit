@@ -151,6 +151,9 @@ The preflight lists the buckets still to build. For each one:
    new builder run. When it says MALICIOUS, stop at once (section 4): start no builder, and do not install, build or test.
    When it says NOT CHECKED, go on and list that under Known gaps.
    A `new secrets` line looks for passwords, tokens and keys in the change. Treat a failure and NOT CHECKED the same way.
+   A `new code` line looks for dangerous code. When it fails, give its text to the new builder run, once: verify does not
+   fail for the same rule in the same file again. Give what it lists under STILL THERE to the reviewer, word for word; it
+   blocks only when the reviewer can say who could abuse it, how, and what they would get.
    - **E2E, only for a bucket whose `e2e` flag is true** (marked `E2E: yes`, by hand or by the scripts from a Figma link) **and `tests.e2e` is not `off`.** The
      builder was given the e2e command and wrote the e2e tests with the bucket. `verify --e2e` removes the old PNGs in
      `e2e-out/`, runs the `e2eCommand` from the project root, and after a passing run copies the new PNGs into

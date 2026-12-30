@@ -1899,7 +1899,7 @@ export function verifyBucket(root, bucket, { e2e = false, run = defaultRun, time
   }
   const handoff = handoffText === null ? [`no handoff file for bucket ${bucket} (expected ${handoffPath(root, bucket)}).`] : handoffProblems(handoffText);
   const results = [];
-  const record = (name, command, limit = timeoutMs) => {
+  const record = (name, command, limit = timeoutMs, { whole = false } = {}) => {
     const result = run(command, { cwd: root, timeoutMs: limit });
     const timedOut = result.error?.code === 'ETIMEDOUT' ? Math.round(limit / 60000) : null;
     const output = `${result.stdout ?? ''}${result.stderr ?? ''}`.trimEnd();
@@ -1908,7 +1908,7 @@ export function verifyBucket(root, bucket, { e2e = false, run = defaultRun, time
     const missing = missingProgram(command, exit, output);
     const expected = exit !== 0 && !machine && !missing && !timedOut && expectedToFail(agents, { name, command });
     const preExisting = expected || (exit !== 0 && !machine && !missing && failedAtBaseline(baseline[name]));
-    return { name, command, exit, tail: output.split(/\r?\n/).slice(-12).join('\n').slice(-1500), preExisting, ...(expected ? { expected } : {}),...(machine ? { machine } : {}), ...(missing ? { missing } : {}), ...(timedOut ? { timedOut } : {}) };
+    return { name, command, exit, tail: whole ? output.slice(0, 8000) : output.split(/\r?\n/).slice(-12).join('\n').slice(-1500), preExisting, ...(expected ? { expected } : {}),...(machine ? { machine } : {}), ...(missing ? { missing } : {}), ...(timedOut ? { timedOut } : {}) };
   };
   const stopHere = () => {
     const { ok, evidence } = writeEvidence(root, bucket, { handoff, results, e2e, shots: 0 });
@@ -1916,16 +1916,22 @@ export function verifyBucket(root, bucket, { e2e = false, run = defaultRun, time
   };
   // New packages are looked at before anything runs them (the script comes with the check.security-fix option).
   if (existsSync(join(root, 'scripts', 'security-changes.mjs')) && loadWorkflowConfig(root).controls['factory.security'].value !== 'off') {
-    const packages = record('new packages', 'node scripts/security-changes.mjs');
+    const packages = record('new packages', 'node scripts/security-changes.mjs', timeoutMs, { whole: true });
     const onlyReported = packages.exit === 1 && loadWorkflowConfig(root).controls['factory.security'].value === 'report';
     results.push({ ...packages, preExisting: onlyReported });
     if (packages.exit !== 0 && !onlyReported) return stopHere();
   }
   // The same for secrets (the script comes with the check.secret-scan option).
   if (existsSync(join(root, 'scripts', 'security-secrets.mjs'))) {
-    const secrets = record('new secrets', 'node scripts/security-secrets.mjs');
+    const secrets = record('new secrets', 'node scripts/security-secrets.mjs', timeoutMs, { whole: true });
     results.push({ ...secrets, preExisting: false });
     if (secrets.exit !== 0) return stopHere();
+  }
+  // The same for dangerous code (check.code-scan). It fails once for a rule in a file; what is still there after that is the reviewer's.
+  if (existsSync(join(root, 'scripts', 'security-code.mjs'))) {
+    const code = record('new code', 'node scripts/security-code.mjs --ask-once', timeoutMs, { whole: true });
+    results.push({ ...code, preExisting: false });
+    if (code.exit !== 0) return stopHere();
   }
   // What the tests need running (a database) is started first, as the script driver does: starting is safe to repeat, and a
   // stack a worker stopped would otherwise fail the checks for a reason that has nothing to do with the code.

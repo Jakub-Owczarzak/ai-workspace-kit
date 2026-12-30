@@ -838,6 +838,23 @@
       "touches": ["scripts/", "the project's pre-commit hook (a line in the kit's block)", "a cache folder in your home (ai-workspace-kit/tools)"]
     },
     {
+      "id": "check.code-scan",
+      "kind": "check",
+      "title": "Dangerous code scan",
+      "what": "Finds dangerous code in JavaScript, TypeScript and Python: commands or SQL built from text, unsafe HTML, certificate checks turned off, weak tokens and similar. During a factory run, a new finding goes back to an agent once; what is left goes to the reviewer. C# and other languages are listed as not checked.",
+      "impact": "node scripts/security-code.mjs --all lists the findings of the whole project. It does not run at a commit, and leaves test files out. The first run downloads Opengrep to a cache folder in your home (42 MB on Windows, about 160 MB on macOS and Linux, checksum verified). Python needs uv, which downloads Bandit. No source code is sent anywhere. The rules are few, so a clean result does not prove the code is safe.",
+      "default": false,
+      "since": "0.7.0",
+      "installs": [
+        "templates/scripts/security-code.mjs",
+        "templates/scripts/security-code-rules.mjs",
+        "templates/scripts/security-git.mjs",
+        "templates/scripts/security-tools.mjs",
+        "templates/scripts/security-archive.mjs"
+      ],
+      "touches": ["scripts/", "a cache folder in your home (ai-workspace-kit/tools)"]
+    },
+    {
       "id": "check.claude",
       "kind": "check",
       "title": "Claude-powered checks",
