@@ -1,15 +1,37 @@
 # Security checks
 
-All of them are options, and off by default. `config` turns them on.
+Each one is an option with its own switch. A new setup preselects those marked "on"; `config` changes them later.
 
-| Option | What it looks at | Where it runs |
-|---|---|---|
-| `check.security-scan` | packages with known vulnerabilities, malicious packages | by hand, in a factory run |
-| `check.security-fix` | upgrades the vulnerable ones | at the start of a factory run |
-| `check.secret-scan` | passwords, tokens and keys | before a commit, in a factory run |
-| `check.code-scan` | dangerous JavaScript, TypeScript, Python and GitHub workflows | in a factory run |
-| `check.injection-test` | whether a stranger's text can give orders to your own chat or agent | by hand |
-| `workflow.security` | runs the scans above that are on | on GitHub: every pull request, every week |
+| Option | What it does | Where it runs | New setup |
+|---|---|---|---|
+| `rule.security` | tells the assistant how to write safe code | in every session | on |
+| `check.security-scan` | finds packages with known vulnerabilities, and malicious packages | by hand, in a factory run | on |
+| `check.security-fix` | upgrades the vulnerable ones | at the start of a factory run | on with the factory |
+| `check.secret-scan` | finds passwords, tokens and keys | before a commit, in a factory run | on |
+| `check.code-scan` | finds dangerous JavaScript, TypeScript, Python and GitHub workflows | in a factory run | on |
+| `workflow.security` | runs the scans above that are on | on GitHub: every pull request, every week | on for a project on GitHub |
+| `rule.ai-features` | tells the assistant how to build a chat or an agent safely | when such a feature changes | when the project uses AI |
+| `check.injection-test` | tries whether a stranger's text can give orders to your own chat or agent | by hand | when the project uses AI |
+
+- **Downloads:** the scanners go to a cache folder in your home at the first use, with a pinned version and checksum:
+  OSV-Scanner about 60 MB, Gitleaks about 9 MB, Opengrep 42 MB on Windows and about 160 MB on macOS and Linux. Python and
+  workflow checks need [uv](https://docs.astral.sh/uv/), which downloads Bandit and zizmor.
+- **What leaves your computer:** the names and versions of your packages go to [OSV.dev](https://osv.dev). No source code does.
+- **NOT CHECKED** means that a scan could not run, for example without a network. A commit still goes through then. It is
+  never shown as "clean".
+- **Languages:** packages and secrets are checked in every language the scanners know, C# included. There is no scan for
+  dangerous C# code.
+
+## Turn them on in an existing project
+
+An upgrade turns nothing on. Add the ones you want to `enabled` in `.claude/workspace-kit/choices.json` and run `apply` again:
+
+```text
+"rule.security", "check.security-scan", "check.secret-scan", "check.code-scan", "workflow.security", "check.security-fix"
+```
+
+Leave out `workflow.security` without GitHub, and `check.security-fix` without the factory. Secrets and problems that are
+already in the project block nothing: only new ones do. The weekly run on GitHub does turn red for a vulnerable package.
 
 ## On GitHub
 

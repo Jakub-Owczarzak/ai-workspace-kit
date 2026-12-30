@@ -30,7 +30,7 @@ A **variant** is a profile (**Solo**, **Team** or **Org**), with or without the 
 | Commit gate (`rule.commit-gate`) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |   |
 | Honest verification (`rule.verification`) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |   |
 | Test discipline (`rule.test-discipline`) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |   |
-| Secure coding (`rule.security`) *new in 0.7.0* | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ |   |
+| Secure coding (`rule.security`) *new in 0.7.0* | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |   |
 | Safe AI features (`rule.ai-features`) *new in 0.7.0* | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ |   |
 | Use the project's skills (`rule.skill-routing`) | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ |   |
 | Flag user-visible UI changes (`rule.ui-change-flagging`) | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | `skill.figma-sync` |
@@ -67,7 +67,7 @@ A **variant** is a profile (**Solo**, **Team** or **Org**), with or without the 
 | Pre-push hook (`hook.pre-push`) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | `review-gate` |
 | Release version-bump workflow (`workflow.release-bump`) | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | `skill.changelog-bump` |
 | Delete merged branches workflow (`workflow.delete-merged-branch`) *new in 0.6.0* | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ |   |
-| Security checks on GitHub (`workflow.security`) *new in 0.7.0* | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | `check.security-scan` |
+| Security checks on GitHub (`workflow.security`) *new in 0.7.0* | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | `check.security-scan` |
 
 **Review, checks and the factory core**
 
@@ -82,10 +82,10 @@ A **variant** is a profile (**Solo**, **Team** or **Org**), with or without the 
 | Local model server check (`check.local-llm-check`) *new in 0.6.0* | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ |   |
 | Screenshot helper (`check.e2e-shots`) | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ |   |
 | Config checks (`check.static`) | ✅ | ✅ | ✅ | 🔒 | 🔒 | 🔒 |   |
-| Dependency security scan (`check.security-scan`) *new in 0.7.0* | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ |   |
-| Dependency security fix (`check.security-fix`) *new in 0.7.0* | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | `check.security-scan`, `factory-core` |
-| Secret scan (`check.secret-scan`) *new in 0.7.0* | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ |   |
-| Dangerous code scan (`check.code-scan`) *new in 0.7.0* | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ |   |
+| Dependency security scan (`check.security-scan`) *new in 0.7.0* | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |   |
+| Dependency security fix (`check.security-fix`) *new in 0.7.0* | ⬜ | ⬜ | ⬜ | ✅ | ✅ | ✅ | `check.security-scan`, `factory-core` |
+| Secret scan (`check.secret-scan`) *new in 0.7.0* | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |   |
+| Dangerous code scan (`check.code-scan`) *new in 0.7.0* | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |   |
 | Prompt injection tests (`check.injection-test`) *new in 0.7.0* | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ |   |
 | Claude-powered checks (`check.claude`) | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | `check.static` |
 | Test-edit guard script and hook (`check.test-edit-guard`) | ⬜ | ✅ | ✅ | ⬜ | ✅ | ✅ | `tests.guard` |

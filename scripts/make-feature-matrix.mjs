@@ -60,11 +60,14 @@ export function buildVariantData() {
   const { options: all } = readCatalog();
   const options = all.filter((option) => option.kind !== 'control');
   const closure = factoryClosure(all);
+  // An option that needs a piece of the factory is not on by default without the factory, whatever its own default says.
+  const needsMissingFactory = (option, variant) =>
+    !variant.factory && (option.requires ?? []).some((id) => closure.has(id) && !defaultOn(all.find((entry) => entry.id === id), variant.profile));
 
   const optionRows = options.map((option) => {
     const cells = {};
     for (const variant of VARIANTS) {
-      const wanted = defaultOn(option, variant.profile);
+      const wanted = defaultOn(option, variant.profile) && !needsMissingFactory(option, variant);
       if (variant.factory && closure.has(option.id)) cells[variant.key] = 'locked';
       else if (variant.factory && option.id === 'skill.run-factory') cells[variant.key] = 'on';
       else cells[variant.key] = wanted ? 'on' : 'off';

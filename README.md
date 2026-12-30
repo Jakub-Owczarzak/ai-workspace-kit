@@ -6,7 +6,7 @@
 
 Rules, skills, templates and checks that make an AI coding assistant work the way a careful engineer works: plan before building, keep the code and the docs true, prove what was done, get a second reader on the change, and ship with a clean history. Install with one `npx` command, answer a short questionnaire in your AI tool, and choose **solo**, **team** or **org**. It sits beside the skills, hooks and workflows a project already has, and never overwrites them. It follows Anthropic's [AI-native SDLC playbook](https://claude.com/resources/articles/the-ai-native-sdlc-playbook).
 
-**New in 0.6.0:** a [script-driven factory](#the-factory-optional) (experimental), autonomous mode, a factory supervisor, a secret read guard, code rules, an explainer and a wrap-up skill, and many [fixes](#fixed-in-060). Already installed? See [Upgrading](#upgrading).
+**New in 0.7.0:** [security checks](#security) for packages, secrets, code and GitHub workflows, while the assistant writes, during a factory run and on GitHub. Already installed? See [Upgrading](#upgrading). **New in 0.6.0:** a [script-driven factory](#the-factory-optional) (experimental), autonomous mode, a factory supervisor, a secret read guard and many [fixes](#fixed-in-060).
 
 ## What you get in each tool
 
@@ -66,6 +66,18 @@ To have fewer "allow this command?" pop-ups, read [permissions](docs/permissions
 - **Checks:** pre-commit and pre-push hooks, an independent [review gate](docs/review-gate.md), a [test-edit guard](docs/test-discipline.md), static checks on the kit's own files.
 - **[Secret read guard](docs/config-checks.md#the-secret-read-guard-checksecret-read-guard) (0.6.0, Claude Code):** refuses to print `.env`, `.env.*`, `.dev.vars`, and a bare `env` or `printenv`. It is not a sandbox.
 
+## Security
+
+On in a new setup, each part with its own switch. Details and limits: [docs/security.md](docs/security.md).
+
+- **While the assistant writes:** a short rule for safe code, and the reviewer looks at security and architecture.
+- **Before a commit:** a new password, token or key blocks it.
+- **In a factory run:** a new run first upgrades packages with a known high or critical vulnerability, and undoes an upgrade that breaks your checks. Packages, secrets and dangerous code that an agent adds are checked too.
+- **On GitHub:** a pull request fails when it adds a vulnerable package, a secret or an unsafe workflow. The whole project is checked every week. No paid plan needed.
+- **For apps with a chat or an agent:** a guide and ten [prompt injection tests](docs/security.md#apps-with-a-chat-or-an-agent) that you start by hand.
+
+It uses OSV-Scanner, Gitleaks, Opengrep, Bandit and zizmor. A clean result does not prove that code is safe; a scan that could not run says NOT CHECKED. Dangerous C# code and GitLab are not covered.
+
 ## The factory (optional)
 
 Agents carry an approved plan to pull requests: build, check, review, commit, push, watch CI. Details and proof: [docs/factory.md](docs/factory.md). Added in 0.6.0:
@@ -81,17 +93,11 @@ Agents carry an approved plan to pull requests: build, check, review, commit, pu
 
 ## Fixed in 0.6.0
 
-- A new plan no longer takes over the progress of an old one; `config` no longer cuts the rules block from a kept `CLAUDE.md`.
-- Moved, ignored and newly appeared files no longer break or pollute a bucket commit.
-- A worker time-out ends everything it started; a restarted builder gets the last review and your answers.
-- Stale locks, missing programs and a stopped Docker no longer waste fix rounds; workers leave your services running.
-- Old test evidence no longer gives a wrong result; the final summary says what was pushed; a misspelled argument starts nothing.
-
-All changes, with pull request numbers: [CHANGELOG.md](CHANGELOG.md).
+Old and new plans no longer mix, moved and ignored files no longer pollute a commit, a time-out ends everything a worker started, and `config` keeps the rules block of your `CLAUDE.md`. All changes, with pull request numbers: [CHANGELOG.md](CHANGELOG.md).
 
 ## Upgrading
 
-Run `npx ai-workspace-kit@latest init --force`, then `npx ai-workspace-kit@latest apply --choices .claude/workspace-kit/choices.json --dry-run`, then the same without `--dry-run`. Files you edited are skipped. No new option is turned on for you: to get the secret read guard, add `check.secret-read-guard` to `enabled` in `choices.json`. A model worker that needs a secret-looking variable must name it in `passEnv`. More: [updating](docs/install-and-update.md).
+Run `npx ai-workspace-kit@latest init --force`, then `npx ai-workspace-kit@latest apply --choices .claude/workspace-kit/choices.json --dry-run`, then the same without `--dry-run`. Files you edited are skipped. No new option is turned on for you: `apply` names the new ones, and [this list](docs/security.md#turn-them-on-in-an-existing-project) turns on the security checks. A model worker that needs a secret-looking variable must name it in `passEnv`. More: [updating](docs/install-and-update.md).
 
 ## Uninstall
 
@@ -129,6 +135,7 @@ Every other feature and setting, which ones the factory turns on and locks, and 
 | What the kit is, and the workflow step by step | [concepts](docs/concepts.md), [workflow steps](docs/workflow-steps.md) |
 | Solo, team and org [flow diagrams](docs/profile-flows.md#the-flow-in-each-profile-what-is-automated-what-needs-you): who does what, what blocks, where you decide | [profile flows](docs/profile-flows.md) |
 | The factory, clean start, autonomous mode, design numbers | [factory](docs/factory.md), [clean start](docs/clean-start.md), [autonomous mode](docs/autonomous-mode.md), [design sources](docs/design-sources.md) |
+| The security checks, what they send and what they miss | [security](docs/security.md) |
 | Install, update, file layout and glossary | [install and update](docs/install-and-update.md), [reference](docs/reference.md) |
 | Design principles, how it was checked, what is not proven | [design and evidence](docs/design-and-evidence.md) |
 

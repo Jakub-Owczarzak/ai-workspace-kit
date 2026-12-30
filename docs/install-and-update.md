@@ -244,7 +244,9 @@ files the kit owns, including any edit you made to an installed `wk-` skill or s
 **A new option is not turned on by an upgrade, but `apply` tells you about it once.** `apply` installs exactly what
 `choices.json` lists, so an option added in a newer kit (for example `check.reviewer-guard`, added in 0.4.0) stays off.
 When an option is on by default for your profile, is new since your install and has what it needs enabled, `apply`
-prints a `NOTE` naming it and changes nothing. An option whose requirement is off is named once you turn that on. To turn it on, add its id to the `enabled` list in
+prints a `NOTE` naming it and changes nothing. An option that needs another new one is named together with it; when
+it needs something you turned off, it is named once you turn that on. A condition, such as "only when: The project is on
+GitHub", is for you to check. The [security checks](security.md#turn-them-on-in-an-existing-project) of 0.7.0 are an example. To turn it on, add its id to the `enabled` list in
 `.claude/workspace-kit/choices.json` and run `apply` again. `apply` records the options it has offered in `choices.json`
 (`offered`), so the note is not repeated, and a fresh install gets no note. An install made before `offered` existed
 hears only about options marked as added in a release (`since` in `catalog/options.json`), because it cannot tell an

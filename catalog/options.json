@@ -382,7 +382,7 @@
       "title": "Secure coding",
       "what": "Short security rules the assistant follows while it writes: outside input, access checks, secrets, new packages, weakened protections and instructions hidden in text. Examples for JS/TS, Python and C# are in a file it reads when needed.",
       "impact": "About 250 tokens in every session. The script-driven factory also puts the rule in the prompt of each worker that changes code. It guides the assistant; it does not enforce anything.",
-      "default": false,
+      "default": true,
       "since": "0.7.0",
       "touches": ["always-on instruction file of each tool"]
     },
@@ -626,8 +626,8 @@
       "title": "Security checks on GitHub",
       "what": "A GitHub Actions workflow that runs the installed security scans on every pull request and every week. A pull request fails when it adds a package with a known high or critical vulnerability, a secret, or a high-severity workflow problem. New dangerous code is a warning, and old problems do not fail it.",
       "impact": "Uses GitHub machine time: free for public repositories, from your monthly allowance for private ones. It has read-only rights and needs no paid plan. It runs the scans you switched on (packages, secrets, code) and names the others. The weekly run fails while any package has a known high or critical vulnerability. To make it stop a merge, mark it as a required check in the repository's settings. GitLab is not covered.",
-      "default": false,
-      "appliesWhen": "The project uses GitHub Actions",
+      "default": true,
+      "appliesWhen": "The project is on GitHub",
       "requires": ["check.security-scan"],
       "installs": ["templates/workflows/security.yaml", "templates/scripts/security-ci.mjs"],
       "touches": [".github/workflows/security.yaml (new file; existing workflows are never touched)", "scripts/"]
@@ -824,7 +824,7 @@
       "title": "Dependency security scan",
       "what": "A script that finds packages with known vulnerabilities, and known malicious packages, in the project's lockfiles (npm, pnpm, yarn, bun, Python, NuGet and others) and names the version that fixes each one.",
       "impact": "Runs when you start it: node scripts/security-scan.mjs. During a factory run it checks the packages an agent adds (the factory.security setting). It changes nothing in the project. The first run downloads OSV-Scanner (about 60 MB, checksum verified) to a cache folder in your home. Package names and versions are sent to OSV.dev, never source code; with --offline nothing about the project is sent. What it cannot check is reported as not checked.",
-      "default": false,
+      "default": true,
       "since": "0.7.0",
       "installs": [
         "templates/scripts/security-scan.mjs",
@@ -842,7 +842,8 @@
       "title": "Dependency security fix",
       "what": "A script that upgrades packages with a known high or critical vulnerability when a compatible fixed version exists, runs the project's own checks before and after, and commits the new lockfile to a branch of its own. When a check fails, it puts everything back.",
       "impact": "A new factory run starts it (the factory.security setting), and you can: node scripts/security-fix.mjs (add --dry-run to only see the plan). It upgrades with npm, pnpm and uv; for others it names the packages to upgrade. It installs the new versions, so their normal install scripts run. It never applies a major upgrade, never takes a version younger than 3 days, never pushes, and stops at a known malicious package.",
-      "default": false,
+      "default": true,
+      "appliesWhen": "The factory is chosen",
       "since": "0.7.0",
       "requires": ["check.security-scan", "factory-core"],
       "installs": ["templates/scripts/security-fix.mjs", "templates/scripts/security-upgrade.mjs", "templates/scripts/security-start.mjs"],
@@ -854,7 +855,7 @@
       "title": "Secret scan",
       "what": "Finds passwords, tokens and keys in uncommitted changes, in every language. A new one blocks the commit (with the pre-commit hook option) and goes back to an agent during a factory run. One that is already committed blocks nothing.",
       "impact": "Commits take a second or two longer. node scripts/security-secrets.mjs --all lists secrets in the whole project, not in its git history. The first run downloads Gitleaks (about 9 MB, checksum verified) to a cache folder in your home; when that fails, the commit goes through with a warning. Nothing about the project is sent anywhere, and the secret itself is never printed. To accept a false alarm, commit a .gitleaks.toml or .gitleaksignore first.",
-      "default": false,
+      "default": true,
       "since": "0.7.0",
       "installs": [
         "templates/scripts/security-secrets.mjs",
@@ -870,7 +871,7 @@
       "title": "Dangerous code scan",
       "what": "Finds dangerous code in JavaScript, TypeScript, Python and GitHub workflows: commands or SQL built from text, unsafe HTML, certificate checks turned off, weak tokens and similar. During a factory run, a new finding goes back to an agent once; what is left goes to the reviewer. C# and other languages are listed as not checked.",
       "impact": "node scripts/security-code.mjs --all lists the findings of the whole project. It does not run at a commit, and leaves test files out. The first run downloads Opengrep to a cache folder in your home (42 MB on Windows, about 160 MB on macOS and Linux, checksum verified). Python and workflows need uv, which downloads Bandit and zizmor. No source code is sent anywhere. The rules are few, so a clean result does not prove the code is safe.",
-      "default": false,
+      "default": true,
       "since": "0.7.0",
       "installs": [
         "templates/scripts/security-code.mjs",
