@@ -804,7 +804,8 @@
       "installs": [
         "templates/scripts/security-scan.mjs",
         "templates/scripts/security-stack.mjs",
-        "templates/scripts/security-tools.mjs"
+        "templates/scripts/security-tools.mjs",
+        "templates/scripts/security-archive.mjs"
       ],
       "touches": ["scripts/", "a cache folder in your home (ai-workspace-kit/tools)"]
     },
@@ -817,8 +818,24 @@
       "default": false,
       "since": "0.7.0",
       "requires": ["check.security-scan", "factory-core"],
-      "installs": ["templates/scripts/security-fix.mjs", "templates/scripts/security-upgrade.mjs", "templates/scripts/security-start.mjs", "templates/scripts/security-changes.mjs"],
+      "installs": ["templates/scripts/security-fix.mjs", "templates/scripts/security-upgrade.mjs", "templates/scripts/security-start.mjs", "templates/scripts/security-changes.mjs", "templates/scripts/security-git.mjs"],
       "touches": ["scripts/", "your lockfiles, on a branch named factory/security-<date>"]
+    },
+    {
+      "id": "check.secret-scan",
+      "kind": "check",
+      "title": "Secret scan",
+      "what": "Finds passwords, tokens and keys in uncommitted changes, in every language. A new one blocks the commit (with the pre-commit hook option) and goes back to an agent during a factory run. One that is already committed blocks nothing.",
+      "impact": "Commits take a second or two longer. node scripts/security-secrets.mjs --all lists secrets in the whole project, not in its git history. The first run downloads Gitleaks (about 9 MB, checksum verified) to a cache folder in your home; when that fails, the commit goes through with a warning. Nothing about the project is sent anywhere, and the secret itself is never printed. To accept a false alarm, commit a .gitleaks.toml or .gitleaksignore first.",
+      "default": false,
+      "since": "0.7.0",
+      "installs": [
+        "templates/scripts/security-secrets.mjs",
+        "templates/scripts/security-git.mjs",
+        "templates/scripts/security-tools.mjs",
+        "templates/scripts/security-archive.mjs"
+      ],
+      "touches": ["scripts/", "the project's pre-commit hook (a line in the kit's block)", "a cache folder in your home (ai-workspace-kit/tools)"]
     },
     {
       "id": "check.claude",

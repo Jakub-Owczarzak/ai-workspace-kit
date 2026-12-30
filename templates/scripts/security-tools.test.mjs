@@ -5,6 +5,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, 
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
+import { deflateRawSync, gzipSync } from 'node:zlib';
 
 import { cacheRoot, ensureTool, TOOLS } from './security-tools.mjs';
 
@@ -117,4 +118,61 @@ test('OSV-Scanner has a pinned build for Windows, macOS and Linux', () => {
     }
   }
   assert.equal(existsSync(join(tmpdir(), 'demo')), false);
+});
+
+/** A .tar.gz with two files, made without a tar program. */
+function tarGz(files) {
+  const blocks = Object.entries(files).flatMap(([name, text]) => {
+    const header = Buffer.alloc(512);
+    header.write(name, 0);
+    header.write(text.length.toString(8).padStart(11, '0'), 124);
+    return [header, Buffer.concat([Buffer.from(text), Buffer.alloc((512 - (text.length % 512)) % 512)])];
+  });
+  return gzipSync(Buffer.concat([...blocks, Buffer.alloc(1024)]));
+}
+
+function zip(files) {
+  const locals = [];
+  const entries = [];
+  let offset = 0;
+  for (const [name, text] of Object.entries(files)) {
+    const packed = deflateRawSync(text);
+    const local = Buffer.alloc(30);
+    local.writeUInt16LE(name.length, 26);
+    const entry = Buffer.alloc(46);
+    entry.writeUInt32LE(0x02014b50, 0);
+    entry.writeUInt16LE(8, 10);
+    entry.writeUInt32LE(packed.length, 20);
+    entry.writeUInt16LE(name.length, 28);
+    entry.writeUInt32LE(offset, 42);
+    locals.push(local, Buffer.from(name), packed);
+    entries.push(entry, Buffer.from(name));
+    offset += 30 + name.length + packed.length;
+  }
+  const end = Buffer.alloc(22);
+  end.writeUInt32LE(0x06054b50, 0);
+  end.writeUInt32LE(offset, 16);
+  return Buffer.concat([...locals, ...entries, end]);
+}
+
+test('a tool that comes in an archive is unpacked, and both checksums are checked', async () => {
+  const digest = (content) => createHash('sha256').update(content).digest('hex');
+  const files = { LICENSE: 'words', scan: 'the program' };
+  for (const [file, archive] of [['demo.tar.gz', tarGz(files)], ['demo.zip', zip(files)]]) {
+    const asset = (program) => ({ ...TOOL, assets: { 'linux-x64': { file, sha256: digest(archive), program } } });
+    await withCache(async (options) => {
+      const { calls, fetchFn } = answering(archive);
+      const good = asset({ name: 'scan', sha256: digest('the program') });
+      const path = await ensureTool(good, { ...options, fetchFn });
+      assert.equal(readFileSync(path, 'utf8'), 'the program');
+      assert.deepEqual(readdirSync(dirname(path)), ['linux-x64-scan']);
+      await ensureTool(good, { ...options, fetchFn });
+      assert.equal(calls.length, 1, 'the unpacked program is cached');
+    });
+    await withCache(async (options) => {
+      const { fetchFn } = answering(archive);
+      await assert.rejects(ensureTool(asset({ name: 'scan', sha256: digest('another') }), { ...options, fetchFn }), /checksum/);
+      await assert.rejects(ensureTool(asset({ name: 'missing', sha256: '' }), { ...options, fetchFn }), /does not contain missing/);
+    });
+  }
 });

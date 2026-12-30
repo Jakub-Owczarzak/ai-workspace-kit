@@ -7,28 +7,17 @@
 //            scanner settings; 3 a known malicious package.
 //
 // osv-scanner.toml can hide findings. Only the committed one counts here, so uncommitted work cannot hide its own.
-import { spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, posix, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { changedFiles, runGit } from './security-git.mjs';
 import { FAILING, scanDependencies } from './security-scan.mjs';
 import { detectStack } from './security-stack.mjs';
 
 const SETTINGS_FILE = 'osv-scanner.toml';
 const EXIT_CODES = { ok: 0, fix: 1, malicious: 3 };
-
-function runGit(root, args) {
-  const result = spawnSync('git', args, { cwd: root, encoding: 'utf8', maxBuffer: 256 * 1024 * 1024, windowsHide: true });
-  return result.status === 0 ? result.stdout : null;
-}
-
-function changedFiles(root) {
-  const output = runGit(root, ['status', '--porcelain', '-z', '--untracked-files=all', '--no-renames']);
-  if (output === null) throw new Error('git could not say what changed');
-  return output.split('\0').filter(Boolean).map((entry) => entry.slice(3));
-}
 
 const committed = (root, path) => runGit(root, ['show', `HEAD:./${path}`]);
 

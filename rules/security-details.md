@@ -47,6 +47,13 @@ Answer these four questions. When you cannot, ask the user.
   clean.
 - Never edit `osv-scanner.toml` to silence a finding. Which findings are accepted is the owner's decision.
 
+## Secrets in the repository
+
+- When a scan reports a secret in your change, take it out: read it from an environment variable, and keep the value in a
+  file that git ignores. For a test, use a value that is clearly fake.
+- Never add `gitleaks:allow`, and never edit `.gitleaks.toml` or `.gitleaksignore` to silence a finding. The owner decides that.
+- A real secret that was pushed has leaked. Deleting it is not enough: tell the owner to revoke it.
+
 ## Agents, MCP servers and model calls
 
 - Give an agent or MCP server the smallest set of tools and rights that does the job, read-only where possible.

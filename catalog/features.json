@@ -58,6 +58,15 @@
       "controls": {}
     },
     {
+      "id": "secret-scan",
+      "group": "quality",
+      "title": "Secret scan",
+      "what": "Finds passwords, tokens and keys in uncommitted changes, before a commit and during a factory run.",
+      "impact": "Installs the scan script. With the pre-commit hook, a new secret blocks the commit. The first run downloads Gitleaks to a cache folder in your home; nothing about the project is sent anywhere.",
+      "options": ["check.secret-scan"],
+      "controls": {}
+    },
+    {
       "id": "claude-checks",
       "group": "quality",
       "title": "Checks that run Claude locally",
