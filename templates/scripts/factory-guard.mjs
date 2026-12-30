@@ -1914,7 +1914,7 @@ export function verifyBucket(root, bucket, { e2e = false, run = defaultRun, time
     const { ok, evidence } = writeEvidence(root, bucket, { handoff, results, e2e, shots: 0 });
     return { ok, results, handoffProblems: handoff, sourceProblems: [], evidence, shots: e2e ? 0 : null };
   };
-  // New packages are looked at before anything runs them (the script comes with the check.security-fix option).
+  // New packages are looked at before anything runs them (the script comes with the check.security-scan option).
   if (existsSync(join(root, 'scripts', 'security-changes.mjs')) && loadWorkflowConfig(root).controls['factory.security'].value !== 'off') {
     const packages = record('new packages', 'node scripts/security-changes.mjs', timeoutMs, { whole: true });
     const onlyReported = packages.exit === 1 && loadWorkflowConfig(root).controls['factory.security'].value === 'report';

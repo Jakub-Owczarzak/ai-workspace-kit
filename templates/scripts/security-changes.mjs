@@ -28,6 +28,8 @@ function writeTo(folder, path, content) {
 
 /** Puts the last commit's lockfiles and scanner settings into `folder`, which is outside the project. */
 function writeCommittedState(root, lockfiles, folder) {
+  // It stays empty when the last commit has no lockfile yet.
+  mkdirSync(join(folder, 'project'), { recursive: true });
   for (const { path } of lockfiles) {
     const lockfile = committed(root, path);
     if (lockfile !== null) writeTo(join(folder, 'project'), path, lockfile);
@@ -39,7 +41,7 @@ function writeCommittedState(root, lockfiles, folder) {
 const describe = ({ severity, package: name, version, id, fixedIn, lockfile }) =>
   `- ${severity} ${name}@${version} ${id}: ${fixedIn ? `fixed in ${fixedIn}` : 'no fixed version yet'} [${lockfile}]`;
 
-function textOf({ malicious, findings, settings, notChecked }) {
+function textOf({ malicious, findings, settings, notChecked }, settingsBlock) {
   const parts = [];
   if (malicious.length > 0) {
     parts.push(
@@ -54,19 +56,23 @@ function textOf({ malicious, findings, settings, notChecked }) {
     );
   }
   if (settings.length > 0) {
-    parts.push(`${settings.join(', ')} was changed. That file hides findings from the security scan, so only the owner changes it. Put it back as it was in the last commit, or delete it if it was not there.`);
+    const change = `${settings.join(', ')} was changed. That file hides findings from the security scan, so only the owner changes it.`;
+    parts.push(settingsBlock ? `${change} Put it back as it was in the last commit, or delete it if it was not there.` : change);
   }
   if (notChecked.length > 0) parts.push(`NOT CHECKED:\n${notChecked.map(({ path, reason }) => `- ${path}: ${reason}`).join('\n')}`);
   return parts.join('\n\n') || 'No new known vulnerability in the changed packages.';
 }
 
-/** `skip` lists files that were uncommitted before the work began. Returns { kind: ok, fix or malicious, text, ... }. */
-export async function checkChangedPackages({ root, skip = [], scan = scanDependencies }) {
+/**
+ * `skip` lists files that were uncommitted before the work began. With `settingsBlock` false, a change to the scanner settings is only
+ * named: in a pull request the owner decides about it. Returns { kind: ok, fix or malicious, text, ... }.
+ */
+export async function checkChangedPackages({ root, skip = [], settingsBlock = true, scan = scanDependencies }) {
   const finish = (details) => {
     const result = { malicious: [], findings: [], settings: [], notChecked: [], ...details };
-    const needsFix = result.findings.length > 0 || result.settings.length > 0;
+    const needsFix = result.findings.length > 0 || (settingsBlock && result.settings.length > 0);
     const kind = result.malicious.length > 0 ? 'malicious' : needsFix ? 'fix' : 'ok';
-    return { ...result, kind, exitCode: EXIT_CODES[kind], text: textOf(result) };
+    return { ...result, kind, exitCode: EXIT_CODES[kind], text: textOf(result, settingsBlock) };
   };
 
   const changed = new Set(changedFiles(root).filter((path) => !skip.includes(path)));

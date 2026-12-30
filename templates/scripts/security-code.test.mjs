@@ -22,6 +22,11 @@ function fakeScanners(scans, { left = [], errors = [] } = {}) {
   return (program, args, cwd) => {
     scans.push({ program, args, cwd, files: filesIn(cwd).map((path) => path.replaceAll('\\', '/')).sort() });
     const found = linesWith(cwd, 'DANGER');
+    if (args.some((arg) => arg.startsWith('zizmor=='))) {
+      const readable = filesIn(cwd).filter((path) => !left.includes(path.replaceAll('\\', '/')));
+      const at = ({ path, line }) => ({ symbolic: { kind: 'Primary', key: { Local: { verbatim_path: `./${path}` } }, annotation: 'here' }, concrete: { location: { start_point: { row: line - 1 }, end_point: { row: line - 1 } } } });
+      return { status: 0, stdout: JSON.stringify(found.map((place) => ({ ident: 'unpinned-uses', desc: 'unpinned action', locations: [at(place)] }))), stderr: readable.map((path) => ` INFO audit: zizmor: completed ./${path}`).join('\n') };
+    }
     if (program === 'uvx') {
       const results = found.map(({ path, line }) => ({ filename: `.\\${path}`, line_number: line, line_range: [line], test_id: 'B602', test_name: 'shell', issue_text: 'Uses a shell.' }));
       return { status: results.length > 0 ? 1 : 0, stdout: JSON.stringify({ results, errors }) };
@@ -110,6 +115,18 @@ test('what is not scanned is named, and blocks nothing', async () => {
   const partly = project({}, { left: ['big.ts'], errors: [{ path: 'broken.ts', message: 'Syntax error\nmore' }] });
   for (const path of ['big.ts', 'broken.ts', 'ok.ts']) partly.write(path, 'x');
   assert.match((await partly.check()).text, /- big\.ts: Opengrep left it out[^\n]*\n- broken\.ts: Syntax error$/);
+});
+
+test('new problems in workflows and actions are found and marked; a workflow that cannot be read is named', async () => {
+  const app = project({ '.github/workflows/old.yml': 'DANGER old' }, { left: ['.github/workflows/broken.yml'] });
+  app.write('.github/workflows/old.yml', 'DANGER old\nDANGER new');
+  app.write('.github/workflows/broken.yml', 'x');
+  app.write('.github/actions/x/action.yml', 'x');
+  app.write('config.yml', 'DANGER');
+  const result = await app.check();
+  assert.deepEqual(result.findings, [{ file: '.github/workflows/old.yml', line: 2, rule: 'unpinned-uses', message: 'unpinned action: here', workflow: true }]);
+  assert.deepEqual(result.notChecked, [{ path: '.github/workflows/broken.yml', reason: 'zizmor could not read it as a workflow or action', workflow: true }]);
+  assert.ok(!app.scans[0].files.includes('config.yml'));
 });
 
 test('one scanner that fails does not hide what the other finds', async () => {
