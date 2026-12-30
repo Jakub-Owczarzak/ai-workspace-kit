@@ -768,6 +768,21 @@
       "touches": ["scripts/", ".claude/workflow.json", "package.json (a check:config script)"]
     },
     {
+      "id": "check.security-scan",
+      "kind": "check",
+      "title": "Dependency security scan",
+      "what": "A script that finds packages with known vulnerabilities, and known malicious packages, in the project's lockfiles (npm, pnpm, yarn, bun, Python, NuGet and others) and names the version that fixes each one.",
+      "impact": "Runs when you start it: node scripts/security-scan.mjs. It changes nothing in the project. The first run downloads OSV-Scanner (about 60 MB, checksum verified) to a cache folder in your home. Package names and versions are sent to OSV.dev, never source code; with --offline nothing about the project is sent. What it cannot check is reported as not checked.",
+      "default": false,
+      "since": "0.7.0",
+      "installs": [
+        "templates/scripts/security-scan.mjs",
+        "templates/scripts/security-stack.mjs",
+        "templates/scripts/security-tools.mjs"
+      ],
+      "touches": ["scripts/", "a cache folder in your home (ai-workspace-kit/tools)"]
+    },
+    {
       "id": "check.claude",
       "kind": "check",
       "title": "Claude-powered checks",

@@ -17,7 +17,7 @@ A **variant** is a profile (**Solo**, **Team** or **Org**), with or without the 
 
 **How you change things.** Every ✅ and ⬜ row is yours to switch. A *feature* (option) is chosen in the setup questions, or later by editing the `enabled` list in `.claude/workspace-kit/choices.json` and running `node .claude/workspace-kit/bin/cli.mjs apply --choices .claude/workspace-kit/choices.json`. A *setting* (control) is changed with `overrides` in `.claude/workflow.json` (for example `"factory.mode": "pr"`), or for one command with the environment variable in the last column (for example `FACTORY_MODE=pr`). The *fixed safeguards* below are not settings.
 
-<details><summary>Features you can switch on or off (51)</summary>
+<details><summary>Features you can switch on or off (52)</summary>
 
 **Rules**
 
@@ -79,6 +79,7 @@ A **variant** is a profile (**Solo**, **Team** or **Org**), with or without the 
 | Local model server check (`check.local-llm-check`) *new in 0.6.0* | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ |   |
 | Screenshot helper (`check.e2e-shots`) | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ |   |
 | Config checks (`check.static`) | ✅ | ✅ | ✅ | 🔒 | 🔒 | 🔒 |   |
+| Dependency security scan (`check.security-scan`) *new in 0.7.0* | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ |   |
 | Claude-powered checks (`check.claude`) | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | `check.static` |
 | Test-edit guard script and hook (`check.test-edit-guard`) | ⬜ | ✅ | ✅ | ⬜ | ✅ | ✅ | `tests.guard` |
 
