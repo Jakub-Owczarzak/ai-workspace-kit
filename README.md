@@ -4,36 +4,19 @@
 [![npm version](https://img.shields.io/npm/v/ai-workspace-kit)](https://www.npmjs.com/package/ai-workspace-kit)
 [![License: MIT](https://img.shields.io/npm/l/ai-workspace-kit)](LICENSE)
 
-A portable set of working rules, skills, templates and checks that make an AI coding assistant (Claude Code
-first, other tools through adapters) work the way a careful engineer works: plan before building, keep the
-code and the docs true, prove what was done, get a second reader on the change, and ship with a clean history.
-Install it with one `npx` command, answer a short questionnaire in your AI tool, and choose how strict it should
-be: **solo**, **team** or **org**. It is built to sit beside the skills, hooks and workflows a project already
-has, and never overwrites them.
+Rules, skills, templates and checks that make an AI coding assistant work the way a careful engineer works: plan before building, keep the code and the docs true, prove what was done, get a second reader on the change, and ship with a clean history. Install with one `npx` command, answer a short questionnaire in your AI tool, and choose **solo**, **team** or **org**. It sits beside the skills, hooks and workflows a project already has, and never overwrites them. It follows Anthropic's [AI-native SDLC playbook](https://claude.com/resources/articles/the-ai-native-sdlc-playbook).
 
-It grew out of day-to-day work with an AI assistant, was made independent of any language or framework, and
-was then aligned with Anthropic's
-[AI-native SDLC playbook](https://claude.com/resources/articles/the-ai-native-sdlc-playbook).
+**New in 0.6.0:** a [script-driven factory](#the-factory-optional) (experimental), autonomous mode, a factory supervisor, a secret read guard, code rules, an explainer and a wrap-up skill, and many [fixes](#fixed-in-060). Already installed? See [Upgrading](#upgrading).
 
 ## What you get in each tool
 
-- **Claude Code: the full kit.** Skills, rules, hooks, and the optional factory, which uses separate subagents: a fresh
-  builder for each bucket and an independent reviewer who has not seen the conversation.
-- **Cursor, Codex, OpenCode, Cline: a reduced version.** The same rules and skills, run by one agent. The setup adds a
-  rule that translates the Claude Code features (question tool, subagents, slash commands) into plain steps. The review
-  is then the agent checking its own work, labelled `SELF-REVIEW`, and the review gate does not count it as independent.
-  A single agent also re-reads the same context every turn, so a factory run costs more tokens than the subagent layout
-  (see [Cost](docs/factory.md#cost)).
-- **Proven and not proven.** Claude Code and browser e2e were run. OpenCode was tried on Windows (1.19.5 with a free
-  model; 2.3.0 with a local model, from setup to a factory pull request); Cursor, Codex and Cline were written from
-  their documentation and have not been run; native e2e (Maestro) is experimental. The
-  [checklist](docs/other-tools-checklist.md) is the short path to find out whether it works for you.
+- **Claude Code: the full kit.** Skills, rules, hooks, and the optional factory, with a fresh builder for each bucket and an independent reviewer who has not seen the conversation.
+- **Cursor, Codex, OpenCode, Cline: a reduced version.** The same rules and skills, run by one agent. The review is the agent checking its own work, labelled `SELF-REVIEW`, which the review gate does not count as independent. A factory run costs more tokens this way ([Cost](docs/factory.md#cost)).
+- **Proven and not proven.** Claude Code and browser e2e were run. OpenCode was tried on Windows. Cursor, Codex and Cline were written from their documentation and have not been run. Native e2e (Maestro) is experimental. Try the [checklist](docs/other-tools-checklist.md).
 
 ## Quick setup
 
-Needs Node 18 or newer and git. Five minutes, in this order. Commands go in a terminal in your project folder;
-the quoted prompts are pasted into your AI tool (Claude Code, Cursor, Codex, OpenCode or Cline) opened on that
-same folder.
+Needs Node 18 or newer and git. Commands go in a terminal in your project folder; quoted prompts go into your AI tool, opened on that folder.
 
 **1. Install the kit's files** (copies them into `.claude/workspace-kit/` and touches nothing else):
 
@@ -41,62 +24,85 @@ same folder.
 npx ai-workspace-kit init
 ```
 
-**2. Set up the workspace.** Paste this into your AI tool:
+**2. Set up the workspace.** Paste this into your AI tool. It explains each option, shows a dry run, and installs only what you choose:
 
 > Read `.claude/workspace-kit/skills/setup-workspace/SKILL.md` and follow it.
 
-The assistant asks which tools and which profile you use (**solo** for one owner, **team** for a few
-developers, **org** for strict policies), explains every switchable rule, skill, hook and check in a line or two
-together with what it changes in your workflow, shows a dry run, and installs only what you choose. It never
-overwrites a file of yours. More in [Install and use](docs/install-and-update.md#8-install-and-use).
-
-**3. Commit what was installed** (a factory run does not start with uncommitted kit files), then check it. Paste:
+**3. Commit what was installed** (a factory run does not start with uncommitted kit files), then check it:
 
 > Run `node scripts/workflow-config.mjs` and tell me which profile is active and what each control is set to.
 
-**4. Plan your first piece of work.** Paste:
+**4. Plan your first piece of work:**
 
 > Use the goal-first-planner skill. I want to <describe the goal>. Interview me, then plan it in small buckets.
 
-**5. Optional: let agents carry an approved plan to pull requests** (the [factory](docs/factory.md)).
-The setup in step 2 asks about it right after the profile: answer **local** to try it (it builds, tests, reviews and
-commits, then stops before any push), or **pr** to let it also push and open the pull requests. The default is no. To
-add it later, run step 2 again and answer yes.
+**5. Optional: the factory.** The setup in step 2 asks about it right after the profile: **local** builds, tests, reviews and commits, then stops before any push; **pr** also pushes and opens pull requests. The default is no. With an approved `PLAN.md`, start it by hand with `/wk-run-factory` (Codex: `$wk-run-factory`). It never merges.
 
-Then, with an approved `PLAN.md`, start it by hand with `/wk-run-factory` (Codex: `$wk-run-factory`). It builds,
-verifies, reviews and commits each bucket; in `pr` mode it also pushes feature branches, opens the pull requests and
-watches CI. It never merges. Details and proof: [`docs/factory.md`](docs/factory.md). **New in 0.6.0 (experimental, GitHub
-only):** `/wk-run-factory-driver` (`-local` for a local model) has a script run the plan with a fresh worker per step; [autonomous mode](docs/autonomous-mode.md), off by default, runs without questions. Also new: `/wk-karpathy-explainer` ([chart](docs/profile-flows.md#explaining-something-the-explainer-skill)) explains as text, diagram, page, video or cheat sheet.
+**6. Optional: end-to-end tests and screenshots:**
 
-**6. Optional: end-to-end tests and screenshots** (works with the factory on or off). Paste:
+> Read the `wk-e2e-tests` skill and set `tests.e2e` to `browser` for this project. Tell me what it needs installed first.
 
-> Read the `wk-e2e-tests` skill and set `tests.e2e` to `browser` for this project. Tell me what it needs installed
-> first.
-
-**7. Change it later, without running the setup again** (a feature on or off, the profile, one control). Paste:
+**7. Change it later**, with the prompt below or in a terminal with `node .claude/workspace-kit/bin/cli.mjs config menu` ([the manager](docs/install-and-update.md#change-the-setup-later-the-manager)):
 
 > Read `.claude/workspace-kit/skills/manage-workspace/SKILL.md` and follow it.
 
-Each change is a dry run first. In a terminal: `node .claude/workspace-kit/bin/cli.mjs config menu` ([the manager](docs/install-and-update.md#change-the-setup-later-the-manager)).
+To have fewer "allow this command?" pop-ups, read [permissions](docs/permissions.md) first. It is your responsibility; the kit never writes these settings.
 
-**Fewer "allow this command?" pop-ups (optional, your responsibility).** You can pre-approve the shell commands you trust,
-but that lets an agent run them unasked: read [`docs/permissions.md`](docs/permissions.md) first. The kit never writes these settings.
+## Skills, rules and checks
+
+| Skill | What it does |
+|---|---|
+| `/wk-goal-first-planner` | Interviews you for the goal, then plans and delivers in small buckets with checkpoints |
+| `/wk-workspace-router` | Picks the right skill and docs for a task |
+| `/wk-code-rules` (0.6.0) | Drafts code rules for your versions; saved after you approve. Not yet run with a model |
+| `/wk-karpathy-explainer` (0.6.0) | Explains a topic, code or paper as text, diagram, page, video or cheat sheet ([chart](docs/profile-flows.md#explaining-something-the-explainer-skill)) |
+| `/wk-wrap-up` (0.6.0) | Writes a handoff and the prompt for the next session |
+| `/wk-pr-description`, `/wk-changelog-bump` | Pull request text from the diff; changelog entries and version bump |
+| `/wk-readable-fix-plan`, `/wk-ultra-code-quality-review` | One scannable fix plan; a harsh maintainability review on request |
+| `/wk-write-project-overview`, `/wk-figma-sync` | Keeps `AGENTS.md` true; turns UI changes into Figma frames (off by default) |
+| `/wk-e2e-tests` | Browser (Playwright) or native (Maestro) tests, off by default ([how](docs/factory.md#end-to-end-tests-and-screenshots-testse2e)) |
+
+- **Rules:** current docs before code, readable code, repo tidiness, fresh docs, commit gate, verification, test discipline. New in 0.6.0: current code, and UI markup (off by default).
+- **Checks:** pre-commit and pre-push hooks, an independent [review gate](docs/review-gate.md), a [test-edit guard](docs/test-discipline.md), static checks on the kit's own files.
+- **[Secret read guard](docs/config-checks.md#the-secret-read-guard-checksecret-read-guard) (0.6.0, Claude Code):** refuses to print `.env`, `.env.*`, `.dev.vars`, and a bare `env` or `printenv`. It is not a sandbox.
+
+## The factory (optional)
+
+Agents carry an approved plan to pull requests: build, check, review, commit, push, watch CI. Details and proof: [docs/factory.md](docs/factory.md). Added in 0.6.0:
+
+- **[Script-driven run](docs/factory.md#script-driven-experimental)** (experimental, GitHub only): `/wk-run-factory-driver` (`-local` for a local model through OpenCode). A script runs the plan with a fresh, clean worker per step; you choose the workers.
+- **[Autonomous mode](docs/autonomous-mode.md)** (experimental, off by default): no questions, a decision policy, a deny list, a budget, and a wait through usage limits.
+- **Supervisor** (experimental): a short worker for a [blocker no known repair covers](docs/autonomous-mode.md#recovery-a-stop-that-a-script-can-repair-is-repaired).
+- **Design:** exact numbers are [saved before the first bucket](docs/design-sources.md), a [plan audit](docs/factory.md#checking-a-design) warns when plan and design disagree, and an [interaction check](docs/factory.md#interaction-crawl) (experimental) finds dead controls.
+- **Review follow-up:** open items are kept in a [ledger](docs/factory.md#carry-forward-ledger) you can answer.
+- **Control:** preflight, status, report, finish and [other commands](docs/autonomous-mode.md#watching-and-controlling-a-run-factory-guardmjs), a run log, token use per step, a token watcher and a local model check (both off by default).
+- **Plans and checks:** new plan lines (`Changes tests:`, `Needs:`, `Time limit:` and others), `expected to fail until <what>`, flaky-test rerun, and [Python, .NET, Go and Rust commands](docs/factory.md#other-stacks-script-driven) (not run on a real project).
+- **Repository:** stacked pull requests, finished-run cleanup, and a workflow that [deletes merged branches](docs/factory.md#merged-branches) (off by default).
+
+## Fixed in 0.6.0
+
+- A new plan no longer takes over the progress of an old one; `config` no longer cuts the rules block from a kept `CLAUDE.md`.
+- Moved, ignored and newly appeared files no longer break or pollute a bucket commit.
+- A worker time-out ends everything it started; a restarted builder gets the last review and your answers.
+- Stale locks, missing programs and a stopped Docker no longer waste fix rounds; workers leave your services running.
+- Old test evidence no longer gives a wrong result; the final summary says what was pushed; a misspelled argument starts nothing.
+
+All changes, with pull request numbers: [CHANGELOG.md](CHANGELOG.md).
+
+## Upgrading
+
+Run `npx ai-workspace-kit@latest init --force`, then `npx ai-workspace-kit@latest apply --choices .claude/workspace-kit/choices.json --dry-run`, then the same without `--dry-run`. Files you edited are skipped. No new option is turned on for you: to get the secret read guard, add `check.secret-read-guard` to `enabled` in `choices.json`. A model worker that needs a secret-looking variable must name it in `passEnv`. More: [updating](docs/install-and-update.md).
 
 ## Uninstall
 
-One command takes out everything the setup installed, and nothing else. From the project folder:
+One command takes out everything the setup installed, and nothing else:
 
 ```text
 node .claude/workspace-kit/bin/cli.mjs uninstall          # a preview: shows what would go, changes nothing
 node .claude/workspace-kit/bin/cli.mjs uninstall --yes    # removes it
 ```
 
-The kit keeps a record of what it installed, so it removes only that: its skills, scripts and rules block, the hook and
-`.gitignore` lines it added, and `.claude/workspace-kit/` itself. Your own skills, scripts and hooks are never touched.
-
-Files you changed since the install (a `PLAN.md` you filled in, a `workflow.json` you edited) are kept, and the command
-ends with a **prompt** to paste into your AI tool, which asks you about each. To remove those too, run
-`uninstall --purge --yes`; the preview says which files git cannot bring back. Details: [Uninstall](docs/install-and-update.md#uninstall).
+Your own skills, scripts and hooks are never touched. Files you changed since the install are kept, and the command ends with a **prompt** for your AI tool, which asks you about each. To remove those too, run `uninstall --purge --yes`. Details: [Uninstall](docs/install-and-update.md#uninstall).
 
 <!-- features-summary:start (generated by scripts/make-feature-matrix.mjs; do not edit by hand) -->
 ## What is on in each variant
@@ -120,29 +126,16 @@ Every other feature and setting, which ones the factory turns on and locks, and 
 
 | You want | Read |
 |---|---|
-| What the kit is, why it exists, the kit at a glance | [docs/concepts.md](docs/concepts.md) |
-| The workflow from install to a released change, and the skills | [docs/workflow-steps.md](docs/workflow-steps.md) |
-| Solo, team and org: [flow diagrams](docs/profile-flows.md#the-flow-in-each-profile-what-is-automated-what-needs-you) (each step, who does it, what blocks, where you decide) | [docs/profile-flows.md](docs/profile-flows.md) |
-| The factory (agents carry a plan to pull requests), the clean start that cuts its token use, and a run that needs no person between plan and merge (autonomous mode, how a design's numbers are saved) | [docs/factory.md](docs/factory.md), [docs/clean-start.md](docs/clean-start.md), [docs/autonomous-mode.md](docs/autonomous-mode.md), [docs/design-sources.md](docs/design-sources.md) |
-| Install in detail, uninstall, updating the kit | [docs/install-and-update.md](docs/install-and-update.md) |
-| Design principles, how it was checked, what is not proven, what is not in the kit | [docs/design-and-evidence.md](docs/design-and-evidence.md) |
-| Where each file lives in the kit, and the glossary | [docs/reference.md](docs/reference.md) |
-| Using it in Cursor, Codex, OpenCode or Cline | [docs/other-tools-checklist.md](docs/other-tools-checklist.md) |
+| What the kit is, and the workflow step by step | [concepts](docs/concepts.md), [workflow steps](docs/workflow-steps.md) |
+| Solo, team and org [flow diagrams](docs/profile-flows.md#the-flow-in-each-profile-what-is-automated-what-needs-you): who does what, what blocks, where you decide | [profile flows](docs/profile-flows.md) |
+| The factory, clean start, autonomous mode, design numbers | [factory](docs/factory.md), [clean start](docs/clean-start.md), [autonomous mode](docs/autonomous-mode.md), [design sources](docs/design-sources.md) |
+| Install, update, file layout and glossary | [install and update](docs/install-and-update.md), [reference](docs/reference.md) |
+| Design principles, how it was checked, what is not proven | [design and evidence](docs/design-and-evidence.md) |
 
 ## Status and feedback
 
-`ai-workspace-kit` is on npm. It is an early version (0.x), so expect rough edges. What changed, and how to upgrade: [`CHANGELOG.md`](CHANGELOG.md).
-To remove everything the kit installed, see [Uninstall](#uninstall). How releases are made: [`RELEASING.md`](RELEASING.md). What is proven and what is not: [how it was checked](docs/design-and-evidence.md#11-how-it-was-checked-and-what-is-not-proven).
-
-**Want to contribute?** Open an issue first, then a pull request from a fork: see [CONTRIBUTING.md](CONTRIBUTING.md).
-
-**Trying it and want to tell us how it went?** Open an issue with the *Feedback or a problem* form
-([new issue](https://github.com/Jakub-Owczarzak/ai-workspace-kit/issues/new/choose)). It asks which AI tool and
-operating system you used and what the installer printed; those details make a report easy to act on.
+An early version (0.x), so expect rough edges. **Experimental** means run with stand-in workers or a few real runs only. [How it was checked](docs/design-and-evidence.md#11-how-it-was-checked-and-what-is-not-proven). How releases are made: [RELEASING.md](RELEASING.md). Contribute: [CONTRIBUTING.md](CONTRIBUTING.md). Feedback: [open an issue](https://github.com/Jakub-Owczarzak/ai-workspace-kit/issues/new/choose).
 
 ## Credits
 
-- **The AI-native SDLC playbook**, Louis Claxton, Anthropic, 2026-08-21:
-  <https://claude.com/resources/articles/the-ai-native-sdlc-playbook>. The kit's structure follows its plays; the
-  quotes on `docs/playbook-mapping.md` are short and attributed.
-- Built with Claude Code.
+[The AI-native SDLC playbook](https://claude.com/resources/articles/the-ai-native-sdlc-playbook), Louis Claxton, Anthropic, 2026-08-21; the quotes in `docs/playbook-mapping.md` are short and attributed. Built with Claude Code.

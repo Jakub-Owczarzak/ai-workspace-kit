@@ -1,7 +1,7 @@
 {
   "name": "ai-workspace-kit",
-  "version": "0.6.0",
-  "description": "Portable rules, skills, templates and checks that make an AI coding assistant (Claude Code, Cursor, Codex, OpenCode, Cline) work like a careful engineer. Install with npx, then run the setup prompt.",
+  "version": "0.6.1",
+  "description": "Rules, skills and checks for AI coding assistants (Claude Code, Cursor, Codex, OpenCode, Cline): goal-first planning, independent review, test guard, secret read guard, and an optional factory that takes an approved plan to pull requests.",
   "type": "module",
   "license": "MIT",
   "author": "Jakub Owczarzak",
