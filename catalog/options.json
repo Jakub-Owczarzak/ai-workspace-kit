@@ -387,6 +387,18 @@
       "touches": ["always-on instruction file of each tool"]
     },
     {
+      "id": "rule.ai-features",
+      "kind": "rule",
+      "source": "rules/ai-features.md",
+      "title": "Safe AI features",
+      "what": "Before the assistant changes a prompt, a tool, an agent or an MCP server of the project, it reads how to keep text from strangers from giving orders to the model.",
+      "impact": "About 100 tokens in every session; the details are read only when needed. It guides the assistant; it does not enforce anything.",
+      "default": false,
+      "appliesWhen": "The project uses an AI model: a chat, an agent, an MCP server or calls to a model",
+      "since": "0.7.0",
+      "touches": ["always-on instruction file of each tool"]
+    },
+    {
       "id": "rule.skill-routing",
       "kind": "rule",
       "source": "rules/skill-routing.md",
@@ -868,6 +880,22 @@
         "templates/scripts/security-archive.mjs"
       ],
       "touches": ["scripts/", "a cache folder in your home (ai-workspace-kit/tools)"]
+    },
+    {
+      "id": "check.injection-test",
+      "kind": "check",
+      "title": "Prompt injection tests",
+      "what": "Ten harmless cases that try whether text from a stranger (a document, a page, a tool result) can give orders to the project's own chat or agent. Works with an app in any language, through one small connection file that you write.",
+      "impact": "Runs only when you start it: node scripts/injection-test.mjs shows the number of questions first, --yes runs them. Each question calls your app's AI model and costs what that model costs. Adds no packages. A pass is no proof.",
+      "default": false,
+      "appliesWhen": "The project uses an AI model: a chat, an agent, an MCP server or calls to a model",
+      "since": "0.7.0",
+      "installs": [
+        "templates/scripts/injection-test.mjs",
+        "templates/scripts/injection-cases.mjs",
+        "templates/injection-target.mjs"
+      ],
+      "touches": ["scripts/", "security/injection-target.mjs (created once, then yours)"]
     },
     {
       "id": "check.claude",
