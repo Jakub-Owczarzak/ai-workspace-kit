@@ -101,6 +101,32 @@ describe('dangerous code in the script-driven factory', () => {
   });
 });
 
+describe('security checks that found nothing', () => {
+  const CLEAN_CODE = { ...OK, open: [], asked: [] };
+
+  it('are named in the run log and in the evidence of the bucket, so a clean run shows that they ran', async () => {
+    const project = makeProject({ names: ['Alpha'] });
+    const result = await project.run({ packageCheck: answers(OK), secretCheck: answers(OK), codeCheck: answers(CLEAN_CODE) });
+    assert.equal(result.status, 'done', JSON.stringify(result));
+    assert.match(factoryFile(project, 'run-log.txt'), /Bucket 1: security checks found nothing: new packages, new secrets, new code\./);
+    for (const script of ['changes', 'secrets', 'code']) {
+      assert.ok(factoryFile(project, 'evidence/1.md').includes(`node scripts/security-${script}.mjs`), script);
+    }
+  });
+
+  it('never include one that could not look, is not installed or left something open', async () => {
+    const project = makeProject({ names: ['Alpha'] });
+    const secretCheck = answers({ ...OK, notChecked: [{}], text: 'NOT CHECKED for secrets: no network' });
+    const codeCheck = answers({ ...CLEAN_CODE, open: [{}], text: 'STILL THERE' });
+    assert.equal((await project.run({ packageCheck: answers(OK), secretCheck, codeCheck })).status, 'done');
+    assert.match(factoryFile(project, 'run-log.txt'), /security checks found nothing: new packages\./);
+
+    const without = makeProject({ names: ['Alpha'] });
+    assert.equal((await without.run()).status, 'done');
+    assert.doesNotMatch(factoryFile(without, 'run-log.txt'), /security checks found nothing/);
+  });
+});
+
 describe('factory-guard verify (the interactive factory)', () => {
   const verify = (exit, { installed = true, script = 'security-changes.mjs', output = 'output' } = {}) => {
     const { root } = makeProject({ names: ['Alpha'] });

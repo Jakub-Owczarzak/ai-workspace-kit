@@ -26,6 +26,7 @@ On in a new setup, each with its own switch. A scan that could not run says NOT 
 - **Secrets** (`check.secret-scan`): a new password, token or key blocks the commit, and is found during a run. [#118]
 - **Dangerous code** (`check.code-scan`) in JavaScript, TypeScript, Python and GitHub workflows: a finding goes back to an
   agent once, then to the reviewer. Python and workflows need uv. [#119, #120]
+- **Proof that the checks ran**: the factory's run log and the evidence of each bucket name the checks that found nothing.
 - **Checks on GitHub** (`workflow.security`): every pull request and every week, with read-only rights and no paid plan. [#120]
 - **Apps with a chat or an agent** (`rule.ai-features`, `check.injection-test`, off unless the project uses AI): a guide, and
   ten harmless prompt injection tests that run only when you start them. [#121]

@@ -2265,11 +2265,18 @@ async function installedPackageCheck(options) {
   return checkChangedPackages(options);
 }
 
+const SECURITY_COMMANDS = {
+  'new packages': 'node scripts/security-changes.mjs',
+  'new secrets': 'node scripts/security-secrets.mjs',
+  'new code': 'node scripts/security-code.mjs',
+};
+
 /**
  * What a worker's new packages mean for its bucket: a verdict for `assess` (`fix` or `malicious`), or null to go on. What could not
- * be checked, or is only reported, is kept in `entry.packageNote` for the summary.
+ * be checked, or is only reported, is kept in `entry.packageNote` for the summary. A check that looked and found nothing adds its name
+ * to `clean`, as the two checks below do.
  */
-async function assessNewPackages({ root, setting, skip, entry, packageCheck }) {
+async function assessNewPackages({ root, setting, skip, entry, packageCheck, clean }) {
   entry.packageNote = null;
   if (setting === 'off') return null;
   let result;
@@ -2283,6 +2290,7 @@ async function assessNewPackages({ root, setting, skip, entry, packageCheck }) {
   if (result.kind === 'malicious') return { kind: 'malicious', reason: `a known malicious package was added: ${result.malicious.map((finding) => `${finding.package}@${finding.version}`).join(', ')}.`, details: result.text };
   if (result.kind === 'fix' && setting === 'fix') return { kind: 'fix', summary: 'the new packages', text: result.text };
   if (result.kind === 'fix' || result.notChecked.length) entry.packageNote = result.text.replace(/\s+/g, ' ');
+  else clean.push('new packages');
   return null;
 }
 
@@ -2293,12 +2301,14 @@ async function installedSecretCheck(options) {
 }
 
 /** A new secret in a worker's change: a `fix` verdict for `assess`, or null. What could not be checked is kept in `entry.secretNote`. */
-async function assessNewSecrets({ root, skip, entry, secretCheck }) {
+async function assessNewSecrets({ root, skip, entry, secretCheck, clean }) {
   entry.secretNote = null;
   try {
     const result = await secretCheck({ root, skip });
-    if (result?.kind === 'fix') return { kind: 'fix', summary: 'the new secrets', text: result.text };
-    if (result?.notChecked.length) entry.secretNote = result.text.replace(/\s+/g, ' ');
+    if (!result) return null;
+    if (result.kind === 'fix') return { kind: 'fix', summary: 'the new secrets', text: result.text };
+    if (result.notChecked.length) entry.secretNote = result.text.replace(/\s+/g, ' ');
+    else clean.push('new secrets');
   } catch (error) {
     entry.secretNote = `NOT CHECKED: ${error.message}`;
   }
@@ -2315,7 +2325,7 @@ async function installedCodeCheck(options) {
  * Dangerous code in a worker's change: a `fix` verdict for `assess` the first time a rule fails for a file, or null. What is still there
  * after that is kept in `entry.codeOpen` for the reviewer, and what could not be checked in `entry.codeNote` for the summary.
  */
-async function assessNewCode({ root, skip, entry, codeCheck }) {
+async function assessNewCode({ root, skip, entry, codeCheck, clean }) {
   entry.codeNote = null;
   entry.codeOpen = null;
   try {
@@ -2325,6 +2335,7 @@ async function assessNewCode({ root, skip, entry, codeCheck }) {
     if (result.kind === 'fix') return { kind: 'fix', summary: 'the new code', text: result.text };
     if (result.open.length) entry.codeOpen = result.text;
     if (result.open.length || result.notChecked.length) entry.codeNote = result.text.replace(/\s+/g, ' ');
+    else clean.push('new code');
   } catch (error) {
     entry.codeNote = `NOT CHECKED: ${error.message}`;
   }
@@ -3354,10 +3365,11 @@ async function run({ root, env, out, pushApproved, sourcesOnly = false, ghComman
           out(`Bucket ${id}: CHANGELOG.md was changed by a worker; put back to its committed text, because the commit hook writes the entry.`);
         }
         addPlanCommands();
-        const newPackages = () => assessNewPackages({ root, setting: control('factory.security'), skip: state.untrackedAtStart ?? [], entry, packageCheck });
-        const newSecrets = () => assessNewSecrets({ root, skip: state.untrackedAtStart ?? [], entry, secretCheck });
-        const newCode = () => assessNewCode({ root, skip: state.untrackedAtStart ?? [], entry, codeCheck });
-        const verdict = await assess({ newPackages, newSecrets, newCode, verifyCommands: verify.commands, env, limits: orchestrator.limits, ports: orchestrator.ports ?? [], out, root, handoff, agentsText, baseline, planText, id, e2eOn, skip: [...(state.untrackedAtStart ?? []), ...(entry.exportedRefs ?? [])], layoutFailsAtStart: state.layoutFailsAtStart ?? [], only:[...(designLine?.only ?? []), ...parseScreenshotsLine(planExcerpt(planText, id))], taken: takenShots(root, entry.branch), references: designRefs, design: Boolean(designLine), designDirs: designLine?.dirs ?? [] });
+        const clean = [];
+        const newPackages = () => assessNewPackages({ root, setting: control('factory.security'), skip: state.untrackedAtStart ?? [], entry, packageCheck, clean });
+        const newSecrets = () => assessNewSecrets({ root, skip: state.untrackedAtStart ?? [], entry, secretCheck, clean });
+        const newCode = () => assessNewCode({ root, skip: state.untrackedAtStart ?? [], entry, codeCheck, clean });
+        const verdict = await assess({ newPackages, newSecrets, newCode, clean, verifyCommands: verify.commands, env, limits: orchestrator.limits, ports: orchestrator.ports ?? [], out, root, handoff, agentsText, baseline, planText, id, e2eOn, skip: [...(state.untrackedAtStart ?? []), ...(entry.exportedRefs ?? [])], layoutFailsAtStart: state.layoutFailsAtStart ?? [], only:[...(designLine?.only ?? []), ...parseScreenshotsLine(planExcerpt(planText, id))], taken: takenShots(root, entry.branch), references: designRefs, design: Boolean(designLine), designDirs: designLine?.dirs ?? [] });
         // The platform is missing (or the e2e command is): nothing a worker can fix, and the build is fine, so the next run
         // checks again from here instead of building the bucket afresh.
         if (verdict.kind === 'halt') return stop(`Bucket ${id}: ${verdict.reason}`, verdict.details, 'What to do next: provide what is named above, then start `node scripts/factory-run.mjs` again. It runs the checks and the end-to-end test of this bucket again; the build is kept.');
@@ -4082,7 +4094,7 @@ export async function redCheck({ root, base, files, command, timeoutSeconds, res
 
 const TDD_BUCKET = /^[ \t]*(?:[-*][ \t]*)?(?:\*\*)?TDD(?:\*\*)?:(?:\*\*)?[ \t]*yes\b/im;
 
-async function assess({ newPackages = async () => null, newSecrets = async () => null, newCode = async () => null, verifyCommands, root, handoff, agentsText, env = {}, baseline, planText, id, e2eOn, skip = [], only = [], designDirs = [], taken = {}, references = [], design = false, layoutFailsAtStart = [], limits = DEFAULT_LIMITS, ports = [], out = () => {} }) {
+async function assess({ newPackages = async () => null, newSecrets = async () => null, newCode = async () => null, clean = [], verifyCommands, root, handoff, agentsText, env = {}, baseline, planText, id, e2eOn, skip = [], only = [], designDirs = [], taken = {}, references = [], design = false, layoutFailsAtStart = [], limits = DEFAULT_LIMITS, ports = [], out = () => {} }) {
   if (!existsSync(handoff)) return { kind: 'stop', reason: `the worker finished without writing its handoff file (${handoff}).`, details: '' };
   const text = readFileSync(handoff, 'utf8');
   const blocked = text.match(/^Status:\s*blocked:?\s*(.*)$/im);
@@ -4097,8 +4109,10 @@ async function assess({ newPackages = async () => null, newSecrets = async () =>
   const tailOf = (output) => output.trimEnd().split(/\r?\n/).slice(-12).join('\n').slice(-1500);
   let ranShots = 0;
   const finish = (verdict) => {
+    // Without this a clean run would not show that the security checks ran at all.
+    const looked = clean.map((name) => ({ name, command: SECURITY_COMMANDS[name], exit: 0, tail: 'nothing found', preExisting: false }));
     try {
-      writeEvidence(root, id, { results: ran, e2e: Boolean(verdict.e2eCommand) || ran.some((item) => item.name === 'e2e'), shots: ranShots, by: 'factory-run.mjs (the driver)' });
+      writeEvidence(root, id, { results: [...looked, ...ran], e2e: Boolean(verdict.e2eCommand) || ran.some((item) => item.name === 'e2e'), shots: ranShots, by: 'factory-run.mjs (the driver)' });
     } catch {
       // The evidence is a record: a failure to write it never changes the verdict.
     }
@@ -4127,19 +4141,20 @@ async function assess({ newPackages = async () => null, newSecrets = async () =>
   // New packages are looked at before anything runs them.
   const packageProblem = await newPackages();
   if (packageProblem) {
-    ran.push({ name: 'new packages', command: 'node scripts/security-changes.mjs', exit: 1, tail: packageProblem.text ?? packageProblem.details, preExisting: false });
+    ran.push({ name: 'new packages', command: SECURITY_COMMANDS['new packages'], exit: 1, tail: packageProblem.text ?? packageProblem.details, preExisting: false });
     return finish(packageProblem);
   }
   const secretProblem = await newSecrets();
   if (secretProblem) {
-    ran.push({ name: 'new secrets', command: 'node scripts/security-secrets.mjs', exit: 1, tail: secretProblem.text, preExisting: false });
+    ran.push({ name: 'new secrets', command: SECURITY_COMMANDS['new secrets'], exit: 1, tail: secretProblem.text, preExisting: false });
     return finish(secretProblem);
   }
   const codeProblem = await newCode();
   if (codeProblem) {
-    ran.push({ name: 'new code', command: 'node scripts/security-code.mjs', exit: 1, tail: codeProblem.text, preExisting: false });
+    ran.push({ name: 'new code', command: SECURITY_COMMANDS['new code'], exit: 1, tail: codeProblem.text, preExisting: false });
     return finish(codeProblem);
   }
+  if (clean.length) out(`Bucket ${id}: security checks found nothing: ${clean.join(', ')}.`);
   // What the tests need running is started again before every round of checks: a fixer, a crash or a closed Docker Desktop can
   // have left it down, and "not running" is no reason for a fix round (auth-package, bucket 16). Starting is safe to repeat.
   const serviceProblem = startServices({ root, agentsText, env, out });
