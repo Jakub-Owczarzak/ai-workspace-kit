@@ -105,7 +105,7 @@ A **variant** is a profile (**Solo**, **Team** or **Org**), with or without the 
 
 </details>
 
-<details><summary>Settings you can change (19)</summary>
+<details><summary>Settings you can change (20)</summary>
 
 | Setting (control) | Values | Solo | Team | Org | Factory Solo | Factory Team | Factory Org | Environment variable |
 |---|---|:-:|:-:|:-:|:-:|:-:|:-:|---|
@@ -123,6 +123,7 @@ A **variant** is a profile (**Solo**, **Team** or **Org**), with or without the 
 | Factory: confirm before pushing (`factory.pushConfirm`) | auto / ask | — | — | — | auto | auto | ask | `FACTORY_PUSH_CONFIRM` |
 | Factory: small documentation fixes without a subagent (`factory.fastFix`) | off / docs | — | — | — | docs | docs | off | `FACTORY_FAST_FIX` |
 | Factory: an order found in text the builder reads (`factory.untrustedText`) | stop / note | — | — | — | note | stop | stop | `FACTORY_UNTRUSTED_TEXT` |
+| Factory: known vulnerabilities in the dependencies (`factory.security`) | fix / report / off | — | — | — | fix | fix | fix | `FACTORY_SECURITY` |
 | Factory: supervisor for blockers nothing else repairs (`factory.supervisor`) *new in 0.6.0* | on / off | — | — | — | on | on | on | `FACTORY_SUPERVISOR` |
 | Factory: supervisor calls per run (`factory.supervisorCalls`) *new in 0.6.0* | a number | — | — | — | 0 | 0 | 0 | `FACTORY_SUPERVISOR_CALLS` |
 | Factory: cost cap of one supervisor call (`factory.supervisorBudgetUsd`) *new in 0.6.0* | a number | — | — | — | 1.5 | 1.5 | 1.5 | `FACTORY_SUPERVISOR_BUDGET_USD` |

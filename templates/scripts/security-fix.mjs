@@ -27,11 +27,22 @@ const keyOf = ({ lockfile, name }) => `${lockfile}|${name}`;
 
 function runGit(root, args, env = process.env) {
   const result = spawnSync('git', args, { cwd: root, encoding: 'utf8', env, windowsHide: true });
-  return { ok: result.status === 0, output: `${result.stdout ?? ''}`, error: `${result.stderr ?? ''}`.trim() || `${result.stdout ?? ''}`.trim() };
+  const error = `${result.stderr ?? ''}`.trim() || `${result.stdout ?? ''}`.trim() || `git ${args[0]} failed without a message (a hook may have refused it)`;
+  return { ok: result.status === 0, output: `${result.stdout ?? ''}`, error };
 }
 
-function changedFiles(root) {
-  return runGit(root, ['status', '--porcelain', '-z', '--untracked-files=all', '--no-renames']).output.split('\0').filter(Boolean).map((entry) => entry.slice(3));
+function fileStatuses(root) {
+  const { output } = runGit(root, ['status', '--porcelain', '-z', '--untracked-files=all', '--no-renames']);
+  return output.split('\0').filter(Boolean).map((entry) => ({ state: entry.slice(0, 2), file: entry.slice(3) }));
+}
+
+const changedFiles = (root) => fileStatuses(root).map(({ file }) => file);
+
+/** Changes that the commit or an undo could mix up with the upgrade. An edited plan and untracked files are never touched. */
+function changesInTheWay(root) {
+  return fileStatuses(root)
+    .filter(({ state, file }) => state !== '??' && !(file === 'PLAN.md' && state === ' M'))
+    .map(({ file }) => file);
 }
 
 function readOrNull(path) {
@@ -171,7 +182,7 @@ function commitMessage(accepted, fixed) {
 }
 
 /** Returns { branch } or { error }. After an error the checkout is on the branch it started from, with nothing staged. */
-function commitUpgrade({ root, now, accepted, fixed }) {
+function commitUpgrade({ root, now, accepted, fixed, beforeCommit }) {
   const start = runGit(root, ['symbolic-ref', '--short', '-q', 'HEAD']).output.trim();
   const startCommit = runGit(root, ['rev-parse', 'HEAD']).output.trim();
   const branch = freeBranchName(root, now);
@@ -181,11 +192,16 @@ function commitUpgrade({ root, now, accepted, fixed }) {
   const { subject, body } = commitMessage(accepted, fixed);
   const lockfiles = [...new Set(accepted.map(({ lockfile }) => lockfile))];
   const env = { ...process.env, CHANGELOG_BUMP: 'patch', CHANGELOG_ENTRY: subject };
+  const changedBefore = new Set(changedFiles(root));
   const added = runGit(root, ['add', '--', ...lockfiles]);
+  if (added.ok) beforeCommit(env);
   const committed = added.ok ? runGit(root, ['commit', '--quiet', '-m', subject, '-m', body], env) : added;
-  if (committed.ok) return { branch };
+  if (committed.ok) return { branch, base: startCommit };
 
   runGit(root, ['reset', '--quiet']);
+  // A commit hook may have written a changelog entry for the commit that was refused.
+  const byHook = fileStatuses(root).filter(({ state, file }) => state !== '??' && !changedBefore.has(file));
+  if (byHook.length > 0) runGit(root, ['checkout', '--quiet', '--', ...byHook.map(({ file }) => file)]);
   runGit(root, start ? ['switch', '--quiet', start] : ['switch', '--quiet', '--detach', startCommit]);
   runGit(root, ['branch', '--quiet', '-D', branch]);
   return { error: committed.error };
@@ -204,6 +220,7 @@ export async function fixDependencies({
   upgrade = upgradePackage,
   install = restoreDependencies,
   runChecks = recordBaseline,
+  beforeCommit = () => {},
   now = Date.now(),
   log = console.error,
 }) {
@@ -211,7 +228,8 @@ export async function fixDependencies({
 
   if (!runGit(root, ['rev-parse', '--verify', 'HEAD']).ok) return finish('refused', { reason: 'this is not a git repository with a commit' });
   if (runGit(root, ['rev-parse', '--show-prefix']).output.trim()) return finish('refused', { reason: 'start it from the top folder of the repository' });
-  if (changedFiles(root).length > 0) return finish('refused', { reason: 'there are uncommitted changes; commit or stash them first' });
+  const inTheWay = dryRun ? [] : changesInTheWay(root);
+  if (inTheWay.length > 0) return finish('refused', { reason: `there are uncommitted changes (${inTheWay.slice(0, 5).join(', ')}); commit or stash them first` });
 
   const start = await scan({ root, allPackages: true });
   const { notChecked } = start;
@@ -266,9 +284,11 @@ export async function fixDependencies({
 
     const stillThere = new Set(after.findings.map((finding) => `${finding.lockfile}|${finding.package}|${finding.id}`));
     const fixed = serious.filter((finding) => !stillThere.has(`${finding.lockfile}|${finding.package}|${finding.id}`));
-    const commit = commitUpgrade({ root, now, accepted, fixed });
+    const commit = commitUpgrade({ root, now, accepted, fixed, beforeCommit });
     if (commit.error) return undone(`The commit was refused: ${commit.error}`);
-    return finish('fixed', { branch: commit.branch, accepted, fixed, left: leftAfter(after, reasons), notChecked });
+    const provenBy = Object.keys(checksBefore).filter((name) => checksBefore[name].exit === 0);
+    const notProvenBy = Object.keys(checksBefore).filter((name) => checksBefore[name].exit !== 0);
+    return finish('fixed', { ...commit, accepted, fixed, provenBy, notProvenBy, left: leftAfter(after, reasons), notChecked });
   } catch (error) {
     return undone(`Unexpected error: ${error.message}`);
   }
@@ -293,6 +313,8 @@ export function formatResult(result) {
   section('Known malicious:', result.malicious, (finding) => `${finding.package}@${finding.version}  ${finding.id}  [${finding.lockfile}]`);
   section('Would upgrade:', result.planned, (target) => `${target.name}@${target.version} to at least ${target.fixedIn}  [${target.lockfile}]`);
   section('Upgraded:', result.accepted, ({ name, from, to, lockfile }) => `${name} ${from} -> ${to}  [${lockfile}]`);
+  if (result.provenBy) lines.push(`Checks that passed before and after: ${result.provenBy.join(', ')}.`);
+  if (result.notProvenBy?.length > 0) lines.push(`Checks that already failed before, so they prove nothing: ${result.notProvenBy.join(', ')}.`);
   section('Left:', result.left, (finding) => `${finding.severity}  ${finding.package}@${finding.version}  ${finding.id}  ${finding.why}`);
   section('NOT CHECKED:', result.notChecked, ({ path, reason }) => `${path}: ${reason}`);
   if (result.notRestored) lines.push(`WARNING: the old versions could not be installed again: ${result.notRestored}. Install the dependencies yourself.`);

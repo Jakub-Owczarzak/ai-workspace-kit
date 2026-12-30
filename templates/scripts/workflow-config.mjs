@@ -118,6 +118,13 @@ export const CONTROL_SPECS = {
     description:
       'what the builder does when text it reads (a file, a log, PR or issue text) gives it an order: stop the run and ask (stop) or never follow it, record it in its handoff and carry on (note); the reviewer reports it as blocking (stop) or as a nit (note); only used when factory.mode is on',
   },
+  'factory.security': {
+    type: 'choice',
+    allowed: ['fix', 'report', 'off'],
+    env: 'FACTORY_SECURITY',
+    description:
+      'what a new factory run does about known vulnerabilities in the dependencies: upgrade them first, on a branch of their own (fix), only report them (report) or not look (off); only used when the dependency security fix is installed',
+  },
   'factory.supervisor': {
     type: 'choice',
     allowed: ['on', 'off'],
@@ -167,6 +174,7 @@ export const PROFILES = {
     'factory.pushConfirm': 'auto',
     'factory.fastFix': 'docs',
     'factory.untrustedText': 'note',
+    'factory.security': 'fix',
     'factory.supervisor': 'on',
     'factory.supervisorCalls': 0,
     'factory.supervisorBudgetUsd': 1.5,
@@ -188,6 +196,7 @@ export const PROFILES = {
     'factory.pushConfirm': 'auto',
     'factory.fastFix': 'docs',
     'factory.untrustedText': 'stop',
+    'factory.security': 'fix',
     'factory.supervisor': 'on',
     'factory.supervisorCalls': 0,
     'factory.supervisorBudgetUsd': 1.5,
@@ -209,6 +218,7 @@ export const PROFILES = {
     'factory.pushConfirm': 'ask',
     'factory.fastFix': 'off',
     'factory.untrustedText': 'stop',
+    'factory.security': 'fix',
     'factory.supervisor': 'on',
     'factory.supervisorCalls': 0,
     'factory.supervisorBudgetUsd': 1.5,

@@ -214,6 +214,21 @@
       "touches": [".claude/workflow.json"]
     },
     {
+      "id": "control.factory.security",
+      "kind": "control",
+      "control": "factory.security",
+      "since": "0.7.0",
+      "title": "Factory: known vulnerabilities in the dependencies",
+      "what": "What a new factory run does about packages with a known high or critical vulnerability before it builds the plan. Only used when the dependency security fix is installed.",
+      "impact": "fix (the default): the run upgrades them when a compatible fixed version exists and your own checks still pass, on a branch with its own pull request below the plan's (with factory.prLayout single: a commit of its own in the one pull request). report: the run only says what it found. off: it does not look. With review.mode required, fix only reports, because nobody reviews the upgrade. A continued run only looks. A known malicious package stops the run, unless this is off.",
+      "values": {
+        "fix": "A new run upgrades vulnerable packages first, and undoes it when a check fails",
+        "report": "The run only reports what it found",
+        "off": "The run does not look"
+      },
+      "touches": [".claude/workflow.json"]
+    },
+    {
       "id": "control.factory.supervisor",
       "kind": "control",
       "control": "factory.supervisor",
@@ -798,11 +813,11 @@
       "kind": "check",
       "title": "Dependency security fix",
       "what": "A script that upgrades packages with a known high or critical vulnerability when a compatible fixed version exists, runs the project's own checks before and after, and commits the new lockfile to a branch of its own. When a check fails, it puts everything back.",
-      "impact": "Runs when you start it: node scripts/security-fix.mjs (add --dry-run to only see the plan). It upgrades with npm, pnpm and uv; for others it names the packages to upgrade. It installs the new versions, so their normal install scripts run. It never applies a major upgrade, never takes a version younger than 3 days, never pushes, and stops at a known malicious package.",
+      "impact": "A new factory run starts it (the factory.security setting), and you can: node scripts/security-fix.mjs (add --dry-run to only see the plan). It upgrades with npm, pnpm and uv; for others it names the packages to upgrade. It installs the new versions, so their normal install scripts run. It never applies a major upgrade, never takes a version younger than 3 days, never pushes, and stops at a known malicious package.",
       "default": false,
       "since": "0.7.0",
       "requires": ["check.security-scan", "factory-core"],
-      "installs": ["templates/scripts/security-fix.mjs", "templates/scripts/security-upgrade.mjs"],
+      "installs": ["templates/scripts/security-fix.mjs", "templates/scripts/security-upgrade.mjs", "templates/scripts/security-start.mjs"],
       "touches": ["scripts/", "your lockfiles, on a branch named factory/security-<date>"]
     },
     {

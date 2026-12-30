@@ -820,6 +820,9 @@ export function finishSummary({ root, state }) {
   const cut = (text) => (text.length > 160 ? `${text.slice(0, 157)}...` : text);
   const lines = ['## Summary', ''];
   const orders = [];
+  for (const line of [state.security?.fixed, state.security?.latest].filter(Boolean)) lines.push(`- ${line}`);
+  const securityPr = state.prs?.[state.security?.branch];
+  if (securityPr) lines.push(`  Pull request: ${securityPr.url}`);
   for (const [id, bucket] of Object.entries(state.buckets ?? {})) {
     if (bucket.step !== 'done') continue;
     const file = handoffPath(root, id);
@@ -1691,7 +1694,7 @@ const changelogHook = (root) => changelogMode(root) !== 'off';
  * `should-skip` and `add`, with the bump and the entry in the environment so nothing asks a terminal. The changed file is staged,
  * so it goes into the commit; the review is recorded again for that tree when the changelog line is all that differs.
  */
-function addChangelogEntry(root, env, out, id) {
+export function addChangelogEntry(root, env, out, id) {
   const script = changelogScript(root);
   const call = (args) => spawnSync(process.execPath, [script, ...args], { cwd: root, encoding: 'utf8', env });
   if ((call(['should-skip']).status ?? 1) === 0) return;
@@ -2026,7 +2029,7 @@ function runWorker({ root, args, worker, timeoutSeconds, env = {}, maxOutputChar
  * Builds every pending bucket of PLAN.md in local mode. Returns `{ status, problems?, reason?, built? }` where status is
  * `done`, `stopped` (a report was written) or `not-ready` (nothing was changed). `out(line)` prints progress.
  */
-export async function runFactory({ root, env = process.env, out: print = console.log, pushApproved = false, sourcesOnly = false, ghCommand = ['gh'], ciWaitMs = 60000, ciTimeoutMs = 3600000, recoveryRun = spawnSync, budgetUsd, requireLocalWorkers = false, answers = [], now = () => new Date(), sleep = (ms) => new Promise((done) => setTimeout(done, ms)) }) {
+export async function runFactory({ root, env = process.env, out: print = console.log, pushApproved = false, sourcesOnly = false, ghCommand = ['gh'], ciWaitMs = 60000, ciTimeoutMs = 3600000, recoveryRun = spawnSync, budgetUsd, requireLocalWorkers = false, answers = [], securityCheck = installedSecurityCheck, now = () => new Date(), sleep = (ms) => new Promise((done) => setTimeout(done, ms)) }) {
   // Everything the run prints is also kept in .claude/factory/run-log.txt as UTF-8. A shell redirect of the output (PowerShell's
   // `>`) re-encodes it: the file comes out in UTF-16 or with broken dashes, and other tools cannot read it (the Qwen4 run).
   const logFile = join(root, FACTORY_DIR, 'run-log.txt');
@@ -2065,7 +2068,7 @@ export async function runFactory({ root, env = process.env, out: print = console
     let reply = answers;
     let waits = 0;
     for (;;) {
-      const result = await run({ root, env, out, pushApproved: approved, sourcesOnly, ghCommand, ciWaitMs, ciTimeoutMs, newStart, budgetUsd, warned, requireLocalWorkers, answers: reply });
+      const result = await run({ root, env, out, pushApproved: approved, sourcesOnly, ghCommand, ciWaitMs, ciTimeoutMs, newStart, budgetUsd, warned, requireLocalWorkers, answers: reply, securityCheck });
       reply = [];
       newStart = false;
       if (result.status === 'stopped') {
@@ -2246,6 +2249,42 @@ function setOldStopReportsAside(root, out) {
   out(`The last stop${last.time ? ` was at ${whenText(new Date(last.time))}` : ''}: ${last.reason}`);
 }
 
+/** The check.security-fix option brings the script; without it a run does not look at the dependencies. */
+async function installedSecurityCheck(options) {
+  if (!existsSync(join(options.root, 'scripts', 'security-start.mjs'))) return null;
+  const { securityAtStart } = await import('./security-start.mjs');
+  return securityAtStart(options);
+}
+
+/**
+ * The security step of a start, before the project's own code runs. A new run may upgrade packages and commit that to a branch of its
+ * own; a continued one only looks. Returns { status }, null when nothing was checked, and keeps the result in `state.security`.
+ */
+async function securityStep({ root, env, out, state, startBranch, target, securityCheck }) {
+  const isNew = !Object.keys(state.buckets).length && !state.security?.prText && !commitsOfAnotherBranch(root, startBranch, target, env);
+  let result;
+  try {
+    result = await securityCheck({ root, env: { ...process.env, ...env }, out, continued: !isNew });
+  } catch (error) {
+    result = { status: 'not-checked', summary: `Security: NOT CHECKED: ${error.message}` };
+    out(result.summary);
+  }
+  if (!result) return null;
+  if (result.status === 'fixed') state.security = { branch: result.branch, base: result.base, startBranch, prText: join(FACTORY_DIR, 'pr-security.md'), fixed: result.summary };
+  else state.security = { ...state.security, latest: result.summary };
+  if (result.status !== 'malicious') writeState(root, state);
+  return result;
+}
+
+/** The commits a first branch started here would carry although they are not this plan's: { base, ahead }, or null. */
+function commitsOfAnotherBranch(root, current, target, env) {
+  if (current === target || env.FACTORY_START_HERE === '1') return null;
+  const base = [`origin/${target}`, target].find((ref) => git(root, ['rev-parse', '--verify', '--quiet', ref]).status === 0);
+  const ahead = base ? Number(git(root, ['rev-list', '--count', `${base}..HEAD`]).stdout.trim()) : 0;
+  // A branch that was squash-merged has its own commits and nothing of its own in the files.
+  return ahead > 0 && git(root, ['diff', '--quiet', base, 'HEAD']).status !== 0 ? { base, ahead } : null;
+}
+
 /** The orchestrator settings, with the budget of `--budget` in place of "budgetUsd" when the flag was given. */
 function withBudgetFlag(orchestrator, budgetUsd) {
   if (budgetUsd === undefined) return orchestrator;
@@ -2253,7 +2292,7 @@ function withBudgetFlag(orchestrator, budgetUsd) {
   return { ...orchestrator, budgetUsd: Number(budgetUsd) };
 }
 
-async function run({ root, env, out, pushApproved, sourcesOnly = false, ghCommand, ciWaitMs, ciTimeoutMs, newStart = false, budgetUsd, warned = new Set(), requireLocalWorkers = false, answers = [] }) {
+async function run({ root, env, out, pushApproved, sourcesOnly = false, ghCommand, ciWaitMs, ciTimeoutMs, newStart = false, budgetUsd, warned = new Set(), requireLocalWorkers = false, answers = [], securityCheck }) {
   const settings = loadWorkflowConfig(root, env);
   const control = (name) => settings.controls[name].value;
   const orchestrator = withBudgetFlag(configFor(root, env), budgetUsd);
@@ -2344,16 +2383,24 @@ async function run({ root, env, out, pushApproved, sourcesOnly = false, ghComman
   // A run that fills the memory is stopped by the system without a word (three times in one day, during the browser tests).
   const freeGb = freemem() / 1024 ** 3;
   if (freeGb < 6) out(`warning: only ${freeGb.toFixed(1)} GB of memory is free. The browser tests, the build and a model server together need more; close browsers and other programs, or stop the local database and model if nothing needs them. The tests run with ${orchestrator.limits.e2eWorkers ?? workersForMemory(freemem())} browser worker(s), fitted to the free memory unless limits.e2eWorkers in .claude/orchestrator.json sets a number.`);
+  // Before anything of the project runs: a known malicious package must not get the chance.
+  const stateIsNew = !existsSync(statePath(root)) || (state.security && !state.startCommit);
+  const commitAtStart = state.security?.base ?? git(root, ['rev-parse', 'HEAD']).stdout.trim();
+  const branchAtStart = state.security?.startBranch ?? pre.branch;
+  const security = newStart && !sourcesOnly ? await securityStep({ root, env, out, state, startBranch: pre.branch, target: pre.defaultBranch || 'main', securityCheck }) : null;
+  if (security?.status === 'malicious') return { status: 'not-ready', problems: [security.summary] };
+  if (security?.notRestored) return { status: 'not-ready', problems: [`The security upgrade was undone, but the old versions could not be installed again: ${security.notRestored}. Install the dependencies, then start the script again.`] };
   // What the tests need running (a database, say) is started before the first check, on every start.
   const serviceProblem = startServices({ root, agentsText, env, out });
   if (serviceProblem) return { status: 'not-ready', problems: [serviceProblem] };
   const unmarked = unmarkedServiceLine(agentsText);
   if (unmarked) out(`warning: AGENTS.md has \`${unmarked}\` but not marked "# services", so the factory does not start it before the checks. If the tests need it running, end that line with "# services".`);
-  if (!existsSync(statePath(root))) {
+  if (stateIsNew) {
     // The branch the run starts on is the base of the first pull request.
-    state.startBranch = pre.branch;
-    state.startCommit = git(root, ['rev-parse', 'HEAD']).stdout.trim();
-    recordBaseline(root);
+    state.startBranch = branchAtStart;
+    state.startCommit = commitAtStart;
+    // After an upgrade the checks have just run on the new versions, and their results are saved.
+    if (security?.status !== 'fixed') recordBaseline(root);
     for (const item of Object.values(savedBaseline(root).commands ?? {}).filter((check) => check.exit !== 0 && !check.cannotRun)) {
       out(`note: \`${item.command}\` already fails before anything is built, so its failure will not count against a bucket. Fix it first if it should pass.`);
     }
@@ -2712,19 +2759,20 @@ async function run({ root, env, out, pushApproved, sourcesOnly = false, ghComman
       const current = git(root, ['branch', '--show-current']).stdout.trim();
       const target = pre.defaultBranch || 'main';
       const firstBranch = !exists && Object.values(state.buckets).every((other) => !other.baseCommit);
-      if (firstBranch && current !== target && env.FACTORY_START_HERE !== '1') {
-        const base = [`origin/${target}`, target].find((ref) => git(root, ['rev-parse', '--verify', '--quiet', ref]).status === 0);
-        const ahead = base ? Number(git(root, ['rev-list', '--count', `${base}..HEAD`]).stdout.trim()) : 0;
-        // A branch that was squash-merged has its own commits and nothing of its own in the files.
-        if (ahead > 0 && git(root, ['diff', '--quiet', base, 'HEAD']).status !== 0) {
-          delete state.buckets[id];
-          writeState(root, state);
-          return stop(`Bucket ${id}: the checkout is on ${current || 'a detached commit'}, which has ${ahead} commit${ahead === 1 ? '' : 's'} that ${base} does not. The first branch of this plan would start there and its pull request would carry that work.`, '', `What to do next: switch to ${target} and start the script again. To build on that work on purpose, start it with FACTORY_START_HERE=1.`);
-        }
+      // The security branch of this run is the one place other than the default branch where a plan starts (checked before it was made).
+      const onSecurityBranch = Boolean(current) && current === state.security?.branch;
+      const foreign = firstBranch && !onSecurityBranch ? commitsOfAnotherBranch(root, current, target, env) : null;
+      if (foreign) {
+        const { base, ahead } = foreign;
+        delete state.buckets[id];
+        writeState(root, state);
+        return stop(`Bucket ${id}: the checkout is on ${current || 'a detached commit'}, which has ${ahead} commit${ahead === 1 ? '' : 's'} that ${base} does not. The first branch of this plan would start there and its pull request would carry that work.`, '', `What to do next: switch to ${target} and start the script again. To build on that work on purpose, start it with FACTORY_START_HERE=1.`);
       }
       if (!exists) entry.baseCommit ??= git(root, ['rev-parse', 'HEAD']).stdout.trim();
       const switched = git(root, exists ? ['switch', '--quiet', entry.branch] : ['switch', '--quiet', '-c', entry.branch]);
       if (switched.status !== 0) return stop(`Bucket ${id}: could not switch to ${entry.branch}.`, switched.stderr);
+      // One pull request for the whole run: the upgrade stays its own commit on this branch, and its branch is not needed any more.
+      if (onSecurityBranch && layout === 'single' && git(root, ['branch', '-d', current]).status === 0) state.security.branch = null;
     }
     writeState(root, state);
     out(`Bucket ${id} ${name}: branch ${entry.branch}`);
@@ -3644,6 +3692,17 @@ export function pushAndOpen({ root, state, pre, control, pushApproved, host, out
     const text = file && existsSync(join(root, file)) ? readFileSync(join(root, file), 'utf8') : '';
     return { branch, base: index === 0 ? target : branches[index - 1], file, text, title: text.match(/^## (.+)$/m)?.[1]?.trim() || buckets.map(([, bucket]) => bucket.name).join(', '), shots: buckets.flatMap(([id, bucket]) => (bucket.shots?.length ? [{ id, branch }] : [])) };
   });
+  if (state.security?.prText) {
+    const file = state.security.prText;
+    const text = existsSync(join(root, file)) ? readFileSync(join(root, file), 'utf8') : '';
+    const { branch } = state.security;
+    if (branch) {
+      plan[0].base = branch;
+      plan.unshift({ branch, base: target, file, text, title: text.match(/^## (.+)$/m)?.[1]?.trim() ?? 'Security upgrades', shots: [] });
+    } else {
+      plan[0].text = `${plan[0].text.trimEnd()}\n\n${text}`;
+    }
+  }
   const missingText = plan.find((item) => !item.text);
   if (missingText) return { stop: { reason: `The pull request text of ${missingText.branch} is missing, so it cannot be opened.`, details: '' } };
   for (const item of plan) {
@@ -3837,8 +3896,11 @@ export const CI_APPEAR_LOOKS = 3;
  * `{ fix: { branch, text } }` for the lowest red layer. Returns `{}` when everything is green or has no CI, or `{ stop }`.
  */
 export async function watchCi({ root, state, control, host, out, ciWaitMs = 60000, ciTimeoutMs = 3600000 }) {
-  const order = [];
+  const securityBranch = state.security?.branch;
+  const order = state.prs?.[securityBranch] ? [securityBranch] : [];
   for (const bucket of Object.values(state.buckets)) if (state.prs?.[bucket.branch] && !order.includes(bucket.branch)) order.push(bucket.branch);
+  // No worker built the security upgrade, so none can fix it: the other pull requests are watched first, then the run says so.
+  let securityStop = null;
   state.ci ??= {};
   state.ciAttempts ??= {};
   const noChecks = (result) => /no checks reported/i.test(`${result.stdout ?? ''}${result.stderr ?? ''}`);
@@ -3878,6 +3940,11 @@ export async function watchCi({ root, state, control, host, out, ciWaitMs = 6000
       log += cleanCiLog(`${result.stdout ?? ''}${result.stderr ?? ''}`, { lines: 60 });
     }
     if (OUTSIDE_APPROVAL.test(log) || OUTSIDE_APPROVAL.test(`${result.stdout ?? ''}`)) return { stop: { reason: `The CI of ${url} waits for an approval from outside the run.`, details: log, next: 'What to do next: approve or start the run on GitHub yourself, then start the script again; it goes on watching.' } };
+    if (branch === securityBranch) {
+      out(`${branch}: CI is red (${url}). This is the security upgrade, so it is left for you.`);
+      securityStop = { reason: `CI is red on the security upgrade ${url}, although the project's checks passed here.`, details: log, next: 'What to do next: read the log above and commit a fix on that branch, then start the script again. It pushes the fix and merges it into the branches above.' };
+      continue;
+    }
     const cap = Number(control('factory.ciFixAttempts'));
     const used = state.ciAttempts[branch] ?? 0;
     if (!(cap > 0) || used >= cap) {
@@ -3886,7 +3953,7 @@ export async function watchCi({ root, state, control, host, out, ciWaitMs = 6000
     state.ciAttempts[branch] = used + 1;
     return { fix: { branch, text: `The CI of pull request ${url} (branch ${branch}) is red. Fix the cause on this branch so the checks pass; the log below is cleaned and shortened.\n\n${log}` } };
   }
-  return {};
+  return securityStop ? { stop: securityStop } : {};
 }
 
 /**

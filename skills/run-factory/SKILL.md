@@ -55,6 +55,15 @@ do. Use one simple command per call (no here-documents, pipes or `cd`) wherever 
   Read the `pr-description` skill: its rules write the PR bodies.
   When `tests.e2e` is not `off` and a bucket is marked `E2E: yes`, read the `e2e-tests` skill too. The preflight
   JSON (`preflight --json`) gives each bucket an `e2e` flag and the project's `e2eCommand`.
+- **Security.** Only if `scripts/security-start.mjs` exists: after a passing preflight and **before** the baseline, run
+  `node scripts/security-start.mjs` (add `--continued` when this is a continuation). It takes up to several minutes, so give
+  the call a 10-minute limit. Exit 3: a known malicious package. Show it and stop; do not install, build or test anything.
+  Otherwise show its last line and go on; put that line in your final summary too. When it says the upgrade is on a
+  `factory/security-...` branch, that branch is checked out and is the lowest layer of this run: make the first bucket's branch
+  from it. `prLayout` `stack`: open its pull request first, with `--base <default branch>` and the text in
+  `.claude/factory/pr-security.md`, give the first bucket's pull request that branch as its base, and name it first in
+  `stack-link`. `prLayout` `single`: after you made the plan's branch, delete it with `git branch -d`, and add that text to the
+  end of the one PR body. If CI is red on that layer, report it; do not start a builder for it.
 - **Baseline.** After a passing preflight, run `node scripts/factory-guard.mjs baseline` once, in the same turn as the
   other starting reads. It runs the project's lint, type check, test and build commands from `AGENTS.md` and records
   which already fail (`.claude/factory/baseline.json`). A check that fails at the start **and still fails the same way
