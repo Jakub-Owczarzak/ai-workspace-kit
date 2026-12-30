@@ -361,6 +361,17 @@
       "touches": ["always-on instruction file of each tool"]
     },
     {
+      "id": "rule.security",
+      "kind": "rule",
+      "source": "rules/security.md",
+      "title": "Secure coding",
+      "what": "Short security rules the assistant follows while it writes: outside input, access checks, secrets, new packages, weakened protections and instructions hidden in text. Examples for JS/TS, Python and C# are in a file it reads when needed.",
+      "impact": "About 250 tokens in every session. The script-driven factory also puts the rule in the prompt of each worker that changes code. It guides the assistant; it does not enforce anything.",
+      "default": false,
+      "since": "0.7.0",
+      "touches": ["always-on instruction file of each tool"]
+    },
+    {
       "id": "rule.skill-routing",
       "kind": "rule",
       "source": "rules/skill-routing.md",

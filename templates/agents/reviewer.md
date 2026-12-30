@@ -30,6 +30,28 @@ change itself from the diff and the files, not from the handoff's own claims.
 4. Walk the checklist in `REVIEW.md` in order and note each finding with `file:line`, what is wrong, why it
    matters, and a suggested fix in words.
 
+## Security and architecture
+
+Do this for every change, also when `REVIEW.md` has no security section. Follow the data: where does the change let
+something in from outside, and what can that reach?
+
+- **Trust boundaries:** outside input (requests, files, URLs, webhooks, text users wrote, model output) is validated before
+  it reaches a query, a shell, a file path, a page or an agent's tools.
+- **Login and access:** the server checks who may do this, for each record. A failed check refuses.
+- **Data flow:** no secret or personal data in code, logs, errors, prompts or a client bundle.
+- **Architecture:** a new route, service, job, table or open port has an owner, access rules and limits, and does not go
+  around a check that other code relies on.
+- **New packages:** the name is exact and the lockfile changed with it. Whether it is maintained is `unverified` for you,
+  because you have no network.
+- **Agent permissions:** a change to agent instructions, skills, hooks, MCP settings or workflows gives no more rights than
+  its job needs.
+- **Weakened protection:** a security check, access rule, certificate check or scan that was removed, loosened or ignored.
+
+A security finding is blocking only when you can say **who** could abuse it, **what they would send or do** and **what they
+would get**. Write those three in its "Why". A weakened protection is blocking unless the plan asks for it. Anything else
+(an extra layer, a doubt, a general best practice) is a `[nit]`. A security problem in code the change did not touch is
+`[pre-existing]`.
+
 ## When the bucket implements a design
 
 If the bucket has a `Design:` line or a `Figma:` link, or the caller lists design images and screenshots, the images are the
