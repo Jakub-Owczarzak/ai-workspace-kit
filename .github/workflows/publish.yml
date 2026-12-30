@@ -30,10 +30,11 @@ jobs:
       matrix:
         node: [18, 22]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0
-      - uses: actions/setup-node@v4
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: ${{ matrix.node }}
       - name: The tag matches the version in package.json
@@ -66,24 +67,26 @@ jobs:
     runs-on: ubuntu-latest
     # "npm publish" runs the whole test suite again (prepublishOnly), so this needs room for that.
     timeout-minutes: 20
-    # An environment named "npm" lets the owner add "required reviewers" in the repository settings, which turns
-    # this job into a manual approval step. Without that setting it runs straight away.
+    # The environment "npm" has the owner as required reviewer in the repository settings, so this job waits for an approval
+    # click, also in a rehearsal. Without that setting it would run straight away.
     environment: npm
     permissions:
       contents: read
       id-token: write # trusted publishing: npm logs in with a short-lived identity token, no stored secret
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0 # prepublishOnly runs the tests, and some of them read earlier releases from git history
-      - uses: actions/setup-node@v4
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
           registry-url: https://registry.npmjs.org
-      # Trusted publishing needs npm 11.5.1 or later (Node 22 ships an older npm).
+      # Trusted publishing needs npm 11.5.1 or later (Node 22 ships an older npm). An exact version, because this job may publish:
+      # raise it by hand, to one that is at least three days old.
       - name: Use an npm that supports trusted publishing
         run: |
-          npm install -g npm@^11.5.1
+          npm install -g npm@11.21.3
           npm --version
       # A tag for a version that is already on npm (for example the first release, published by hand) must not
       # fail the run: npm never lets a version be published twice.

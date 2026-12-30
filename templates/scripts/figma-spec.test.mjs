@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { RAW_FILE, SPEC_FILE, buildSpec, connectSources, fetchNodes, parseSourcesLine, saveSpec, specSummary } from './figma-spec.mjs';
 
-const FILE_KEY = 'n5iABADfx4c0Ju4OW6KcmE';
+const FILE_KEY = 'FILEKEY123456789012345';
 const roots = [];
 afterEach(() => {
   while (roots.length) rmSync(roots.pop(), { recursive: true, force: true });

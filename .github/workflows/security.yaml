@@ -1,0 +1,62 @@
+name: Security
+
+# Installed by the workspace kit. A pull request fails when it adds a package with a known high or critical vulnerability, a
+# secret, or a high-severity problem in a workflow. New dangerous code is a warning. Problems that were there before never
+# fail a pull request. The weekly run fails when any package has a high or critical vulnerability, because new ones become
+# known while nobody changes the code. The run's summary page has the details, and names what was not checked.
+#
+# A pull request can change this file itself, so read a change to it before you merge.
+
+on:
+  pull_request:
+  schedule:
+    - cron: '23 5 * * 1' # Mondays; GitHub runs a schedule on the default branch only
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: security-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  security:
+    name: Security checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2 # the merge commit of the pull request and its parents
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          package-manager-cache: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: false
+      # The scripts compare the checksum of a cached scanner with the pinned one before every use.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/ai-workspace-kit/tools
+          key: security-tools-${{ hashFiles('templates/scripts/security-tools.mjs') }}
+      - name: Check what the pull request adds
+        if: github.event_name == 'pull_request'
+        run: |
+          # The scripts come from the target branch, so a pull request cannot weaken its own check by changing them.
+          scripts="$RUNNER_TEMP/security-scripts"
+          mkdir -p "$scripts"
+          if git cat-file -e HEAD^1:templates/scripts/security-ci.mjs 2>/dev/null; then
+            git archive HEAD^1 -- ':(glob)templates/scripts/security-*.mjs' | tar -x -C "$scripts"
+          else
+            echo "The target branch has no scan scripts yet, so the ones of this pull request are used."
+            cp -r templates "$scripts/"
+          fi
+          # From here on, the last commit is the target branch and the pull request is an uncommitted change on top of it.
+          git reset --quiet --soft HEAD^1
+          node "$scripts/templates/scripts/security-ci.mjs"
+      - name: Check the whole project
+        if: github.event_name != 'pull_request'
+        run: node templates/scripts/security-ci.mjs --all

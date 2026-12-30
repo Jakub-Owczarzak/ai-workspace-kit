@@ -1,0 +1,14 @@
+# Keeps the pinned actions up to date. A new version waits three days first, the same rule the kit uses for packages.
+# It sees only .github/workflows. When it changes security.yaml there, lib/own-workflows.test.mjs fails until
+# templates/workflows/security.yaml, which the kit installs in other projects, gets the same change.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 3
+    groups:
+      actions:
+        patterns: ['*']

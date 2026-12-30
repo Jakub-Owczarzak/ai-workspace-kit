@@ -18,8 +18,8 @@ directly with a granular token "will be removed in January 2027". Trusted publis
    publishing"** (Account > Two-Factor Authentication). Without it `npm publish` fails with
    `403 ... Two-factor authentication ... is required to publish packages`. Do not create an access token.
 2. **The repository is public**, which also lets npm record provenance (which repository and commit built a version).
-3. **Optional manual gate.** Repository > Settings > Environments > `npm` > *Required reviewers*: add yourself. The
-   publish job then waits for your click.
+3. **Manual gate** (on since 2026-12-30). Repository > Settings > Environments > `npm` > *Required reviewers*: yourself. The
+   publish job waits for your click. It is no full barrier: a program that uses your GitHub login may be able to approve too.
 
 ## The first release, by hand (v0.1.0)
 
@@ -88,7 +88,7 @@ needs `id-token: write` (it has it), npm 11.5.1 or later (it installs one) and t
    git push origin v0.2.0
    ```
 
-4. Watch **Actions > publish**. It refuses, and publishes nothing, if the tag does not match `package.json`, if the
+4. Watch **Actions > publish**, and approve the waiting job: *Review deployments* > `npm` > *Approve*. It refuses, and publishes nothing, if the tag does not match `package.json`, if the
    tagged commit is not on `main`, or if a test fails. If the version is already on npm it skips the publish.
 5. Check the result in a throw-away folder: `npx ai-workspace-kit@latest init --dry-run`.
 
@@ -108,7 +108,8 @@ leave *Validating* and check `npm view ai-workspace-kit versions --json`.
 
 ## Rehearsal (publishes nothing)
 
-Actions > publish > *Run workflow*, with *dry run* on (the default). It runs every check and `npm publish --dry-run`.
+Actions > publish > *Run workflow*, with *dry run* on (the default). It runs every check and, after your
+approval, `npm publish --dry-run`.
 
 ## If a release is wrong
 
