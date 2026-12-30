@@ -49,6 +49,15 @@
       "controls": {}
     },
     {
+      "id": "security-fix",
+      "group": "quality",
+      "title": "Dependency security fix",
+      "what": "Upgrades packages with a known high or critical vulnerability, proves the upgrade with your own checks and commits it to a branch of its own.",
+      "impact": "Installs the fix scripts, plus the scan and the factory guard they need; you start the fix yourself. It never applies a major upgrade and never pushes. A failed check puts everything back.",
+      "options": ["check.security-fix"],
+      "controls": {}
+    },
+    {
       "id": "claude-checks",
       "group": "quality",
       "title": "Checks that run Claude locally",
