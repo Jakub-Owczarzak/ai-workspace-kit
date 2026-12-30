@@ -147,6 +147,9 @@ The preflight lists the buckets still to build. For each one:
    bucket, then stop (section 4). **A check whose program "was not found" never ran:** that is the setup of your shell, not
    the code, so it goes to no builder and does not count as a try. Put the program on `PATH` for the verify command, or
    stop and tell the owner which one is missing.
+   A `new packages` line looks at packages the builder added, before anything else runs. When it fails, give its text to the
+   new builder run. When it says MALICIOUS, stop at once (section 4): start no builder, and do not install, build or test.
+   When it says NOT CHECKED, go on and list that under Known gaps.
    - **E2E, only for a bucket whose `e2e` flag is true** (marked `E2E: yes`, by hand or by the scripts from a Figma link) **and `tests.e2e` is not `off`.** The
      builder was given the e2e command and wrote the e2e tests with the bucket. `verify --e2e` removes the old PNGs in
      `e2e-out/`, runs the `e2eCommand` from the project root, and after a passing run copies the new PNGs into

@@ -45,6 +45,7 @@ Answer these four questions. When you cannot, ask the user.
 - An install script runs with your rights. Be suspicious of a small package that has one.
 - When the project has `scripts/security-scan.mjs`, run it after a change to packages. "NOT CHECKED" is not the same as
   clean.
+- Never edit `osv-scanner.toml` to silence a finding. Which findings are accepted is the owner's decision.
 
 ## Agents, MCP servers and model calls
 

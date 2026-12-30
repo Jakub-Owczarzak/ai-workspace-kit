@@ -106,7 +106,7 @@ function findingsOf(entry, lockfile) {
   });
 }
 
-function scannerArguments(lockfile, { offline, allPackages }) {
+function scannerArguments(lockfile, { offline, allPackages, settingsFor }) {
   const offlineFlags = ['--offline-vulnerabilities', '--download-offline-databases', '--no-resolve'];
   return [
     'scan',
@@ -115,6 +115,7 @@ function scannerArguments(lockfile, { offline, allPackages }) {
     'json',
     ...(offline ? offlineFlags : []),
     ...(allPackages ? ['--all-packages'] : []),
+    ...(settingsFor ? ['--config', settingsFor(lockfile.path)] : []),
     '--lockfile',
     // The format is always named, because a file such as requirements-dev.txt is not recognised without it.
     `${lockfile.format}:${lockfile.path}`,
@@ -167,13 +168,15 @@ function bySeverity(left, right) {
 
 /**
  * With `allPackages`, the result also has `packages`: every package in the lockfiles, not only those with a finding.
- * `only` limits the scan to these lockfile paths.
+ * `only` limits the scan to these lockfile paths. `settingsFor(path)` names the scanner settings to use for a lockfile;
+ * without it the scanner reads the osv-scanner.toml beside the lockfile.
  */
 export async function scanDependencies({
   root,
   offline = false,
   allPackages = false,
   only = null,
+  settingsFor = null,
   getScanner = () => ensureTool(TOOLS.osvScanner),
   runScanner = runOsvScanner,
 }) {
@@ -189,7 +192,7 @@ export async function scanDependencies({
     try {
       const scanner = await getScanner();
       for (const lockfile of lockfiles) {
-        const result = readScan(runScanner(scanner, scannerArguments(lockfile, { offline, allPackages }), root), lockfile);
+        const result = readScan(runScanner(scanner, scannerArguments(lockfile, { offline, allPackages, settingsFor }), root), lockfile);
         findings.push(...result.findings);
         packages.push(...result.packages);
         if (result.problem) notChecked.push({ path: lockfile.path, reason: result.problem });

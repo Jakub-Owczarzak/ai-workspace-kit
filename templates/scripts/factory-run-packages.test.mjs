@@ -1,0 +1,91 @@
+// Run: node --test templates/scripts/factory-run-packages.test.mjs
+// Packages that a worker adds during a run, in both factory modes.
+import assert from 'node:assert/strict';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { describe, it } from 'node:test';
+
+import { ENV, makeProject } from '../../test-support/factory-run-fixtures.mjs';
+import { verifyBucket } from './factory-guard.mjs';
+import { isOwnersStop } from './factory-run.mjs';
+
+const OK = { kind: 'ok', malicious: [], notChecked: [], text: 'No new known vulnerability in the changed packages.' };
+const VULNERABLE = { ...OK, kind: 'fix', text: 'The change adds packages with known vulnerabilities:\n- high bad@1.0.0 GHSA-1' };
+const MALICIOUS = { ...OK, kind: 'malicious', malicious: [{ package: 'evil', version: '1.0.0' }], text: 'MALICIOUS package added' };
+
+/** Answers in order; the last one stays. */
+const answers = (...results) => {
+  let calls = 0;
+  return async () => results[Math.min((calls += 1), results.length) - 1];
+};
+const factoryFile = (project, name) => readFileSync(join(project.root, '.claude', 'factory', name), 'utf8');
+
+describe('the script-driven factory', () => {
+  it('sends a new vulnerable package to a fixer, then goes on', async () => {
+    const project = makeProject({ names: ['Alpha'], scenario: { '1:fixer:1': { writes: { 'fixed.txt': 'x' } } } });
+    const result = await project.run({ packageCheck: answers(VULNERABLE, OK) });
+    assert.equal(result.status, 'done', JSON.stringify(result));
+    const [fixer] = project.calls().filter((call) => call.role === 'fixer');
+    assert.match(fixer.prompt, /high bad@1\.0\.0 GHSA-1/);
+  });
+
+  it('stops at a malicious package before any check runs it, and leaves it to the owner', async () => {
+    const project = makeProject({ names: ['Alpha'] });
+    const result = await project.run({ packageCheck: answers(MALICIOUS) });
+    assert.equal(result.status, 'stopped');
+    assert.match(result.reason, /a known malicious package was added: evil@1\.0\.0/);
+    assert.ok(isOwnersStop(result.reason));
+    assert.ok(isOwnersStop('CI is red on the security upgrade https://github.com/o/r/pull/1, although the checks passed.'));
+    assert.match(factoryFile(project, 'report.md'), /do not install, build or run the project/);
+    assert.deepEqual(project.calls().map((call) => call.role), ['builder']);
+    assert.doesNotMatch(factoryFile(project, 'evidence/1.md'), /check ok/);
+  });
+
+  it('the report setting only lists a finding; a malicious package still stops; off does not look', async () => {
+    const reported = makeProject({ names: ['Alpha'] });
+    const env = { ...ENV, FACTORY_SECURITY: 'report' };
+    assert.equal((await reported.run({ env, packageCheck: answers(VULNERABLE) })).status, 'done');
+    assert.match(factoryFile(reported, 'summary.md'), /New packages: .*bad@1\.0\.0/);
+    assert.equal((await makeProject({ names: ['Alpha'] }).run({ env, packageCheck: answers(MALICIOUS) })).status, 'stopped');
+    const off = await makeProject({ names: ['Alpha'] }).run({ env: { ...ENV, FACTORY_SECURITY: 'off' }, packageCheck: () => assert.fail('must not look') });
+    assert.equal(off.status, 'done');
+  });
+
+  it('a check that cannot run does not stop the bucket, and the summary says so', async () => {
+    const project = makeProject({ names: ['Alpha'] });
+    const packageCheck = async () => { throw new Error('fetch failed'); };
+    assert.equal((await project.run({ packageCheck })).status, 'done');
+    assert.match(factoryFile(project, 'summary.md'), /New packages: NOT CHECKED: fetch failed/);
+  });
+});
+
+describe('factory-guard verify (the interactive factory)', () => {
+  const verify = (exit, { installed = true } = {}) => {
+    const { root } = makeProject({ names: ['Alpha'] });
+    if (installed) {
+      mkdirSync(join(root, 'scripts'), { recursive: true });
+      writeFileSync(join(root, 'scripts', 'security-changes.mjs'), '');
+    }
+    const commands = [];
+    const run = (command) => {
+      commands.push(command);
+      return { status: command.includes('security-changes') ? exit : 0, stdout: 'output' };
+    };
+    return { ...verifyBucket(root, '1', { run }), commands };
+  };
+
+  it('looks at new packages first, and a problem keeps every other check from running', () => {
+    const passed = verify(0);
+    assert.deepEqual(passed.commands, ['node scripts/security-changes.mjs', 'node check.mjs']);
+    for (const exit of [1, 3]) {
+      const failed = verify(exit);
+      assert.deepEqual(failed.commands, ['node scripts/security-changes.mjs']);
+      assert.equal(failed.ok, false);
+      assert.ok(existsSync(failed.evidence));
+    }
+  });
+
+  it('does nothing new without the option', () => {
+    assert.deepEqual(verify(0, { installed: false }).commands, ['node check.mjs']);
+  });
+});
