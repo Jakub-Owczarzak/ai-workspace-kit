@@ -3,12 +3,16 @@
 What changes for a user of the kit, per release. Numbers in brackets are pull requests. **Experimental** means
 it has run with stand-in workers or a few real runs only. Releases before 0.6.0 have no entry here.
 
-## Unreleased
+## 0.7.1 (2026-12-31)
+
+### Upgrading
+
+- Upgrade as before (see 0.6.0). No installed file changes: only the `ai-workspace-kit` command itself.
 
 ### Fixed
 
 - `--help` and `-h` after a command (`init --help`, `uninstall --yes --help`) show the help and change nothing. Before, the
-  command ran.
+  command ran. [#130]
 
 ## 0.7.0 (2026-12-31)
 
