@@ -6,10 +6,13 @@ import { chmodSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, st
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 
+import { extractFile } from './security-archive.mjs';
+
 const DOWNLOAD_TIMEOUT_MS = 5 * 60 * 1000;
 // Projects on different kit versions share this cache, so another version may still be in use elsewhere.
 const UNUSED_AFTER_MS = 30 * 24 * 60 * 60 * 1000;
 
+// An asset with `program` is an archive: `sha256` is the archive's, `program.sha256` that of the one file taken out of it.
 export const TOOLS = {
   osvScanner: {
     name: 'osv-scanner',
@@ -42,6 +45,43 @@ export const TOOLS = {
       },
     },
   },
+  gitleaks: {
+    name: 'gitleaks',
+    version: '8.30.1',
+    url: (file) => `https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/${file}`,
+    assets: {
+      'win32-x64': {
+        file: 'gitleaks_8.30.1_windows_x64.zip',
+        sha256: 'd29144deff3a68aa93ced33dddf84b7fdc26070add4aa0f4513094c8332afc4e',
+        program: { name: 'gitleaks.exe', sha256: '17157e2ee8b76fc8b1d8bee607a250e34b8a8023c8bc81822d4b5ee4d78fcb7c' },
+      },
+      'win32-arm64': {
+        file: 'gitleaks_8.30.1_windows_arm64.zip',
+        sha256: 'b95f5e4f5c425cedca7ee203d9afd29597e692c4924a12ed42f970537c72cc0f',
+        program: { name: 'gitleaks.exe', sha256: '200df852fdecbedb19a33960657333cba5e231740bc8968972b507b50f93b194' },
+      },
+      'darwin-x64': {
+        file: 'gitleaks_8.30.1_darwin_x64.tar.gz',
+        sha256: 'dfe101a4db2255fc85120ac7f3d25e4342c3c20cf749f2c20a18081af1952709',
+        program: { name: 'gitleaks', sha256: 'cee01fea7173f1b779dff188e1c26ecbcb4027d394acc573b23aaf0be260e291' },
+      },
+      'darwin-arm64': {
+        file: 'gitleaks_8.30.1_darwin_arm64.tar.gz',
+        sha256: 'b40ab0ae55c505963e365f271a8d3846efbc170aa17f2607f13df610a9aeb6a5',
+        program: { name: 'gitleaks', sha256: 'ba52fb1bfabbcde42f032afad3d6e0b19dff8ed105229a16e7caa338bbc0e84f' },
+      },
+      'linux-x64': {
+        file: 'gitleaks_8.30.1_linux_x64.tar.gz',
+        sha256: '551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb',
+        program: { name: 'gitleaks', sha256: '88f91962aa2f93ac6ab281d553b9e125f5197bbbce38f9f2437f7299c32e5509' },
+      },
+      'linux-arm64': {
+        file: 'gitleaks_8.30.1_linux_arm64.tar.gz',
+        sha256: 'e4a487ee7ccd7d3a7f7ec08657610aa3606637dab924210b3aee62570fb4b080',
+        program: { name: 'gitleaks', sha256: '00e91bbe655bd7c47753e8cfe61cb76ea1a5d7e7702fe161ee40102b46b3823b' },
+      },
+    },
+  },
 };
 
 export function cacheRoot({ platform = process.platform, env = process.env, home = homedir() } = {}) {
@@ -64,20 +104,22 @@ function isIntact(path, expected) {
   }
 }
 
-async function download(tool, asset, fetchFn) {
+async function download(tool, asset, { fetchFn, timeoutMs }) {
   const label = `${tool.name} ${tool.version}`;
   let content;
   try {
-    const response = await fetchFn(tool.url(asset.file), { signal: AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS) });
+    const response = await fetchFn(tool.url(asset.file), { signal: AbortSignal.timeout(timeoutMs) });
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
     content = Buffer.from(await response.arrayBuffer());
   } catch (error) {
     throw new Error(`${label} could not be downloaded: ${error.message}`);
   }
-  if (sha256(content) !== asset.sha256) {
-    throw new Error(`${label} was refused: its checksum is not the one pinned in the kit`);
-  }
-  return content;
+  const refuseOther = (bytes, expected) => {
+    if (sha256(bytes) !== expected) throw new Error(`${label} was refused: its checksum is not the one pinned in the kit`);
+    return bytes;
+  };
+  refuseOther(content, asset.sha256);
+  return asset.program ? refuseOther(extractFile(content, asset.file, asset.program.name), asset.program.sha256) : content;
 }
 
 function store(content, path) {
@@ -107,15 +149,16 @@ function removeUnusedVersions(toolFolder, currentVersion) {
 /** Returns the path of a verified copy of the tool. Throws an Error that says why when there is none. */
 export async function ensureTool(
   tool,
-  { cacheDir = cacheRoot(), platform = process.platform, arch = process.arch, fetchFn = fetch } = {},
+  { cacheDir = cacheRoot(), platform = process.platform, arch = process.arch, fetchFn = fetch, timeoutMs = DOWNLOAD_TIMEOUT_MS } = {},
 ) {
   const asset = tool.assets[`${platform}-${arch}`];
   if (!asset) throw new Error(`${tool.name} ${tool.version} has no build for ${platform}-${arch}`);
 
-  const path = join(cacheDir, tool.name, tool.version, asset.file);
-  if (!isIntact(path, asset.sha256)) {
+  const { name, sha256: expected } = asset.program ? { ...asset.program, name: `${platform}-${arch}-${asset.program.name}` } : { ...asset, name: asset.file };
+  const path = join(cacheDir, tool.name, tool.version, name);
+  if (!isIntact(path, expected)) {
     mkdirSync(dirname(path), { recursive: true });
-    store(await download(tool, asset, fetchFn), path);
+    store(await download(tool, asset, { fetchFn, timeoutMs }), path);
   }
 
   const now = new Date();

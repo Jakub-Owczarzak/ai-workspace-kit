@@ -1,5 +1,5 @@
 // Run: node --test templates/scripts/factory-run-packages.test.mjs
-// Packages that a worker adds during a run, in both factory modes.
+// Packages and secrets that a worker adds during a run, in both factory modes.
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -59,17 +59,36 @@ describe('the script-driven factory', () => {
   });
 });
 
+describe('new secrets in the script-driven factory', () => {
+  const FOUND = { kind: 'fix', notChecked: [], text: 'The change contains what looks like a secret:\n- src/a.ts:2 (github-pat)' };
+
+  it('go to a fixer, whatever the package setting says', async () => {
+    const project = makeProject({ names: ['Alpha'], scenario: { '1:fixer:1': { writes: { 'fixed.txt': 'x' } } } });
+    const result = await project.run({ env: { ...ENV, FACTORY_SECURITY: 'off' }, secretCheck: answers(FOUND, OK) });
+    assert.equal(result.status, 'done', JSON.stringify(result));
+    const [fixer] = project.calls().filter((call) => call.role === 'fixer');
+    assert.match(fixer.prompt, /src\/a\.ts:2 \(github-pat\)/);
+  });
+
+  it('that could not be looked for do not stop the bucket, and the summary says so', async () => {
+    const project = makeProject({ names: ['Alpha'] });
+    const secretCheck = answers({ kind: 'ok', notChecked: [{}], text: 'NOT CHECKED for secrets: no network' });
+    assert.equal((await project.run({ secretCheck })).status, 'done');
+    assert.match(factoryFile(project, 'summary.md'), /New secrets: NOT CHECKED for secrets: no network/);
+  });
+});
+
 describe('factory-guard verify (the interactive factory)', () => {
-  const verify = (exit, { installed = true } = {}) => {
+  const verify = (exit, { installed = true, script = 'security-changes.mjs' } = {}) => {
     const { root } = makeProject({ names: ['Alpha'] });
     if (installed) {
       mkdirSync(join(root, 'scripts'), { recursive: true });
-      writeFileSync(join(root, 'scripts', 'security-changes.mjs'), '');
+      writeFileSync(join(root, 'scripts', script), '');
     }
     const commands = [];
     const run = (command) => {
       commands.push(command);
-      return { status: command.includes('security-changes') ? exit : 0, stdout: 'output' };
+      return { status: command.includes('security-') ? exit : 0, stdout: 'output' };
     };
     return { ...verifyBucket(root, '1', { run }), commands };
   };
@@ -83,6 +102,13 @@ describe('factory-guard verify (the interactive factory)', () => {
       assert.equal(failed.ok, false);
       assert.ok(existsSync(failed.evidence));
     }
+  });
+
+  it('looks for new secrets when that option is installed', () => {
+    const script = 'security-secrets.mjs';
+    assert.deepEqual(verify(0, { script }).commands, ['node scripts/security-secrets.mjs', 'node check.mjs']);
+    const failed = verify(1, { script });
+    assert.deepEqual([failed.ok, failed.commands], [false, ['node scripts/security-secrets.mjs']]);
   });
 
   it('does nothing new without the option', () => {

@@ -96,6 +96,13 @@ test('changed scanner settings are refused, and only the committed ones are used
   assert.equal(created.scans[0].settings[0], '');
 });
 
+test('a project in a subfolder of its repository is checked too', async () => {
+  const app = project({ 'app/package-lock.json': 'bad-old' });
+  app.write('app/package-lock.json', 'bad-old bad-new');
+  const result = await app.check({ root: join(app.root, 'app') });
+  assert.deepEqual(result.findings.map((finding) => finding.package), ['bad-new']);
+});
+
 test('files that were uncommitted before the work began are left out', async () => {
   const app = project({ 'readme.md': 'x' });
   app.write(LOCK, 'bad-old');
