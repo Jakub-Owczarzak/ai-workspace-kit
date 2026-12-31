@@ -21,7 +21,8 @@ import { cacheRoot, ensureTool, TOOLS } from './security-tools.mjs';
 const SCAN_TIMEOUT_MS = 5 * 60 * 1000;
 const NO_PACKAGES_FOUND = 128;
 const SEVERITIES = ['critical', 'high', 'moderate', 'low', 'unknown'];
-const FAILING = new Set(['critical', 'high']);
+/** The severities that make a scan fail. */
+export const FAILING = new Set(['critical', 'high']);
 
 function parseVersion(version) {
   const [text] = version.replace(/^v/, '').split('+');
@@ -83,7 +84,7 @@ function severityOf(group, vulnerabilities, malicious) {
 function findingsOf(entry, lockfile) {
   const { name, version, ecosystem } = entry.package;
   // One group is one problem, even when several databases describe it under their own id.
-  return entry.groups.map((group) => {
+  return (entry.groups ?? []).map((group) => {
     const vulnerabilities = entry.vulnerabilities.filter(({ id }) => group.ids.includes(id));
     const malicious = group.ids.some((id) => id.startsWith('MAL-'));
     const fixes = vulnerabilities.map((vulnerability) => fixFor(vulnerability, entry.package)).filter(Boolean);
@@ -105,7 +106,7 @@ function findingsOf(entry, lockfile) {
   });
 }
 
-function scannerArguments(lockfile, offline) {
+function scannerArguments(lockfile, { offline, allPackages }) {
   const offlineFlags = ['--offline-vulnerabilities', '--download-offline-databases', '--no-resolve'];
   return [
     'scan',
@@ -113,6 +114,7 @@ function scannerArguments(lockfile, offline) {
     '--format',
     'json',
     ...(offline ? offlineFlags : []),
+    ...(allPackages ? ['--all-packages'] : []),
     '--lockfile',
     // The format is always named, because a file such as requirements-dev.txt is not recognised without it.
     `${lockfile.format}:${lockfile.path}`,
@@ -135,7 +137,7 @@ function lastLine(text) {
 }
 
 function readScan(run, lockfile) {
-  const failed = (reason) => ({ findings: [], problem: reason });
+  const failed = (reason) => ({ findings: [], packages: [], problem: reason });
   if (run.error) return failed(run.error.message);
 
   const unscannable = Number(/Filtered (\d+) local\/unscannable/.exec(run.stderr)?.[1] ?? 0);
@@ -144,12 +146,16 @@ function readScan(run, lockfile) {
       ? `${unscannable} ${unscannable === 1 ? 'package has' : 'packages have'} no exact version`
       : null;
 
-  if (run.status === NO_PACKAGES_FOUND) return { findings: [], problem: gap };
+  if (run.status === NO_PACKAGES_FOUND) return { findings: [], packages: [], problem: gap };
   if (run.status !== 0 && run.status !== 1) return failed(lastLine(run.stderr) || `the scanner stopped with exit code ${run.status}`);
   try {
     const { results } = JSON.parse(run.stdout);
     const entries = (results ?? []).flatMap((result) => result.packages ?? []);
-    return { findings: entries.flatMap((entry) => findingsOf(entry, lockfile.path)), problem: gap };
+    return {
+      findings: entries.flatMap((entry) => findingsOf(entry, lockfile.path)),
+      packages: entries.map(({ package: { name, version } }) => ({ lockfile: lockfile.path, name, version })),
+      problem: gap,
+    };
   } catch (error) {
     return failed(`the scanner's answer could not be read: ${error.message}`);
   }
@@ -159,29 +165,38 @@ function bySeverity(left, right) {
   return SEVERITIES.indexOf(left.severity) - SEVERITIES.indexOf(right.severity) || left.package.localeCompare(right.package);
 }
 
+/**
+ * With `allPackages`, the result also has `packages`: every package in the lockfiles, not only those with a finding.
+ * `only` limits the scan to these lockfile paths.
+ */
 export async function scanDependencies({
   root,
   offline = false,
+  allPackages = false,
+  only = null,
   getScanner = () => ensureTool(TOOLS.osvScanner),
   runScanner = runOsvScanner,
 }) {
   const stack = detectStack(root);
+  const lockfiles = only ? stack.lockfiles.filter(({ path }) => only.includes(path)) : stack.lockfiles;
   const findings = [];
+  const packages = [];
   const checked = [];
   const notChecked = stack.unlocked.map((path) => ({ path, reason: 'no lockfile, so the installed versions are unknown' }));
   if (!stack.hasManifest) notChecked.push({ path: '.', reason: 'no package manifest or lockfile that this scan knows' });
 
-  if (stack.lockfiles.length > 0) {
+  if (lockfiles.length > 0) {
     try {
       const scanner = await getScanner();
-      for (const lockfile of stack.lockfiles) {
-        const result = readScan(runScanner(scanner, scannerArguments(lockfile, offline), root), lockfile);
+      for (const lockfile of lockfiles) {
+        const result = readScan(runScanner(scanner, scannerArguments(lockfile, { offline, allPackages }), root), lockfile);
         findings.push(...result.findings);
+        packages.push(...result.packages);
         if (result.problem) notChecked.push({ path: lockfile.path, reason: result.problem });
         else checked.push(lockfile.path);
       }
     } catch (error) {
-      notChecked.push(...stack.lockfiles.map(({ path }) => ({ path, reason: error.message })));
+      notChecked.push(...lockfiles.map(({ path }) => ({ path, reason: error.message })));
     }
   }
 
@@ -192,6 +207,7 @@ export async function scanDependencies({
     checked,
     notChecked,
     findings: findings.sort(bySeverity),
+    ...(allPackages ? { packages } : {}),
   };
 }
 

@@ -639,7 +639,7 @@
       "impact": "Only used when the factory is on (factory.mode is local or pr). It never merges or deploys. Keeps its counts and report in .claude/factory/, which is git-ignored. The builder subagent is a Claude Code feature.",
       "default": false,
       "requires": ["check.static"],
-      "installs": ["templates/scripts/factory-guard.mjs", "templates/scripts/design-guard.mjs", "templates/scripts/autonomy.mjs", "templates/scripts/factory-manager.mjs", "templates/agents/factory-builder.md"],
+      "installs": ["templates/scripts/factory-guard.mjs", "templates/scripts/design-guard.mjs", "templates/scripts/autonomy.mjs", "templates/scripts/factory-manager.mjs", "templates/scripts/dependency-install.mjs", "templates/agents/factory-builder.md"],
       "touches": ["scripts/factory-guard.mjs", "scripts/design-guard.mjs", "scripts/autonomy.mjs (the deny lists of the autonomous mode)", "scripts/factory-manager.mjs (starts the AI manager headless: clean, no permission prompts, deny list, cost recorded)", ".claude/agents/factory-builder.md", ".claude/factory/ (git-ignored)"]
     },
     {
@@ -792,6 +792,18 @@
         "templates/scripts/security-tools.mjs"
       ],
       "touches": ["scripts/", "a cache folder in your home (ai-workspace-kit/tools)"]
+    },
+    {
+      "id": "check.security-fix",
+      "kind": "check",
+      "title": "Dependency security fix",
+      "what": "A script that upgrades packages with a known high or critical vulnerability when a compatible fixed version exists, runs the project's own checks before and after, and commits the new lockfile to a branch of its own. When a check fails, it puts everything back.",
+      "impact": "Runs when you start it: node scripts/security-fix.mjs (add --dry-run to only see the plan). It upgrades with npm, pnpm and uv; for others it names the packages to upgrade. It installs the new versions, so their normal install scripts run. It never applies a major upgrade, never takes a version younger than 3 days, never pushes, and stops at a known malicious package.",
+      "default": false,
+      "since": "0.7.0",
+      "requires": ["check.security-scan", "factory-core"],
+      "installs": ["templates/scripts/security-fix.mjs", "templates/scripts/security-upgrade.mjs"],
+      "touches": ["scripts/", "your lockfiles, on a branch named factory/security-<date>"]
     },
     {
       "id": "check.claude",
