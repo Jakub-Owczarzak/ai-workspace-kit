@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { connectSources, extraNodesFor, missingDesignNodes, planDesignNodes } from './figma-spec.mjs';
 
-const FILE_KEY = 'n5iABADfx4c0Ju4OW6KcmE';
+const FILE_KEY = 'FILEKEY123456789012345';
 const PLAN = [
   '# Plan',
   `- Sources: figma ${FILE_KEY} nodes 89:23000, 89:23001`,

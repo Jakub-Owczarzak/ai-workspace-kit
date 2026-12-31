@@ -20,7 +20,7 @@ const writeSources = (root, data) => {
   writeFileSync(join(root, SOURCES_FILE), typeof data === 'string' ? data : JSON.stringify(data));
 };
 
-const FILE_KEY = 'n5iABADfx4c0Ju4OW6KcmE';
+const FILE_KEY = 'FILEKEY123456789012345';
 const GOOD = { name: 'figma', url: 'https://mcp.figma.com/mcp', instructions: 'Call create_session first.', calls: [{ tool: 'get_metadata', args: { fileKey: FILE_KEY, nodeId: '72:19984' }, file: 'mobile-light.txt' }] };
 
 // The tree as the Figma server returns it: a header block, the frames, and a note block (see the real captures).
@@ -85,7 +85,7 @@ describe('retrievalPrompt', () => {
   it('tells an OpenCode worker to make the call in one execute and return the raw result', () => {
     const prompt = retrievalPrompt({ source, call: source.calls[0], flavor: 'opencode' });
     assert.match(prompt, /ONE execute call/);
-    assert.match(prompt, /tools\.figma\.get_metadata\(\{"fileKey":"n5iABADfx4c0Ju4OW6KcmE","nodeId":"72:19984"\}\)/);
+    assert.match(prompt, /tools\.figma\.get_metadata\(\{"fileKey":"FILEKEY123456789012345","nodeId":"72:19984"\}\)/);
     assert.match(prompt, /return \{ result \};/);
     assert.match(prompt, /Server note: Call create_session first\./);
     assert.match(prompt, /only the word DONE/);

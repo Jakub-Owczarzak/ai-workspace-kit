@@ -7,7 +7,7 @@ import { parseDesignLine } from './design-guard.mjs';
 import { figmaLinks, parseImagesLine, parseSourcesLine, planDesignNodes } from './figma-spec.mjs';
 import { completePlan, referenceImages } from './plan-complete.mjs';
 
-const KEY = 'n5iABADfx4c0Ju4OW6KcmE';
+const KEY = 'FILEKEY123456789012345';
 const link = (node) => `https://www.figma.com/design/${KEY}/App?node-id=${node}&t=abc`;
 const plan = (lines) => `# Plan: app
 

@@ -12,7 +12,7 @@ afterEach(() => {
 });
 const git = (cwd, ...args) => execFileSync('git', args, { cwd, encoding: 'utf8' });
 
-const KEY = 'n5iABADfx4c0Ju4OW6KcmE';
+const KEY = 'FILEKEY123456789012345';
 const TREE = '<frame id="1:1" name="Mobile" x="0" y="0" width="360" height="800" />';
 const OUTLINE = '<frame id="2:2" name="Hero" x="0" y="0" width="360" height="400" />';
 const call = (file, nodeId, fileKey = KEY, tool = 'get_metadata') => ({ tool, args: { fileKey, nodeId }, file });

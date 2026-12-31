@@ -12,7 +12,7 @@ import { autoAnswerText, prFacts, loadOrchestratorConfig, parseArgs, savedSource
 import { ENV, git, makeProject } from '../../test-support/factory-run-fixtures.mjs';
 
 describe('design sources: the exact values from Figma before the first bucket', () => {
-  const FILE_KEY = 'n5iABADfx4c0Ju4OW6KcmE';
+  const FILE_KEY = 'FILEKEY123456789012345';
   const box = (x, y, width, height) => ({ x, y, width, height });
   const ANSWER = {
     name: 'Valuation APP',
@@ -144,7 +144,7 @@ describe('MCP sources: raw results captured by the script before the first bucke
   const CUT = '<frame id="72:19984" name="Mobile" x="540" y="5608" width="360" height="5253.28">\n  <frame id="72:20004" name="Inner" x="8" y="8" width="259.2" height="607.68">';
   // What an OpenCode worker prints: the execute call's output starts with the return value as JSON.
   const event = (result) => JSON.stringify({ type: 'tool_use', part: { type: 'tool', tool: 'execute', state: { status: 'completed', output: `${JSON.stringify({ result })}\n\nLogs:\n` } } });
-  const SOURCE = { name: 'figma', url: 'https://mcp.figma.com/mcp', instructions: 'Call create_session first.', calls: [{ tool: 'get_metadata', args: { fileKey: 'n5iABADfx4c0Ju4OW6KcmE', nodeId: '72:19984' }, file: 'mobile-light.txt' }] };
+  const SOURCE = { name: 'figma', url: 'https://mcp.figma.com/mcp', instructions: 'Call create_session first.', calls: [{ tool: 'get_metadata', args: { fileKey: 'FILEKEY123456789012345', nodeId: '72:19984' }, file: 'mobile-light.txt' }] };
   const withSources = (project, sources = [SOURCE]) => {
     writeFileSync(join(project.root, '.claude', 'sources.json'), JSON.stringify({ sources }));
     git(project.root, 'add', '-A');
@@ -160,7 +160,7 @@ describe('MCP sources: raw results captured by the script before the first bucke
     '  <frame id="72:18606" name="Phone B" x="0" y="60" width="380" height="864" />',
     '</frame>',
   ].join('\n') + 'IMPORTANT: The design was too large to fit into context with get_design_context. Instead you have received a sparse metadata response, you MUST call get_design_context on the IDs of the sublayers to get the full code. Split up the calls to ensure the sublayers do not also exceed the context limit.';
-  const CONTEXT = { ...SOURCE, calls: [{ tool: 'get_design_context', args: { fileKey: 'n5iABADfx4c0Ju4OW6KcmE', nodeId: '72:18550' }, file: 'hero-visual.txt' }] };
+  const CONTEXT = { ...SOURCE, calls: [{ tool: 'get_design_context', args: { fileKey: 'FILEKEY123456789012345', nodeId: '72:18550' }, file: 'hero-visual.txt' }] };
   const PHONE_A = 'export default function PhoneA() { return <div className="bg-[var(--color\\/surface-2,white)] p-[8px]" /> }';
   const PHONE_B = 'export default function PhoneB() { return <div className="p-[8px]" /> }';
 
@@ -210,12 +210,12 @@ describe('MCP sources: raw results captured by the script before the first bucke
       const project = makeProject({ names: ['Alpha'], scenario: { 'sources:sources:1': { stdout: [event(TREE)] } } });
       const plan = join(project.root, 'PLAN.md');
       const [first, ...rest] = readFileSync(plan, 'utf8').split('\n');
-      writeFileSync(plan, [first, `- Sources: figma n5iABADfx4c0Ju4OW6KcmE nodes ${nodes}`, ...rest].join('\n'));
+      writeFileSync(plan, [first, `- Sources: figma FILEKEY123456789012345 nodes ${nodes}`, ...rest].join('\n'));
       withSources(project);
       mkdirSync(join(project.root, 'design'), { recursive: true });
-      writeFileSync(join(project.root, 'design', 'figma-spec.json'), JSON.stringify({ source: { fileKey: 'n5iABADfx4c0Ju4OW6KcmE', fetchedAt: 'T' }, textStyles: [], frames: [{ id: nodes, name: 'Root', type: 'FRAME', children: [] }] }));
+      writeFileSync(join(project.root, 'design', 'figma-spec.json'), JSON.stringify({ source: { fileKey: 'FILEKEY123456789012345', fetchedAt: 'T' }, textStyles: [], frames: [{ id: nodes, name: 'Root', type: 'FRAME', children: [] }] }));
       mkdirSync(join(project.root, '.claude', 'factory'), { recursive: true });
-      writeFileSync(join(project.root, '.claude', 'factory', 'driver-state.json'), JSON.stringify({ buckets: {}, sources: { fileKey: 'n5iABADfx4c0Ju4OW6KcmE' }, ...state }));
+      writeFileSync(join(project.root, '.claude', 'factory', 'driver-state.json'), JSON.stringify({ buckets: {}, sources: { fileKey: 'FILEKEY123456789012345' }, ...state }));
       return project;
     };
 
@@ -250,7 +250,7 @@ describe('MCP sources: raw results captured by the script before the first bucke
   // holds needs no part-by-part calls. The spec is put in place here; the REST fetch itself is tested above.
   describe('sourcesVia "rest"', () => {
     const REST_SPEC = (id, fileKey) => ({ source: { fileKey, fetchedAt: 'T' }, textStyles: [], frames: [{ id, name: 'Visual', type: 'FRAME', children: [{ id: '72:18551', name: 'Phone A', type: 'FRAME', stroke: { color: '#000000', weight: 1 } }] }] });
-    const restProject = ({ via, specId = '72:18550', specFile = 'n5iABADfx4c0Ju4OW6KcmE' }) => {
+    const restProject = ({ via, specId = '72:18550', specFile = 'FILEKEY123456789012345' }) => {
       const scenario = { 'sources:sources:1': { stdout: [event(OUTLINE)] }, 'sources:sources:2': { stdout: [event(PHONE_A)] }, 'sources:sources:3': { stdout: [event(PHONE_B)] } };
       const project = makeProject({ names: ['Alpha'], scenario });
       const config = join(project.root, '.claude', 'orchestrator.json');
@@ -300,7 +300,7 @@ describe('MCP sources: raw results captured by the script before the first bucke
       assert.equal((await project.run()).status, 'done');
       assert.equal(sourceCalls(project).length, 3);
       assert.equal(indexOf(project).calls[0].ownValuesSaved, false);
-      assert.match(project.output.join('\n'), /the saved spec is of another Figma file \(OTHERFILEKEY, the call asks for n5iABADfx4c0Ju4OW6KcmE\)/);
+      assert.match(project.output.join('\n'), /the saved spec is of another Figma file \(OTHERFILEKEY, the call asks for FILEKEY123456789012345\)/);
     });
     it('changes nothing by default, even when the REST spec holds the node', async () => {
       const project = restProject({ via: null });
@@ -317,7 +317,7 @@ describe('MCP sources: raw results captured by the script before the first bucke
   // "reuseSources": a fresh worktree copies the saved sources of another worktree when the Figma file is at the version they were
   // captured at. The REST step has already run in these tests: its version is in the driver state.
   describe('reuseSources', () => {
-    const KEY = 'n5iABADfx4c0Ju4OW6KcmE';
+    const KEY = 'FILEKEY123456789012345';
     const setup = async ({ reuse, version = 'v7', savedVersion = 'v7' }) => {
       const { createHash } = await import('node:crypto');
       const project = makeProject({ names: ['Alpha'], scenario: { 'sources:sources:1': { stdout: [event(TREE)] } } });
@@ -543,7 +543,7 @@ describe('MCP sources: raw results captured by the script before the first bucke
   });
 
   it('keeps the calls already captured and does not repeat them on the next run', async () => {
-    const second = { tool: 'get_metadata', args: { fileKey: 'n5iABADfx4c0Ju4OW6KcmE', nodeId: '72:20003' }, file: 'device.txt' };
+    const second = { tool: 'get_metadata', args: { fileKey: 'FILEKEY123456789012345', nodeId: '72:20003' }, file: 'device.txt' };
     const scenario = { 'sources:sources:1': { stdout: [event(TREE)] }, 'sources:sources:2': { stdout: [event(CUT)] }, 'sources:sources:3': { stdout: [event(CUT)] } };
     const project = makeProject({ names: ['Alpha'], scenario });
     withSources(project, [{ ...SOURCE, calls: [SOURCE.calls[0], second] }]);
@@ -653,7 +653,7 @@ describe('MCP sources: raw results captured by the script before the first bucke
     const rows = ['<frame id="72:18661" name="Table" x="0" y="0" width="336" height="427">', '  <instance id="72:18662" name="Table header / Final" x="1" y="1" width="600" height="44" />', ...[63, 64, 65, 66].map((n) => `  <instance id="72:186${n}" name="Table row / Final" x="1" y="45" width="600" height="48" />`), '</frame>'].join('\n') + OUTLINE.slice(OUTLINE.indexOf('IMPORTANT'));
     const scenario = { 'sources:sources:1': { stdout: [event(rows)] }, 'sources:sources:2': { stdout: [event('export default function Header() {}')] }, 'sources:sources:3': { stdout: [event('export default function Row() {}')] } };
     const project = makeProject({ names: ['Alpha'], scenario });
-    withSources(project, [{ ...CONTEXT, calls: [{ ...CONTEXT.calls[0], args: { fileKey: 'n5iABADfx4c0Ju4OW6KcmE', nodeId: '72:18661' } }] }]);
+    withSources(project, [{ ...CONTEXT, calls: [{ ...CONTEXT.calls[0], args: { fileKey: 'FILEKEY123456789012345', nodeId: '72:18661' } }] }]);
     const result = await project.run();
     assert.equal(result.status, 'done', project.output.join('\n'));
     assert.equal(sourceCalls(project).length, 3, 'the outline, the header and one row, not the other three');
@@ -717,7 +717,7 @@ describe('MCP sources: raw results captured by the script before the first bucke
     assert.match(builder, /never from the plan or a README, and never from memory/);
     assert.match(builder, /order is: saved values, then the reference images, then written text/);
     assert.match(builder, /design\/sources\/figma\/ holds the raw results of the figma server/);
-    assert.match(builder, new RegExp(`mobile-light\\.txt \\(${TREE.length} characters\\): get_metadata \\{"fileKey":"n5iABADfx4c0Ju4OW6KcmE","nodeId":"72:19984"\\}`));
+    assert.match(builder, new RegExp(`mobile-light\\.txt \\(${TREE.length} characters\\): get_metadata \\{"fileKey":"FILEKEY123456789012345","nodeId":"72:19984"\\}`));
     const writer = project.allCalls().find((call) => call.role === 'writer').prompt;
     assert.doesNotMatch(writer, /Exact design values/);
     assert.doesNotMatch(sourceCalls(project)[0].prompt, /Exact design values/, 'the retrieval worker has its own short prompt');
