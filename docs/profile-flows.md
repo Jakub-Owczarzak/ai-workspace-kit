@@ -303,6 +303,14 @@ Microsoft's online voice service.
 
 ![Explainer: you ask, the assistant reads the source, picks the format you named or plain text, makes it, checks it and delivers it, and says what it did not verify](diagrams/flow-explain.svg)
 
+### Security: where the checks run, and the check that you start
+
+The same in every profile, with or without the factory. How to use it, step by step: [security.md](security.md).
+
+![Where the security checks run: any time when you ask, while the assistant writes, before a commit, in a factory run, on every pull request and every week on GitHub](diagrams/flow-security.svg)
+
+![Security check by hand: you ask, the scans check the whole project, the assistant explains the findings, you approve, it fixes on a separate branch, proves it and reports what is left](diagrams/flow-security-check.svg)
+
 ### Turning pieces on and off: what changes in the flow
 
 The profile sets how strictly the workflow uses a piece. Whether a piece is **installed at all** is your choice at
@@ -325,6 +333,7 @@ setup (and you can run the setup again). Each row says what the flow looks like 
 | **Overview skill**: `write-project-overview` not installed | `AGENTS.md` is written from the code and refreshed with your line-by-line approval | You keep `AGENTS.md` by hand; the docs-fresh check still compares it against changes | You |
 | **Design sync**: `figma-sync` and `ui-change-flagging` not installed (off by default) | UI changes are logged turn by turn; before the commit the assistant shows its plan and asks before it draws or writes anything | No design step | You approve less |
 | **Secret read guard**: `check.secret-read-guard` not installed | Claude Code is refused when it tries to read `.env` files or print the environment | Nothing stops a key from being read into the conversation | You |
+| **Security check**: `security-check` not installed | `/wk-security-check` checks the whole project when you ask and fixes what you approve | You start each scan by hand (`node scripts/security-scan.mjs` and the others). The scans at a commit, in a factory run and on GitHub stay | You |
 | **Harsh review**: `ultra-code-quality-review` | Runs only when you call it; it is not part of the gate and leaves no record | Nothing; the normal review is unaffected | You |
 | **Claude-powered checks**: `claude.runChecks` = `false` (default) | You can run the two checks that call `claude -p`; they use your Claude usage and never run from a hook or CI | They cannot run | You start them |
 

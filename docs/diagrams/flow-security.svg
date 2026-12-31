@@ -1,0 +1,88 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 700" width="1200" height="700" role="img" aria-label="Where the security checks run: any time when you ask, while the assistant writes, before a commit, in a factory run, on every pull request and every week on GitHub" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, Helvetica, Arial, sans-serif">
+<title>Where the security checks run: any time when you ask, while the assistant writes, before a commit, in a factory run, on every pull request and every week on GitHub</title>
+<defs><marker id="arrow" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#9da7b3"/></marker><marker id="arrow-entry" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#e3b341"/></marker></defs>
+<rect x="1" y="1" width="1198" height="698" rx="16" fill="#0d1117" stroke="#3d444d" stroke-width="2"/>
+<text x="37" y="48" font-size="24" font-weight="700" fill="#e6edf3">Security: where each check runs</text>
+<text x="37" y="72" font-size="14" fill="#9da7b3">Six independent places. Use the ones that you want: each check has its own switch, and none of them needs the factory.</text>
+<text x="137" y="125" text-anchor="middle" font-size="12" fill="#9da7b3">the whole project, also an</text>
+<text x="137" y="140" text-anchor="middle" font-size="12" fill="#9da7b3">old one: every scan, one</text>
+<text x="137" y="155" text-anchor="middle" font-size="12" fill="#9da7b3">report, fixes that you</text>
+<text x="137" y="170" text-anchor="middle" font-size="12" fill="#9da7b3">approve</text>
+<rect x="62" y="196" width="150" height="84" rx="12" fill="#161b22" stroke="#3d444d" stroke-width="1.4"/>
+<text x="137" y="234" text-anchor="middle" font-size="16" font-weight="700" fill="#e6edf3">Any time</text>
+<text x="137" y="252" text-anchor="middle" font-size="12" fill="#9da7b3">/wk-security-check</text>
+<rect x="70" y="187" width="32" height="17" rx="8.5" fill="#e3b341"/><text x="86" y="199.2" text-anchor="middle" font-size="10.5" font-weight="700" fill="#0d1117">YOU</text>
+<rect x="107" y="187" width="25" height="17" rx="8.5" fill="#58a6ff"/><text x="119.5" y="199.2" text-anchor="middle" font-size="10.5" font-weight="700" fill="#0d1117">AI</text>
+<rect x="137" y="187" width="32" height="17" rx="8.5" fill="#3fb950"/><text x="153" y="199.2" text-anchor="middle" font-size="10.5" font-weight="700" fill="#0d1117">RUN</text>
+<line x1="215" y1="238" x2="247.6" y2="238" stroke="#9da7b3" stroke-width="1.6" marker-end="url(#arrow)"/>
+<text x="326.6" y="125" text-anchor="middle" font-size="12" fill="#9da7b3">the assistant follows the</text>
+<text x="326.6" y="140" text-anchor="middle" font-size="12" fill="#9da7b3">rule; the reviewer looks at</text>
+<text x="326.6" y="155" text-anchor="middle" font-size="12" fill="#9da7b3">access, input, secrets and</text>
+<text x="326.6" y="170" text-anchor="middle" font-size="12" fill="#9da7b3">design</text>
+<rect x="251.6" y="196" width="150" height="84" rx="12" fill="#161b22" stroke="#3d444d" stroke-width="1.4"/>
+<text x="326.6" y="234" text-anchor="middle" font-size="16" font-weight="700" fill="#e6edf3">Write</text>
+<text x="326.6" y="252" text-anchor="middle" font-size="12" fill="#9da7b3">rule for safe code</text>
+<rect x="259.6" y="187" width="25" height="17" rx="8.5" fill="#58a6ff"/><text x="272.1" y="199.2" text-anchor="middle" font-size="10.5" font-weight="700" fill="#0d1117">AI</text>
+<line x1="404.6" y1="238" x2="437.2" y2="238" stroke="#9da7b3" stroke-width="1.6" marker-end="url(#arrow)"/>
+<text x="516.2" y="140" text-anchor="middle" font-size="12" fill="#9da7b3">a new password, token or key</text>
+<text x="516.2" y="155" text-anchor="middle" font-size="12" fill="#9da7b3">blocks the commit (with the</text>
+<text x="516.2" y="170" text-anchor="middle" font-size="12" fill="#9da7b3">pre-commit hook)</text>
+<rect x="441.2" y="196" width="150" height="84" rx="12" fill="#161b22" stroke="#f85149" stroke-width="2"/>
+<text x="516.2" y="234" text-anchor="middle" font-size="16" font-weight="700" fill="#e6edf3">Commit</text>
+<text x="516.2" y="252" text-anchor="middle" font-size="12" fill="#9da7b3">secret scan</text>
+<rect x="449.2" y="187" width="32" height="17" rx="8.5" fill="#3fb950"/><text x="465.2" y="199.2" text-anchor="middle" font-size="10.5" font-weight="700" fill="#0d1117">RUN</text>
+<rect x="545.2" y="271" width="38" height="17" rx="8.5" fill="#f85149"/><text x="564.2" y="283.2" text-anchor="middle" font-size="10.5" font-weight="700" fill="#ffffff">HARD</text>
+<line x1="594.2" y1="238" x2="626.8" y2="238" stroke="#9da7b3" stroke-width="1.6" marker-end="url(#arrow)"/>
+<text x="705.8" y="125" text-anchor="middle" font-size="12" fill="#9da7b3">only with the factory:</text>
+<text x="705.8" y="140" text-anchor="middle" font-size="12" fill="#9da7b3">upgrades packages first,</text>
+<text x="705.8" y="155" text-anchor="middle" font-size="12" fill="#9da7b3">then scans the change of</text>
+<text x="705.8" y="170" text-anchor="middle" font-size="12" fill="#9da7b3">each agent</text>
+<rect x="630.8" y="196" width="150" height="84" rx="12" fill="#161b22" stroke="#3d444d" stroke-width="1.4" stroke-dasharray="6 4"/>
+<text x="705.8" y="234" text-anchor="middle" font-size="16" font-weight="700" fill="#e6edf3">Factory run</text>
+<text x="705.8" y="252" text-anchor="middle" font-size="12" fill="#9da7b3">fix first, then scan</text>
+<rect x="638.8" y="187" width="32" height="17" rx="8.5" fill="#3fb950"/><text x="654.8" y="199.2" text-anchor="middle" font-size="10.5" font-weight="700" fill="#0d1117">RUN</text>
+<rect x="675.8" y="187" width="25" height="17" rx="8.5" fill="#58a6ff"/><text x="688.3" y="199.2" text-anchor="middle" font-size="10.5" font-weight="700" fill="#0d1117">AI</text>
+<line x1="783.8" y1="238" x2="816.4" y2="238" stroke="#9da7b3" stroke-width="1.6" marker-end="url(#arrow)"/>
+<text x="895.4" y="125" text-anchor="middle" font-size="12" fill="#9da7b3">red for a new serious</text>
+<text x="895.4" y="140" text-anchor="middle" font-size="12" fill="#9da7b3">problem. It stops the merge</text>
+<text x="895.4" y="155" text-anchor="middle" font-size="12" fill="#9da7b3">when you make it a required</text>
+<text x="895.4" y="170" text-anchor="middle" font-size="12" fill="#9da7b3">check</text>
+<rect x="820.4" y="196" width="150" height="84" rx="12" fill="#161b22" stroke="#f85149" stroke-width="2" stroke-dasharray="6 4"/>
+<text x="895.4" y="234" text-anchor="middle" font-size="16" font-weight="700" fill="#e6edf3">Pull request</text>
+<text x="895.4" y="252" text-anchor="middle" font-size="12" fill="#9da7b3">GitHub</text>
+<rect x="828.4" y="187" width="32" height="17" rx="8.5" fill="#3fb950"/><text x="844.4" y="199.2" text-anchor="middle" font-size="10.5" font-weight="700" fill="#0d1117">RUN</text>
+<rect x="924.4" y="271" width="38" height="17" rx="8.5" fill="#f85149"/><text x="943.4" y="283.2" text-anchor="middle" font-size="10.5" font-weight="700" fill="#ffffff">HARD</text>
+<line x1="973.4" y1="238" x2="1006" y2="238" stroke="#9da7b3" stroke-width="1.6" marker-end="url(#arrow)"/>
+<text x="1085" y="140" text-anchor="middle" font-size="12" fill="#9da7b3">the whole project, because</text>
+<text x="1085" y="155" text-anchor="middle" font-size="12" fill="#9da7b3">new vulnerabilities become</text>
+<text x="1085" y="170" text-anchor="middle" font-size="12" fill="#9da7b3">known without a change</text>
+<rect x="1010" y="196" width="150" height="84" rx="12" fill="#161b22" stroke="#3d444d" stroke-width="1.4" stroke-dasharray="6 4"/>
+<text x="1085" y="234" text-anchor="middle" font-size="16" font-weight="700" fill="#e6edf3">Every week</text>
+<text x="1085" y="252" text-anchor="middle" font-size="12" fill="#9da7b3">GitHub</text>
+<rect x="1018" y="187" width="32" height="17" rx="8.5" fill="#3fb950"/><text x="1034" y="199.2" text-anchor="middle" font-size="10.5" font-weight="700" fill="#0d1117">RUN</text>
+
+<text x="37" y="330" font-size="15" font-weight="700" fill="#e6edf3">What the scans look for</text>
+<rect x="37" y="348" width="65" height="17" rx="8.5" fill="#f85149"/><text x="69.5" y="360.2" text-anchor="middle" font-size="10.5" font-weight="700" fill="#ffffff">PACKAGES</text>
+<text x="114" y="361" font-size="12.5" fill="#9da7b3">Known vulnerabilities and malicious packages in the lockfiles, C# included (OSV-Scanner). Names and versions go to OSV.dev, never source code.</text>
+<rect x="37" y="376" width="58" height="17" rx="8.5" fill="#f0883e"/><text x="66" y="388.2" text-anchor="middle" font-size="10.5" font-weight="700" fill="#ffffff">SECRETS</text>
+<text x="107" y="389" font-size="12.5" fill="#9da7b3">Passwords, tokens and keys in every language (Gitleaks). Old commits too, when you ask for it with --history.</text>
+<rect x="37" y="404" width="38" height="17" rx="8.5" fill="#58a6ff"/><text x="56" y="416.2" text-anchor="middle" font-size="10.5" font-weight="700" fill="#ffffff">CODE</text>
+<text x="87" y="417" font-size="12.5" fill="#9da7b3">SQL or commands built from text, eval, unsafe HTML and similar in JavaScript, TypeScript and Python (Opengrep, Bandit). Not C#.</text>
+<rect x="37" y="432" width="71" height="17" rx="8.5" fill="#a371f7"/><text x="72.5" y="444.2" text-anchor="middle" font-size="10.5" font-weight="700" fill="#ffffff">WORKFLOWS</text>
+<text x="120" y="445" font-size="12.5" fill="#9da7b3">GitHub Actions without a fixed version, with too many rights, or with outside text in a script (zizmor).</text>
+<rect x="37" y="460" width="85" height="17" rx="8.5" fill="#57606a"/><text x="79.5" y="472.2" text-anchor="middle" font-size="10.5" font-weight="700" fill="#ffffff">NOT CHECKED</text>
+<text x="134" y="473" font-size="12.5" fill="#9da7b3">What a scan could not check is named, and is never shown as clean.</text>
+<rect x="37" y="488" width="45" height="17" rx="8.5" fill="#db61a2"/><text x="59.5" y="500.2" text-anchor="middle" font-size="10.5" font-weight="700" fill="#ffffff">LIMIT</text>
+<text x="94" y="501" font-size="12.5" fill="#9da7b3">Scans know common mistakes only. They do not see, for example, that one user can open the data of another. Ask for the deeper review.</text>
+<rect x="37" y="564" width="32" height="17" rx="8.5" fill="#e3b341"/><text x="53" y="576.2" text-anchor="middle" font-size="10.5" font-weight="700" fill="#0d1117">YOU</text>
+<text x="79" y="577" font-size="12.5" fill="#9da7b3">a person decides or acts: approves, asks, pushes, merges</text>
+<rect x="597" y="564" width="25" height="17" rx="8.5" fill="#58a6ff"/><text x="609.5" y="576.2" text-anchor="middle" font-size="10.5" font-weight="700" fill="#0d1117">AI</text>
+<text x="632" y="577" font-size="12.5" fill="#9da7b3">the assistant, working under the rules and skills</text>
+<rect x="37" y="590" width="32" height="17" rx="8.5" fill="#3fb950"/><text x="53" y="602.2" text-anchor="middle" font-size="10.5" font-weight="700" fill="#0d1117">RUN</text>
+<text x="79" y="603" font-size="12.5" fill="#9da7b3">a script, a git hook or a CI job</text>
+<rect x="597" y="590" width="38" height="17" rx="8.5" fill="#f85149"/><text x="616" y="602.2" text-anchor="middle" font-size="10.5" font-weight="700" fill="#ffffff">HARD</text>
+<text x="645" y="603" font-size="12.5" fill="#9da7b3">something blocks (only where the hook or tool is installed)</text>
+<rect x="37" y="616" width="34" height="17" rx="6" fill="none" stroke="#9da7b3" stroke-width="1.4" stroke-dasharray="4 3"/>
+<text x="81" y="629" font-size="12.5" fill="#9da7b3">dashed box: happens only in some cases (the note says when)</text>
+<text x="37" y="656" font-size="12.5" fill="#9da7b3">A clean result does not prove that a project is safe.</text>
+</svg>

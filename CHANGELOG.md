@@ -22,6 +22,7 @@ On in a new setup, each with its own switch. A scan that could not run says NOT 
 - **A check of the whole project at any time** (`skill.security-check`): `/wk-security-check` runs every installed scan, explains
   the findings with the most urgent first and fixes what you approve on a branch of its own. It works on an existing repository,
   without the factory. `node scripts/security-check.mjs` gives the same report without an assistant. [#127]
+  [Step by step](docs/security.md#check-an-existing-project-step-by-step), with new charts of where each check runs. [#128]
 - **Package fixes** (`check.security-fix`): `node scripts/security-fix.mjs` upgrades packages with a known high or critical
   vulnerability, in a commit of its own. An upgrade that breaks your checks is undone. It works without the factory [#127]; a
   new factory run starts with it, and `factory.security` sets that to `fix`, `report` or `off`. [#115, #116]

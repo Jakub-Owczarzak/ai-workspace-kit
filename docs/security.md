@@ -1,5 +1,53 @@
 # Security checks
 
+- [Check an existing project, step by step](#check-an-existing-project-step-by-step)
+- [What there is, and where it runs](#what-there-is-and-where-it-runs)
+- [Turn them on in an existing project](#turn-them-on-in-an-existing-project)
+- [On GitHub](#on-github) · [Apps with a chat or an agent](#apps-with-a-chat-or-an-agent) · [Accept a finding](#accept-a-finding)
+
+![Where the security checks run: any time when you ask, while the assistant writes, before a commit, in a factory run, on every pull request and every week on GitHub](diagrams/flow-security.svg)
+
+## Check an existing project, step by step
+
+You can do this at any time, for example before you start to build in a project that already exists. You need the kit, git and
+Node, but no factory and no plan.
+
+1. **Install the checks.** A new setup has them on. When the project had the kit before 0.7.0,
+   [turn them on](#turn-them-on-in-an-existing-project). Then commit the kit's files.
+2. **Ask your assistant**, in your own words or with the command:
+
+   > /wk-security-check Check the whole repository, the old commits too.
+
+3. **Read the list.** The most urgent finding is first, with the place and what could happen. Nothing has been changed yet.
+4. **Say what to fix**: "fix all", or name them. The assistant works on a separate branch (`security/upgrade-<date>` or
+   `security/fix-<date>`), then runs the scans and your tests again.
+5. **Do what only you can do**: revoke a leaked key where it was made, look at the branch, push and merge it.
+
+![Security check by hand: you ask, the scans check the whole project, the assistant explains the findings, you approve, it fixes on a separate branch, proves it and reports what is left](diagrams/flow-security-check.svg)
+
+**Without an assistant** the same checks run in a terminal, in the top folder of the project:
+
+| Command | What it does |
+|---|---|
+| `node scripts/security-check.mjs` | every installed scan on the whole project, one report. `--history` adds the old commits, `--json` gives data |
+| `node scripts/security-fix.mjs --dry-run` | shows which packages can be upgraded safely; without `--dry-run` it does it, on a branch |
+| `node scripts/security-scan.mjs` | packages only, with those of low and medium severity |
+| `node scripts/security-secrets.mjs --all` | secrets only; `--history` for the old commits |
+| `node scripts/security-code.mjs --all` | dangerous code and workflows only |
+
+`security-check.mjs` ends with exit code 0 when everything was checked and nothing was found, 1 when something was found, and
+2 when nothing was found but not everything could be checked.
+
+- **The package fix** handles npm, pnpm and uv. It never takes a major version or one younger than 3 days, and needs a check of
+  yours that passes (lint, types, tests or build), because that is what proves the upgrade. When one breaks, it undoes everything.
+  For other package managers the scan names the version to take.
+- **A deeper review** is offered at the end: the assistant reads the code for what no scan sees, such as a page that does not
+  check who asks. It runs only when you ask, and uses far more tokens.
+- **Tested** with Claude Code on a small JavaScript project with planted problems. The skill was not run in other AI tools, and
+  the deeper review was not measured.
+
+## What there is, and where it runs
+
 Each one is an option with its own switch. A new setup preselects those marked "on"; `config` changes them later.
 
 | Option | What it does | Where it runs | New setup |

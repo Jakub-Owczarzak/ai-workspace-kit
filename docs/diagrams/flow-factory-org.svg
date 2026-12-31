@@ -1,7 +1,7 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 620" width="1200" height="620" role="img" aria-label="Factory in the org profile: required review record, a yes from a person before any push, and fewer CI fix attempts; nothing is merged" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, Helvetica, Arial, sans-serif">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 730" width="1200" height="730" role="img" aria-label="Factory in the org profile: required review record, a yes from a person before any push, and fewer CI fix attempts; nothing is merged" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, Helvetica, Arial, sans-serif">
 <title>Factory in the org profile: required review record, a yes from a person before any push, and fewer CI fix attempts; nothing is merged</title>
 <defs><marker id="arrow" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#9da7b3"/></marker><marker id="arrow-entry" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#e3b341"/></marker><marker id="arrow-fail" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#f0883e"/></marker><marker id="arrow-changes" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#58a6ff"/></marker><marker id="arrow-ci" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#f85149"/></marker></defs>
-<rect x="1" y="1" width="1198" height="618" rx="16" fill="#0d1117" stroke="#3d444d" stroke-width="2"/>
+<rect x="1" y="1" width="1198" height="728" rx="16" fill="#0d1117" stroke="#3d444d" stroke-width="2"/>
 <text x="37" y="48" font-size="24" font-weight="700" fill="#e6edf3">Factory on org: a record and a yes before anything is pushed</text>
 <text x="37" y="72" font-size="14" fill="#9da7b3">Team, plus a required review record for the exact contents and a person who says yes before each push.</text>
 <line x1="12" y1="238" x2="58" y2="238" stroke="#e3b341" stroke-width="1.8" marker-end="url(#arrow-entry)"/>
@@ -102,15 +102,21 @@
 <text x="284.2857142857143" y="389" font-size="12.5" fill="#58a6ff">CHANGES: a builder fixes every blocking finding, then a reviewer reads it again (3 rounds at most)</text>
 <path d="M 1102 282 V 420 H 226.28571428571428 V 284" fill="none" stroke="#f85149" stroke-width="2" stroke-linejoin="round" marker-end="url(#arrow-ci)"/>
 <text x="284.2857142857143" y="437" font-size="12.5" fill="#f85149">RED CI: the log goes to a builder, then fix, review, push. At the cap: stop and write a report</text>
-<rect x="37" y="484" width="32" height="17" rx="8.5" fill="#e3b341"/><text x="53" y="496.2" text-anchor="middle" font-size="10.5" font-weight="700" fill="#0d1117">YOU</text>
-<text x="79" y="497" font-size="12.5" fill="#9da7b3">a person decides or acts: approves, asks, pushes, merges</text>
-<rect x="597" y="484" width="25" height="17" rx="8.5" fill="#58a6ff"/><text x="609.5" y="496.2" text-anchor="middle" font-size="10.5" font-weight="700" fill="#0d1117">AI</text>
-<text x="632" y="497" font-size="12.5" fill="#9da7b3">the assistant, working under the rules and skills</text>
-<rect x="37" y="510" width="32" height="17" rx="8.5" fill="#3fb950"/><text x="53" y="522.2" text-anchor="middle" font-size="10.5" font-weight="700" fill="#0d1117">RUN</text>
-<text x="79" y="523" font-size="12.5" fill="#9da7b3">a script, a git hook or a CI job</text>
-<rect x="597" y="510" width="38" height="17" rx="8.5" fill="#f85149"/><text x="616" y="522.2" text-anchor="middle" font-size="10.5" font-weight="700" fill="#ffffff">HARD</text>
-<text x="645" y="523" font-size="12.5" fill="#9da7b3">something blocks (only where the hook or tool is installed)</text>
-<rect x="37" y="536" width="34" height="17" rx="6" fill="none" stroke="#9da7b3" stroke-width="1.4" stroke-dasharray="4 3"/>
-<text x="81" y="549" font-size="12.5" fill="#9da7b3">dashed box: happens only in some cases (the note says when)</text>
-<text x="37" y="576" font-size="12.5" fill="#9da7b3">The factory never merges, deploys or force-pushes. A person merges the pull requests, bottom layer first. It is off until you set factory.mode.</text>
+<text x="37" y="490" font-size="15" font-weight="700" fill="#e6edf3">Security in a run (each scan that is installed)</text>
+<rect x="37" y="508" width="45" height="17" rx="8.5" fill="#f85149"/><text x="59.5" y="520.2" text-anchor="middle" font-size="10.5" font-weight="700" fill="#ffffff">FIRST</text>
+<text x="94" y="521" font-size="12.5" fill="#9da7b3">A new run upgrades packages with a known high or critical vulnerability on a branch of its own, and undoes it when a check breaks</text>
+<text x="94" y="537" font-size="12.5" fill="#9da7b3">(factory.security).</text>
+<rect x="37" y="552" width="85" height="17" rx="8.5" fill="#f0883e"/><text x="79.5" y="564.2" text-anchor="middle" font-size="10.5" font-weight="700" fill="#ffffff">EACH CHANGE</text>
+<text x="134" y="565" font-size="12.5" fill="#9da7b3">A new password, token or key, a vulnerable new package or dangerous code goes back to an agent. A malicious package stops the run.</text>
+<rect x="37" y="594" width="32" height="17" rx="8.5" fill="#e3b341"/><text x="53" y="606.2" text-anchor="middle" font-size="10.5" font-weight="700" fill="#0d1117">YOU</text>
+<text x="79" y="607" font-size="12.5" fill="#9da7b3">a person decides or acts: approves, asks, pushes, merges</text>
+<rect x="597" y="594" width="25" height="17" rx="8.5" fill="#58a6ff"/><text x="609.5" y="606.2" text-anchor="middle" font-size="10.5" font-weight="700" fill="#0d1117">AI</text>
+<text x="632" y="607" font-size="12.5" fill="#9da7b3">the assistant, working under the rules and skills</text>
+<rect x="37" y="620" width="32" height="17" rx="8.5" fill="#3fb950"/><text x="53" y="632.2" text-anchor="middle" font-size="10.5" font-weight="700" fill="#0d1117">RUN</text>
+<text x="79" y="633" font-size="12.5" fill="#9da7b3">a script, a git hook or a CI job</text>
+<rect x="597" y="620" width="38" height="17" rx="8.5" fill="#f85149"/><text x="616" y="632.2" text-anchor="middle" font-size="10.5" font-weight="700" fill="#ffffff">HARD</text>
+<text x="645" y="633" font-size="12.5" fill="#9da7b3">something blocks (only where the hook or tool is installed)</text>
+<rect x="37" y="646" width="34" height="17" rx="6" fill="none" stroke="#9da7b3" stroke-width="1.4" stroke-dasharray="4 3"/>
+<text x="81" y="659" font-size="12.5" fill="#9da7b3">dashed box: happens only in some cases (the note says when)</text>
+<text x="37" y="686" font-size="12.5" fill="#9da7b3">The factory never merges, deploys or force-pushes. A person merges the pull requests, bottom layer first. It is off until you set factory.mode.</text>
 </svg>
