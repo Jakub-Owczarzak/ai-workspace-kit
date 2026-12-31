@@ -22,13 +22,17 @@ What the `reviewer` subagent checks before a commit, in this order. The reviewer
 (each new file has its home; the map in `AGENTS.md` is updated), docs fresh (`AGENTS.md` matches the change),
 verification (nothing is called "tested" that was only read).
 
-**5. Project-specific checks** (edit this list)
+**5. Is it secure?** Outside input is validated before a query, shell, path or page; the server checks access for each
+record; no secrets in code, logs or the client; new packages are real and locked; no protection was weakened. The
+`reviewer` file has the full list.
+
+**6. Project-specific checks** (edit this list)
 - <for example: no literal user-facing text in components; colors only from the theme>
 - <for example: every database change has a migration>
 
 **Blocking or not**
 - **Blocking:** wrong behaviour, a failing check, a missing test for new logic, a violated non-goal, data loss,
-  a security problem, or a wrong statement in the docs.
+  a security problem somebody could abuse (say who, how and what they gain), or a wrong statement in the docs.
 - **Not blocking:** naming and structure improvements, optional cleanups, style the linter does not enforce.
   Report them, ranked after the blocking ones.
 

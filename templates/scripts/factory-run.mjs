@@ -778,6 +778,28 @@ const conventionsBlock = ({ sections, unread }, role) => [
   ...(unread.length ? [`These files exist and may hold more rules about the code; look there before you decide where a new file goes: ${unread.join(', ')}.`, ''] : []),
 ];
 
+const INSTRUCTION_FILES = ['AGENTS.md', 'CLAUDE.md', join('.claude', 'CLAUDE.md')];
+const SECURITY_RULE_FILE = join('.claude', 'workspace-kit', 'rules', 'security.md');
+
+/**
+ * The security rule as the project's instruction file holds it, or null when the rule is not installed. A project may
+ * also import the rule from the kit folder instead of holding its text.
+ */
+export function securityRule(root) {
+  for (const file of INSTRUCTION_FILES) {
+    if (!existsSync(join(root, file))) continue;
+    const text = readFileSync(join(root, file), 'utf8').replaceAll('\r\n', '\n');
+    const written = text.match(/^# Rule: security\n([\s\S]*?)(?=^# |^<!-- workspace-kit:end |(?![\s\S]))/m);
+    if (written) return written[1].trim();
+    if (text.includes('@.claude/workspace-kit/rules/security.md') && existsSync(join(root, SECURITY_RULE_FILE))) {
+      return readFileSync(join(root, SECURITY_RULE_FILE), 'utf8').replace(/^# .*\r?\n/, '').trim();
+    }
+  }
+  return null;
+}
+
+const securityBlock = (rule) => (rule ? ['## Security rule', '', 'The code you write must keep to this.', '', rule, ''] : []);
+
 /** The platform an e2e output says is missing, or null. */
 export function missingPlatform(output) {
   for (const [pattern, name] of PLATFORM_MISSING) if (pattern.test(String(output ?? ''))) return name;
@@ -2992,6 +3014,8 @@ async function run({ root, env, out, pushApproved, sourcesOnly = false, ghComman
         // The numbers the script saved from the design tool: the one place a worker takes a design's numbers from.
         ...(role !== 'writer' && savedSources ? ['## Exact design values (saved from the design tool before the run)', '', savedSources, ''] : []),
         ...(role === 'writer' || role === 'sources' ? [] : conventionsBlock(projectConventions(root), role)),
+        // A clean start loads no instruction file, so the rule would not reach the workers that write the code.
+        ...(changesCode ? securityBlock(securityRule(root)) : []),
         // The Intent Anchor first: the goal, constraints and anything that holds for every bucket (a design source, a file key).
         // Without it a worker knows only its own bucket and has to ask for what the plan already says.
         '## The plan for this bucket',

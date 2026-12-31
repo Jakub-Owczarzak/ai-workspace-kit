@@ -192,6 +192,7 @@
     "rule.commit-gate",
     "rule.verification",
     "rule.test-discipline",
+    "rule.security",
     "rule.skill-routing",
     "rule.ui-markup",
     "rule.expo-docs-first",
