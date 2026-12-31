@@ -1805,12 +1805,24 @@ export function noteStarted(table, rootPid, seen, since) {
   }
 }
 
-/** Ends the noted processes that are still there; returns their names. */
-function endStarted(table, seen) {
+/** The program that runs under a process id now, spelled as in processTable; null when there is none or it cannot be asked. */
+function programOf(pid) {
+  const [program, args] = process.platform === 'win32' ? ['tasklist', ['/FI', `PID eq ${pid}`, '/FO', 'CSV', '/NH']] : ['ps', ['-p', String(pid), '-o', 'comm=']];
+  const output = String(spawnSync(program, args, { encoding: 'utf8', windowsHide: true, timeout: 10000 }).stdout ?? '').trim();
+  return process.platform === 'win32' ? (/^"([^"]+)"/.exec(output)?.[1] ?? null) : output || null;
+}
+
+/**
+ * Ends the noted processes that are still there; returns their names. `table` is null when the processes could not be listed.
+ * A process id is used again after its owner ended: the start time tells them apart, or the program when the list lacks the process.
+ */
+export function endStarted(table, seen) {
+  const listed = new Map((table ?? []).map((item) => [item.pid, item]));
   const ended = [];
-  for (const item of table) {
-    if (seen.get(item.pid)?.born !== item.born) continue;
+  for (const item of seen.values()) {
+    const now = listed.get(item.pid);
     try {
+      if (now ? now.born !== item.born : !process.kill(item.pid, 0) || programOf(item.pid) !== item.name) continue;
       process.kill(item.pid, 'SIGKILL');
       if (!/^conhost/i.test(item.name)) ended.push(item.name);
     } catch {
@@ -1851,7 +1863,7 @@ function runWorker({ root, args, worker, timeoutSeconds, env = {}, maxOutputChar
         const table = await processTable();
         unlisted = table === null;
         noteStarted(table ?? [], child.pid, seen, started);
-        ended = endStarted(table ?? [], seen);
+        ended = endStarted(table, seen);
         // Outside Windows an orphan loses its parent link, but stays in the worker's process group.
         if (leftOpen && process.platform !== 'win32') killTree(child.pid);
       }
@@ -1936,8 +1948,8 @@ function runWorker({ root, args, worker, timeoutSeconds, env = {}, maxOutputChar
       noteStarted((await processTable()) ?? [], child.pid, seen, started);
       looking = false;
       if (!settled && done?.() && Date.now() - lastOutput >= quietSeconds * 1000) {
-        const table = (await processTable()) ?? [];
-        noteStarted(table, child.pid, seen, started);
+        const table = await processTable();
+        noteStarted(table ?? [], child.pid, seen, started);
         killTree(child.pid);
         endStarted(table, seen);
         letGo();
@@ -3100,7 +3112,7 @@ async function run({ root, env, out, pushApproved, sourcesOnly = false, ghComman
         clearInterval(stillWorking);
       }
   if (result.ended.length) out(`Bucket ${id}: ended what the ${role} worker left running: ${result.ended.join(', ')}.`);
-  if (result.unlisted) out(`Warning: the processes of this machine could not be listed, so what the ${role} worker of bucket ${id} left running was not ended.`);
+  if (result.unlisted) out(`Warning: the processes of this machine could not be listed, so something that the ${role} worker of bucket ${id} started may still be running.`);
   if (result.timedOut) for (const line of freePorts(orchestrator.ports ?? [], workerStarted)) out(line);
       const logFile = join(root, FACTORY_DIR, 'logs', `${String(id).replace(/[^\w.-]+/g, '-')}-${role}-${number}.log`);
       mkdirSync(dirname(logFile), { recursive: true });
