@@ -44,7 +44,7 @@
       "group": "quality",
       "title": "Dependency security scan",
       "what": "Finds packages with known vulnerabilities and known malicious packages in the project's lockfiles.",
-      "impact": "Installs the scan scripts; you start the scan yourself. The first run downloads OSV-Scanner to a cache folder in your home. Package names and versions are sent to OSV.dev unless you use --offline.",
+      "impact": "Installs the scan scripts; you start the scan yourself, and a factory run checks the packages an agent adds. The first run downloads OSV-Scanner to a cache folder in your home. Package names and versions are sent to OSV.dev unless you use --offline.",
       "options": ["check.security-scan"],
       "controls": {}
     },
@@ -70,9 +70,18 @@
       "id": "code-scan",
       "group": "quality",
       "title": "Dangerous code scan",
-      "what": "Finds dangerous JavaScript, TypeScript and Python code that an agent writes during a factory run.",
-      "impact": "Installs the scan scripts. A new finding goes back to an agent once, then to the reviewer. The first run downloads Opengrep (42 to 160 MB) to a cache folder in your home; Python needs uv. No source code is sent anywhere.",
+      "what": "Finds dangerous JavaScript, TypeScript, Python and GitHub workflow code that an agent writes during a factory run.",
+      "impact": "Installs the scan scripts. A new finding goes back to an agent once, then to the reviewer. The first run downloads Opengrep (42 to 160 MB) to a cache folder in your home; Python and workflows need uv. No source code is sent anywhere.",
       "options": ["check.code-scan"],
+      "controls": {}
+    },
+    {
+      "id": "security-workflow",
+      "group": "quality",
+      "title": "Security checks on GitHub",
+      "what": "Runs the installed security scans on every pull request and every week, and fails a pull request that adds a serious problem.",
+      "impact": "Installs one workflow with read-only rights. It uses GitHub machine time, which counts for private repositories. Mark it as a required check to make it stop a merge.",
+      "options": ["workflow.security"],
       "controls": {}
     },
     {

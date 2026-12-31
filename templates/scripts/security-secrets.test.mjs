@@ -63,6 +63,16 @@ test('a new secret is found with its place, and is never repeated anywhere in th
   assert.doesNotMatch(JSON.stringify(result), /KEY_/);
 });
 
+test("the checksums in the kit's own manifest are no secrets; anything else in it is", async () => {
+  const app = project({ 'a.ts': 'x' });
+  const manifest = '.claude/workspace-kit/manifest.json';
+  const report = (File, Secret) => ({ File, StartLine: 1, RuleID: 'generic-api-key', Secret });
+  app.write(manifest, 'x');
+  const found = [report(manifest, 'ab'.repeat(32)), report(manifest, 'other'), report('src/manifest.json', 'ab'.repeat(32))];
+  const run = (_, args, cwd) => ({ status: 9, stdout: JSON.stringify(cwd.endsWith('now') ? found : []), stderr: '' });
+  assert.deepEqual((await app.check({ run })).findings.map(({ file }) => file).sort(), [manifest, 'src/manifest.json']);
+});
+
 test('a secret that is already committed blocks nothing, also after its file is renamed', async () => {
   const app = project({ 'a.ts': 'KEY_old' });
   app.git('mv', 'a.ts', 'b.ts');

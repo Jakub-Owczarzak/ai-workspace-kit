@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Looks for dangerous code that uncommitted work adds: Opengrep with the kit's own rules for JavaScript and TypeScript,
-// Bandit (through uv) for Python. Code that is already in the last commit does not count, and test files are left out.
+// Bandit (through uv) for Python, zizmor (through uv) for GitHub workflows. Code that is already in the last commit does not count, and test files are left out.
 // A finding is a reason to look, not proof.
 //
 // Usage: node scripts/security-code.mjs              every uncommitted change
@@ -11,7 +11,7 @@
 // Exit code: 0 nothing new, or it could not be checked (the text says so), or --all; 1 a new finding.
 //
 // The scanners see copies in a temporary folder that hold source files only, so no settings or ignore file of the project
-// reaches them, and nosemgrep and nosec comments are not honoured: a change cannot hide its own finding.
+// reaches them, and nosemgrep, nosec and zizmor comments are not honoured: a change cannot hide its own finding.
 import { spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -23,8 +23,9 @@ import { allFiles, changedFiles, copyFromDisk, exportFromCommit, hasCommit, plac
 import { ensureTool, TOOLS } from './security-tools.mjs';
 
 const BANDIT = 'bandit==1.9.4';
-// Bandit brings other packages; none of them may be newer than this day.
-const BANDIT_PACKAGES_UNTIL = '2026-12-20';
+const ZIZMOR = 'zizmor==1.33.1';
+// Neither they nor the packages they bring may be newer than this day.
+const PACKAGES_UNTIL = '2026-12-20';
 const SCAN_TIMEOUT_MS = 10 * 60 * 1000;
 const DOWNLOAD_TIMEOUT_MS = 15 * 60 * 1000;
 const MOST_LINES = 50;
@@ -33,6 +34,7 @@ const ASKED_FILE = '.claude/factory/code-asked.json';
 const SCRIPT = /^\.([cm]?[jt]s|[jt]sx)$/;
 const PYTHON = /^\.pyw?$/;
 const NO_SCANNER = { '.cs': 'C#', '.go': 'Go', '.java': 'Java', '.kt': 'Kotlin', '.rb': 'Ruby', '.php': 'PHP', '.rs': 'Rust', '.swift': 'Swift', '.dart': 'Dart', '.c': 'C', '.cpp': 'C++', '.vue': 'Vue', '.svelte': 'Svelte' };
+const WORKFLOW = /^\.github\/workflows\/[^/]+\.ya?ml$|(^|\/)action\.ya?ml$/;
 const TEST_FILE = /(^|\/)(tests?|__tests__|__mocks__|e2e)\/|\.(test|spec)\.[a-z]+$|(^|\/)(test_[^/]*|[^/]*_test|conftest)\.py$/i;
 
 const slashes = (path) => path.replaceAll('\\', '/').replace(/^\.\//, '');
@@ -64,14 +66,35 @@ function runOpengrep(program, folder, files, run) {
   };
 }
 
-function runBandit(folder, run) {
-  const args = ['--exclude-newer', BANDIT_PACKAGES_UNTIL, BANDIT, '-r', '.', '-q', '-f', 'json', '--ignore-nosec', '--severity-level', 'medium', '--confidence-level', 'medium'];
+function runUvx(name, args, folder, run) {
   const result = run('uvx', args, folder);
-  if (result.error?.code === 'ENOENT') throw new Error('uv is not installed, and Bandit runs through it (https://docs.astral.sh/uv/)');
-  const report = parseReport('Bandit', result, [0, 1]);
+  if (result.error?.code === 'ENOENT') throw new Error(`uv is not installed, and ${name} runs through it (https://docs.astral.sh/uv/)`);
+  return result;
+}
+
+function runBandit(folder, run) {
+  const args = ['--exclude-newer', PACKAGES_UNTIL, BANDIT, '-r', '.', '-q', '-f', 'json', '--ignore-nosec', '--severity-level', 'medium', '--confidence-level', 'medium'];
+  const report = parseReport('Bandit', runUvx('Bandit', args, folder, run), [0, 1]);
   return {
     findings: report.results.map((found) => ({ file: slashes(found.filename), line: found.line_number, end: found.line_range?.at(-1) ?? found.line_number, rule: `${found.test_id} ${found.test_name}`, message: found.issue_text.split('\n')[0] })),
     notChecked: report.errors.map(({ filename, reason }) => ({ path: slashes(filename), reason })),
+  };
+}
+
+/** Only high-severity findings that zizmor is reasonably sure of. It looks at the files alone and asks GitHub nothing. */
+function runZizmor(folder, files, run) {
+  const args = ['--exclude-newer', PACKAGES_UNTIL, ZIZMOR, '--offline', '--no-config', '--no-ignores', '--no-exit-codes', '--color=never', '--min-severity=high', '--min-confidence=medium', '--format=json', '.'];
+  const result = runUvx('zizmor', args, folder, run);
+  // It leaves out a file it cannot read, and says so only in its log.
+  const completed = new Set([...String(result.stderr).matchAll(/completed (.+)/g)].map(([, path]) => slashes(path.trim())));
+  const notChecked = files.filter((path) => !completed.has(path)).map((path) => ({ path, reason: 'zizmor could not read it as a workflow or action' }));
+  if (notChecked.length === files.length) return { findings: [], notChecked };
+  return {
+    findings: parseReport('zizmor', result, [0]).map((found) => {
+      const { symbolic, concrete } = found.locations.find((location) => location.symbolic.kind === 'Primary') ?? found.locations[0];
+      return { file: slashes(symbolic.key.Local.verbatim_path), line: concrete.location.start_point.row + 1, end: concrete.location.end_point.row + 1, rule: found.ident, message: `${found.desc}: ${symbolic.annotation}` };
+    }),
+    notChecked,
   };
 }
 
@@ -118,7 +141,7 @@ const askKey = ({ file, rule }) => `${file}|${rule}`;
 /**
  * `mode` is changes or all. `skip` lists files (paths from `root`) that were uncommitted before the work began. `asked` is what this
  * function returned as `asked` before: those findings no longer fail the check and are listed in `open`.
- * Returns { kind: ok or fix, exitCode, findings, open, asked, notChecked, text }.
+ * Returns { kind: ok or fix, exitCode, findings, open, asked, notChecked, text }. What concerns a workflow has `workflow: true`.
  */
 export async function checkNewCode({ root, mode = 'changes', skip = [], asked = [], getScanner = () => ensureTool(TOOLS.opengrep, { timeoutMs: DOWNLOAD_TIMEOUT_MS }), run = runProgram }) {
   const { top, prefix } = placeInRepository(root);
@@ -130,7 +153,7 @@ export async function checkNewCode({ root, mode = 'changes', skip = [], asked = 
   const found = [];
   const folder = mkdtempSync(join(tmpdir(), 'wk-code-'));
 
-  const scan = async (name, paths, scanCopies) => {
+  const scan = async (name, paths, scanCopies, mark = {}) => {
     if (paths.length === 0) return;
     try {
       const run = async (place, fill) => {
@@ -142,20 +165,22 @@ export async function checkNewCode({ root, mode = 'changes', skip = [], asked = 
         return { findings: result.findings.map((finding) => ({ ...finding, code: code(finding) })).sort(inOrder), notChecked: [...unreadable, ...result.notChecked] };
       };
       const now = await run('now', (copies) => copyFromDisk(top, paths, copies));
-      notChecked.push(...now.notChecked);
+      notChecked.push(...now.notChecked.map((entry) => ({ ...entry, ...mark })));
       const before = [];
       if (now.findings.length > 0 && mode !== 'all' && hasCommit(top)) {
         before.push(...(await run('before', (copies) => exportFromCommit(top, 'HEAD', paths, copies, join(folder, name, 'index')))).findings);
       }
-      found.push(...onlyNew(now.findings, before));
+      found.push(...onlyNew(now.findings, before).map((finding) => ({ ...finding, ...mark })));
     } catch (error) {
-      notChecked.push({ path: `${paths.length} ${name} file${paths.length === 1 ? '' : 's'}`, reason: error.message });
+      notChecked.push({ path: `${paths.length} ${name} file${paths.length === 1 ? '' : 's'}`, reason: error.message, ...mark });
     }
   };
 
   try {
     await scan('JavaScript or TypeScript', ofKind(SCRIPT), async (copies) => runOpengrep(await getScanner(), copies, copiedFiles(copies), run));
     await scan('Python', ofKind(PYTHON), async (copies) => runBandit(copies, run));
+    const workflows = [...new Set(listed)].filter((path) => WORKFLOW.test(path));
+    await scan('GitHub workflow', workflows, async (copies) => runZizmor(copies, copiedFiles(copies), run), { workflow: true });
   } finally {
     rmSync(folder, { recursive: true, force: true });
   }

@@ -30,6 +30,9 @@ const SCAN_TIMEOUT_MS = 5 * 60 * 1000;
 const HOOK_DOWNLOAD_TIMEOUT_MS = 60 * 1000;
 const MOST_LINES = 50;
 
+/** The kit's own list of installed files has a checksum beside each name, and a name with "secret" in it makes that look like a key. */
+const isKitChecksum = ({ File, Secret }) => /(^|\/)\.claude\/workspace-kit\/manifest\.json$/.test(File.replaceAll('\\', '/')) && /^[0-9a-f]{64}$/.test(Secret);
+
 function runGitleaks(program, args, cwd) {
   return spawnSync(program, args, { cwd, encoding: 'utf8', maxBuffer: 256 * 1024 * 1024, timeout: SCAN_TIMEOUT_MS, windowsHide: true });
 }
@@ -38,7 +41,7 @@ function parseFindings({ status, stdout, stderr, error }) {
   const problem = String(stderr ?? '').trim().split(/\r?\n/).at(-1);
   if (error || (status !== 0 && status !== FOUND)) throw new Error(`Gitleaks failed: ${error?.message ?? (problem || `exit code ${status}`)}`);
   if (problem) throw new Error(`Gitleaks could not read everything: ${problem}`);
-  return JSON.parse(stdout.trim() || '[]') ?? [];
+  return (JSON.parse(stdout.trim() || '[]') ?? []).filter((finding) => !isKitChecksum(finding));
 }
 
 function textOf({ mode, findings, settings, notChecked }) {

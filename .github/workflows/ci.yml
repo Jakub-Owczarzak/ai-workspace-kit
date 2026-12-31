@@ -26,12 +26,23 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: ${{ matrix.node }}
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        if: matrix.node == 22
+        with:
+          enable-cache: false
       - name: Kit tests
         # The driver tests start hundreds of real git repositories and child processes: about four minutes on a fast machine and
         # more on a Windows runner (8 to 10 minutes for that file alone, and it grows with every fix of the factory), so the suite as a
         # whole needs far more than the 6 minutes it once had.
         timeout-minutes: 45
         run: npm test
+      # Once per operating system: the pinned scanners are downloaded, their checksums compared, and each finds what is planted.
+      - name: Real security scanners
+        if: matrix.node == 22
+        timeout-minutes: 15
+        env:
+          WK_REAL_SCANNERS: '1'
+        run: node --test templates/scripts/security-real.test.mjs templates/scripts/security-code-rules.test.mjs
       - name: Install smoke test (pack, npx init, apply, apply again)
         timeout-minutes: 5
         run: node scripts/ci-smoke.mjs

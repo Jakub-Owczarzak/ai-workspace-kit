@@ -8,6 +8,7 @@ import { afterEach, test } from 'node:test';
 
 import { checkChangedPackages } from './security-changes.mjs';
 import { scanDependencies } from './security-scan.mjs';
+import { detectStack } from './security-stack.mjs';
 
 const roots = [];
 afterEach(() => {
@@ -70,6 +71,17 @@ test('a harmless new package passes, also in a lockfile that is new', async () =
   assert.equal((await app.check()).kind, 'ok');
 });
 
+test('the first lockfile of a project is checked', async () => {
+  const app = project({ 'readme.md': 'x' });
+  app.write(LOCK, 'bad-new');
+  const result = await app.check({ scan: async ({ root, only }) => {
+    detectStack(root); // the real scan reads the folder first
+    const text = only.map((path) => (existsSync(join(root, path)) ? readFileSync(join(root, path), 'utf8') : '')).join('');
+    return { findings: text ? [{ lockfile: LOCK, package: 'bad-new', version: '1', id: 'GHSA-1', severity: 'high' }] : [], notChecked: [] };
+  } });
+  assert.equal(result.kind, 'fix');
+});
+
 test('a new malicious package outranks everything', async () => {
   const app = project({ [LOCK]: 'good' });
   app.write(LOCK, 'good bad-new evil');
@@ -101,6 +113,13 @@ test('a project in a subfolder of its repository is checked too', async () => {
   app.write('app/package-lock.json', 'bad-old bad-new');
   const result = await app.check({ root: join(app.root, 'app') });
   assert.deepEqual(result.findings.map((finding) => finding.package), ['bad-new']);
+});
+
+test('in a pull request a change to the settings is named, and does not fail', async () => {
+  const app = project({ [LOCK]: 'good' });
+  app.write('osv-scanner.toml', 'accept something');
+  const result = await app.check({ settingsBlock: false });
+  assert.deepEqual([result.kind, result.settings], ['ok', ['osv-scanner.toml']]);
 });
 
 test('files that were uncommitted before the work began are left out', async () => {
