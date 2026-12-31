@@ -43,6 +43,8 @@ something in from outside, and what can that reach?
   around a check that other code relies on.
 - **New packages:** the name is exact and the lockfile changed with it. Whether it is maintained is `unverified` for you,
   because you have no network.
+- **AI features:** follow text from a stranger through the prompt to every tool the model can call. The code, not the prompt,
+  checks access and asks the user before a risky action, and the answer cannot carry data out in a link or image.
 - **Agent permissions:** a change to agent instructions, skills, hooks, MCP settings or workflows gives no more rights than
   its job needs.
 - **Weakened protection:** a security check, access rule, certificate check or scan that was removed, loosened or ignored.

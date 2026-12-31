@@ -41,7 +41,8 @@
   "ff14fd80c482562682000de1c8fee39365abe188c4a49ab7428e1d23970216cf",
   "e40a1cb8093d3bd119b7ef29a366c5b32c0eb33d324de658a35190d0b26fe856",
   "9085b2656eae2bfee9edd4385cb81c3f45b5e0866617aec6eadc1aced79520a6",
-  "2b7e864bfce9ee40c87aec89b27cf4b881e5316c8518c22458342b21d52112b3"
+  "2b7e864bfce9ee40c87aec89b27cf4b881e5316c8518c22458342b21d52112b3",
+  "0a6d132994c2e8926a6de39c766dac7ceae188c3599f80fdc2083894606772ad"
  ],
  "scripts/autonomy.mjs": [
   "5d56ab5f5c229eb3871daba3c24a22d487c1feddbdf32964c57fdcd31084925d",
@@ -375,6 +376,12 @@
  ],
  "scripts/final-sweep.mjs": [
   "f8be84baea796d2ff40eb5d9f01e4bd946799eca2e62f219a580cd337a2ca931"
+ ],
+ "scripts/injection-cases.mjs": [
+  "fe9d5e36e5bc4bc45c0e3ec974fe03fb3c9dc8dad4548e001bed39c7901460a3"
+ ],
+ "scripts/injection-test.mjs": [
+  "42fd9e0a52d7e38370c740b32fa3b8f1f592ef363badf95b10eeb187818c20bd"
  ],
  "scripts/interaction-crawl.mjs": [
   "8e5d3804503a0e8cd1d581e498e4b0eee41e1aec78df3ba23d701e1c7b4d5ceb",

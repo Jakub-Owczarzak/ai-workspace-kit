@@ -61,6 +61,8 @@ Answer these four questions. When you cannot, ask the user.
 
 ## Agents, MCP servers and model calls
 
+When the project has such a feature, `ai-features-details.md` beside this file says more.
+
 - Give an agent or MCP server the smallest set of tools and rights that does the job, read-only where possible.
 - An agent that reads untrusted text must not also hold secrets and a way to send data out. Split those jobs.
 - Model output is untrusted input. Validate it before it reaches a query, a shell, a page or a tool.

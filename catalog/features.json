@@ -76,6 +76,15 @@
       "controls": {}
     },
     {
+      "id": "injection-test",
+      "group": "quality",
+      "title": "Prompt injection tests",
+      "what": "Tries whether text from a stranger can give orders to the project's own chat or agent.",
+      "impact": "Only for projects that use an AI model. Runs only when you start it; each question costs what your app's model costs. Needs a small connection file that you write.",
+      "options": ["check.injection-test"],
+      "controls": {}
+    },
+    {
       "id": "security-workflow",
       "group": "quality",
       "title": "Security checks on GitHub",
@@ -230,6 +239,7 @@
     "rule.verification",
     "rule.test-discipline",
     "rule.security",
+    "rule.ai-features",
     "rule.skill-routing",
     "rule.ui-markup",
     "rule.expo-docs-first",
