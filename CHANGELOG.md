@@ -3,6 +3,13 @@
 What changes for a user of the kit, per release. Numbers in brackets are pull requests. **Experimental** means
 it has run with stand-in workers or a few real runs only. Releases before 0.6.0 have no entry here.
 
+## Unreleased
+
+### Fixed
+
+- `--help` and `-h` after a command (`init --help`, `uninstall --yes --help`) show the help and change nothing. Before, the
+  command ran.
+
 ## 0.7.0 (2026-12-31)
 
 ### Upgrading

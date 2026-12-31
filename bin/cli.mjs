@@ -59,6 +59,11 @@ if (command !== 'init' && command !== 'apply' && command !== 'uninstall' && comm
   console.error(`Unknown command: ${command}\n\n${HELP}`);
   process.exit(1);
 }
+// Asking for help never changes anything, wherever it stands: `init --help`, `uninstall --yes --help`.
+if (args.includes('--help') || args.includes('-h')) {
+  console.log(HELP);
+  process.exit(0);
+}
 
 // Leaves once stdout has taken everything written so far. `process.exit()` straight after a large console.log can drop
 // the part of the output that is still queued when stdout is a pipe (seen on macOS with Node 18: `config feature list
