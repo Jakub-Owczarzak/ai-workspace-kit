@@ -3,7 +3,7 @@
 What changes for a user of the kit, per release. Numbers in brackets are pull requests. **Experimental** means
 it has run with stand-in workers or a few real runs only. Releases before 0.6.0 have no entry here.
 
-## 0.7.0 (not released yet)
+## 0.7.0 (2026-12-31)
 
 ### Upgrading
 
@@ -14,7 +14,7 @@ it has run with stand-in workers or a few real runs only. Releases before 0.6.0 
 
 ### Added: security checks
 
-On in a new setup, each with its own switch. A scan that could not run says NOT CHECKED, never "clean".
+On in a new setup, each with its own switch. A scan that could not run says NOT CHECKED, never "clean". [#123]
 
 - **A rule for safe code** (`rule.security`) with examples for JavaScript, Python and C#. The reviewer now follows outside
   input through the change and looks at access, secrets, architecture and weakened protections. [#114]
@@ -26,7 +26,7 @@ On in a new setup, each with its own switch. A scan that could not run says NOT 
 - **Secrets** (`check.secret-scan`): a new password, token or key blocks the commit, and is found during a run. [#118]
 - **Dangerous code** (`check.code-scan`) in JavaScript, TypeScript, Python and GitHub workflows: a finding goes back to an
   agent once, then to the reviewer. Python and workflows need uv. [#119, #120]
-- **Proof that the checks ran**: the factory's run log and the evidence of each bucket name the checks that found nothing.
+- **Proof that the checks ran**: the factory's run log and the evidence of each bucket name the checks that found nothing. [#124]
 - **Checks on GitHub** (`workflow.security`): every pull request and every week, with read-only rights and no paid plan. [#120]
 - **Apps with a chat or an agent** (`rule.ai-features`, `check.injection-test`, off unless the project uses AI): a guide, and
   ten harmless prompt injection tests that run only when you start them. [#121]
