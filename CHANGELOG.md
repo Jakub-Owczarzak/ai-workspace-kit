@@ -36,6 +36,10 @@ On in a new setup, each with its own switch. A scan that could not run says NOT 
 - **Apps with a chat or an agent** (`rule.ai-features`, `check.injection-test`, off unless the project uses AI): a guide, and
   ten harmless prompt injection tests that run only when you start them. [#121]
 
+### Fixed
+
+- **What a factory worker leaves running** is ended also when the computer cannot list its processes in time. [#129]
+
 ### Changed
 
 - `apply` names a new option together with the new options it needs, and says when an option fits only some projects.

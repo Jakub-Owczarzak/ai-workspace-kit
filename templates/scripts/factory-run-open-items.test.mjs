@@ -1,10 +1,11 @@
 // The open items of the test runs: process listing, usage-limit wait, repeated failures, the supervisor and duplicate items.
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { ENV, makeProject } from '../../test-support/factory-run-fixtures.mjs';
-import { failureFingerprint, isOwnersStop, processTable, supervisorPrompt, usageWait } from './factory-run.mjs';
+import { endStarted, failureFingerprint, isOwnersStop, processTable, supervisorPrompt, usageWait } from './factory-run.mjs';
 import { updateLedger } from './factory-ledger.mjs';
 import { usageLimitStop } from './autonomy.mjs';
 
@@ -17,6 +18,39 @@ describe('listing the processes', () => {
     assert.equal((await processTable(once)).length, 1);
     assert.equal(calls, 2);
     assert.equal(await processTable((program, args, options, done) => done(new Error('timed out'), '')), null);
+  });
+});
+
+describe('ending what a worker left running', () => {
+  /** Runs `check` with a real process, as { pid, parent, born, name } of the process list, and a way to ask whether it ended. */
+  const withProcess = async (check) => {
+    const child = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)'], { stdio: 'ignore' });
+    const ended = new Promise((resolve) => child.on('exit', () => resolve(true)));
+    const endedSoon = (ms) => Promise.race([ended, new Promise((resolve) => setTimeout(() => resolve(false), ms))]);
+    try {
+      const item = (await processTable()).find(({ pid }) => pid === child.pid);
+      await check(item, endedSoon);
+    } finally {
+      child.kill('SIGKILL');
+    }
+  };
+  const seenAs = (item) => new Map([[item.pid, item]]);
+
+  it('ends a noted process also when the processes cannot be listed, or the list misses it', async () => {
+    for (const table of [null, []]) {
+      await withProcess(async (item, endedSoon) => {
+        assert.deepEqual(endStarted(table, seenAs(item)), [item.name]);
+        assert.equal(await endedSoon(5000), true);
+      });
+    }
+  });
+
+  it('leaves a process that only took over the id: another start time, or another program', async () => {
+    await withProcess(async (item, endedSoon) => {
+      assert.deepEqual(endStarted([{ ...item, born: item.born + 5000 }], seenAs(item)), []);
+      assert.deepEqual(endStarted(null, seenAs({ ...item, name: 'other-program' })), []);
+      assert.equal(await endedSoon(500), false);
+    });
   });
 });
 

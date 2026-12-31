@@ -156,7 +156,7 @@ describe('a worker time-out ends the whole process tree', () => {
     const child = pidIn(project, 'child.pid');
     try {
       assert.equal(result.status, 'done', project.output.join('\n'));
-      assert.ok(await gone(child), 'what the worker left running is gone');
+      assert.ok(await gone(child), `what the worker left running is gone\n${project.output.join('\n')}`);
       assert.ok(Date.now() - started < 25000, 'the run did not wait for it');
       assert.match(project.output.join('\n'), /ended what the builder worker left running: .*node/i);
     } finally {
@@ -171,7 +171,7 @@ describe('a worker time-out ends the whole process tree', () => {
     const child = pidIn(project, 'child.pid');
     try {
       assert.equal(result.status, 'done', project.output.join('\n'));
-      assert.ok(await gone(child), 'what the worker left running is gone');
+      assert.ok(await gone(child), `what the worker left running is gone\n${project.output.join('\n')}`);
       assert.ok(Date.now() - started < 60000, 'the run did not wait for the time limit');
     } finally {
       stopProcess(child);
