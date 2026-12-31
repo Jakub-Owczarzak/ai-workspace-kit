@@ -160,7 +160,7 @@ export const RECOVERIES = [
 const SUPERVISOR_SAME_BLOCKER = 2;
 // What is the owner's, never the supervisor's: the budget, the default branch, merges, a login or credential, a question about what
 // to build (the builder's own question goes to the plan's Decision policy), and a conflict between the plan and the design.
-const OWNERS_STOP = /budget|protected branch|default branch|force-?push|merge|token|credential|log ?in\b|logged in|needs-auth|usage limit|the builder is blocked|spec conflict|conflict between the written spec|only you|no Intent Anchor|has no plan|PLAN\.md/i;
+const OWNERS_STOP = /budget|protected branch|default branch|force-?push|merge|token|credential|log ?in\b|logged in|needs-auth|usage limit|the builder is blocked|malicious package|security upgrade|spec conflict|conflict between the written spec|only you|no Intent Anchor|has no plan|PLAN\.md/i;
 // The fix rounds are used up: the supervisor looks why the fixes did not work (its own limits still hold).
 const FIXES_FAILED = /still finds problems|still failing after|the fix did not change the failure/i;
 
@@ -833,7 +833,8 @@ export function finishSummary({ root, state }) {
     orders.push(...notes.filter((line) => /instruction|untrusted/i.test(line)).map((line) => `bucket ${id}: ${cut(line)}`));
     const plain = notes.filter((line) => !/instruction|untrusted/i.test(line)).map(cut).join('; ');
     lines.push(`- Bucket ${id} ${bucket.name}: committed on ${bucket.branch}${bucket.commit ? ` (${bucket.commit})` : ''}.${ran ? ` Ran: ${ran}.` : ''}${plain ? ` Notes: ${plain}` : ''}`);
-    if (bucket.shots?.length) lines.push(`  Screenshots: ${dirname(bucket.shots[0]).replaceAll('\\', '/')}/ (${bucket.shots.length})`);
+    if (bucket.packageNote) lines.push(`  New packages: ${cut(bucket.packageNote)}`);
+    if (bucket.shots?.length) lines.push(`  Screenshots:${dirname(bucket.shots[0]).replaceAll('\\', '/')}/ (${bucket.shots.length})`);
     if (state.prs?.[bucket.branch]) lines.push(`  Pull request: ${state.prs[bucket.branch].url}`);
     else if (bucket.prText) lines.push(`  PR text: ${bucket.prText.replaceAll('\\', '/')}`);
   }
@@ -2029,7 +2030,7 @@ function runWorker({ root, args, worker, timeoutSeconds, env = {}, maxOutputChar
  * Builds every pending bucket of PLAN.md in local mode. Returns `{ status, problems?, reason?, built? }` where status is
  * `done`, `stopped` (a report was written) or `not-ready` (nothing was changed). `out(line)` prints progress.
  */
-export async function runFactory({ root, env = process.env, out: print = console.log, pushApproved = false, sourcesOnly = false, ghCommand = ['gh'], ciWaitMs = 60000, ciTimeoutMs = 3600000, recoveryRun = spawnSync, budgetUsd, requireLocalWorkers = false, answers = [], securityCheck = installedSecurityCheck, now = () => new Date(), sleep = (ms) => new Promise((done) => setTimeout(done, ms)) }) {
+export async function runFactory({ root, env = process.env, out: print = console.log, pushApproved = false, sourcesOnly = false, ghCommand = ['gh'], ciWaitMs = 60000, ciTimeoutMs = 3600000, recoveryRun = spawnSync, budgetUsd, requireLocalWorkers = false, answers = [], securityCheck = installedSecurityCheck, packageCheck = installedPackageCheck, now = () => new Date(), sleep = (ms) => new Promise((done) => setTimeout(done, ms)) }) {
   // Everything the run prints is also kept in .claude/factory/run-log.txt as UTF-8. A shell redirect of the output (PowerShell's
   // `>`) re-encodes it: the file comes out in UTF-16 or with broken dashes, and other tools cannot read it (the Qwen4 run).
   const logFile = join(root, FACTORY_DIR, 'run-log.txt');
@@ -2068,7 +2069,7 @@ export async function runFactory({ root, env = process.env, out: print = console
     let reply = answers;
     let waits = 0;
     for (;;) {
-      const result = await run({ root, env, out, pushApproved: approved, sourcesOnly, ghCommand, ciWaitMs, ciTimeoutMs, newStart, budgetUsd, warned, requireLocalWorkers, answers: reply, securityCheck });
+      const result = await run({ root, env, out, pushApproved: approved, sourcesOnly, ghCommand, ciWaitMs, ciTimeoutMs, newStart, budgetUsd, warned, requireLocalWorkers, answers: reply, securityCheck, packageCheck });
       reply = [];
       newStart = false;
       if (result.status === 'stopped') {
@@ -2256,6 +2257,33 @@ async function installedSecurityCheck(options) {
   return securityAtStart(options);
 }
 
+async function installedPackageCheck(options) {
+  if (!existsSync(join(options.root, 'scripts', 'security-changes.mjs'))) return null;
+  const { checkChangedPackages } = await import('./security-changes.mjs');
+  return checkChangedPackages(options);
+}
+
+/**
+ * What a worker's new packages mean for its bucket: a verdict for `assess` (`fix` or `malicious`), or null to go on. What could not
+ * be checked, or is only reported, is kept in `entry.packageNote` for the summary.
+ */
+async function assessNewPackages({ root, setting, skip, entry, packageCheck }) {
+  entry.packageNote = null;
+  if (setting === 'off') return null;
+  let result;
+  try {
+    result = await packageCheck({ root, skip });
+  } catch (error) {
+    entry.packageNote = `NOT CHECKED: ${error.message}`;
+    return null;
+  }
+  if (!result) return null;
+  if (result.kind === 'malicious') return { kind: 'malicious', reason: `a known malicious package was added: ${result.malicious.map((finding) => `${finding.package}@${finding.version}`).join(', ')}.`, details: result.text };
+  if (result.kind === 'fix' && setting === 'fix') return { kind: 'fix', summary: 'the new packages', text: result.text };
+  if (result.kind === 'fix' || result.notChecked.length) entry.packageNote = result.text.replace(/\s+/g, ' ');
+  return null;
+}
+
 /**
  * The security step of a start, before the project's own code runs. A new run may upgrade packages and commit that to a branch of its
  * own; a continued one only looks. Returns { status }, null when nothing was checked, and keeps the result in `state.security`.
@@ -2292,7 +2320,7 @@ function withBudgetFlag(orchestrator, budgetUsd) {
   return { ...orchestrator, budgetUsd: Number(budgetUsd) };
 }
 
-async function run({ root, env, out, pushApproved, sourcesOnly = false, ghCommand, ciWaitMs, ciTimeoutMs, newStart = false, budgetUsd, warned = new Set(), requireLocalWorkers = false, answers = [], securityCheck }) {
+async function run({ root, env, out, pushApproved, sourcesOnly = false, ghCommand, ciWaitMs, ciTimeoutMs, newStart = false, budgetUsd, warned = new Set(), requireLocalWorkers = false, answers = [], securityCheck, packageCheck }) {
   const settings = loadWorkflowConfig(root, env);
   const control = (name) => settings.controls[name].value;
   const orchestrator = withBudgetFlag(configFor(root, env), budgetUsd);
@@ -3278,10 +3306,13 @@ async function run({ root, env, out, pushApproved, sourcesOnly = false, ghComman
           out(`Bucket ${id}: CHANGELOG.md was changed by a worker; put back to its committed text, because the commit hook writes the entry.`);
         }
         addPlanCommands();
-        const verdict = await assess({ verifyCommands: verify.commands, env, limits: orchestrator.limits, ports: orchestrator.ports ?? [], out, root, handoff, agentsText, baseline, planText, id, e2eOn, skip: [...(state.untrackedAtStart ?? []), ...(entry.exportedRefs ?? [])], layoutFailsAtStart: state.layoutFailsAtStart ?? [], only:[...(designLine?.only ?? []), ...parseScreenshotsLine(planExcerpt(planText, id))], taken: takenShots(root, entry.branch), references: designRefs, design: Boolean(designLine), designDirs: designLine?.dirs ?? [] });
+        const newPackages = () => assessNewPackages({ root, setting: control('factory.security'), skip: state.untrackedAtStart ?? [], entry, packageCheck });
+        const verdict = await assess({ newPackages, verifyCommands: verify.commands, env, limits: orchestrator.limits, ports: orchestrator.ports ?? [], out, root, handoff, agentsText, baseline, planText, id, e2eOn, skip: [...(state.untrackedAtStart ?? []), ...(entry.exportedRefs ?? [])], layoutFailsAtStart: state.layoutFailsAtStart ?? [], only:[...(designLine?.only ?? []), ...parseScreenshotsLine(planExcerpt(planText, id))], taken: takenShots(root, entry.branch), references: designRefs, design: Boolean(designLine), designDirs: designLine?.dirs ?? [] });
         // The platform is missing (or the e2e command is): nothing a worker can fix, and the build is fine, so the next run
         // checks again from here instead of building the bucket afresh.
         if (verdict.kind === 'halt') return stop(`Bucket ${id}: ${verdict.reason}`, verdict.details, 'What to do next: provide what is named above, then start `node scripts/factory-run.mjs` again. It runs the checks and the end-to-end test of this bucket again; the build is kept.');
+        if (verdict.kind === 'malicious') return stop(`Bucket ${id}: ${verdict.reason}`, verdict.details, 'What to do next: do not install, build or run the project. Remove the package from the manifest and the lockfile, delete the installed packages, and replace secrets that were on this machine. Then start `node scripts/factory-run.mjs` again.');
+        if (entry.packageNote) out(`Bucket ${id}: new packages: ${entry.packageNote}`);
         if (verdict.kind === 'ok') {
           entry.shots = verdict.shots;
           entry.shotNotes = verdict.shotNotes ?? null;
@@ -3999,7 +4030,7 @@ export async function redCheck({ root, base, files, command, timeoutSeconds, res
 
 const TDD_BUCKET = /^[ \t]*(?:[-*][ \t]*)?(?:\*\*)?TDD(?:\*\*)?:(?:\*\*)?[ \t]*yes\b/im;
 
-async function assess({ verifyCommands, root, handoff, agentsText, env = {}, baseline, planText, id, e2eOn, skip = [], only = [], designDirs = [], taken = {}, references = [], design = false, layoutFailsAtStart = [], limits = DEFAULT_LIMITS, ports = [], out = () => {} }) {
+async function assess({ newPackages = async () => null, verifyCommands, root, handoff, agentsText, env = {}, baseline, planText, id, e2eOn, skip = [], only = [], designDirs = [], taken = {}, references = [], design = false, layoutFailsAtStart = [], limits = DEFAULT_LIMITS, ports = [], out = () => {} }) {
   if (!existsSync(handoff)) return { kind: 'stop', reason: `the worker finished without writing its handoff file (${handoff}).`, details: '' };
   const text = readFileSync(handoff, 'utf8');
   const blocked = text.match(/^Status:\s*blocked:?\s*(.*)$/im);
@@ -4041,6 +4072,12 @@ async function assess({ verifyCommands, root, handoff, agentsText, env = {}, bas
     if (result.timedOut) for (const line of freePorts(ports, started)) out(line);
     return { exit, output: result.output, note, log };
   };
+  // New packages are looked at before anything runs them.
+  const packageProblem = await newPackages();
+  if (packageProblem) {
+    ran.push({ name: 'new packages', command: 'node scripts/security-changes.mjs', exit: 1, tail: packageProblem.text ?? packageProblem.details, preExisting: false });
+    return finish(packageProblem);
+  }
   // What the tests need running is started again before every round of checks: a fixer, a crash or a closed Docker Desktop can
   // have left it down, and "not running" is no reason for a fix round (auth-package, bucket 16). Starting is safe to repeat.
   const serviceProblem = startServices({ root, agentsText, env, out });

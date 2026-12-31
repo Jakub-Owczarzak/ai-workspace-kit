@@ -1910,6 +1910,16 @@ export function verifyBucket(root, bucket, { e2e = false, run = defaultRun, time
     const preExisting = expected || (exit !== 0 && !machine && !missing && failedAtBaseline(baseline[name]));
     return { name, command, exit, tail: output.split(/\r?\n/).slice(-12).join('\n').slice(-1500), preExisting, ...(expected ? { expected } : {}),...(machine ? { machine } : {}), ...(missing ? { missing } : {}), ...(timedOut ? { timedOut } : {}) };
   };
+  // New packages are looked at before anything runs them (the script comes with the check.security-fix option).
+  if (existsSync(join(root, 'scripts', 'security-changes.mjs')) && loadWorkflowConfig(root).controls['factory.security'].value !== 'off') {
+    const packages = record('new packages', 'node scripts/security-changes.mjs');
+    const onlyReported = packages.exit === 1 && loadWorkflowConfig(root).controls['factory.security'].value === 'report';
+    results.push({ ...packages, preExisting: onlyReported });
+    if (packages.exit !== 0 && !onlyReported) {
+      const { ok, evidence } = writeEvidence(root, bucket, { handoff, results, e2e, shots: 0 });
+      return { ok, results, handoffProblems: handoff, sourceProblems: [], evidence, shots: e2e ? 0 : null };
+    }
+  }
   // What the tests need running (a database) is started first, as the script driver does: starting is safe to repeat, and a
   // stack a worker stopped would otherwise fail the checks for a reason that has nothing to do with the code.
   for (const command of serviceCommands(agents)) {
