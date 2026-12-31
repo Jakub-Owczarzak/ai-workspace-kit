@@ -3,6 +3,39 @@
 What changes for a user of the kit, per release. Numbers in brackets are pull requests. **Experimental** means
 it has run with stand-in workers or a few real runs only. Releases before 0.6.0 have no entry here.
 
+## 0.7.0 (not released yet)
+
+### Upgrading
+
+- Upgrade as before (see 0.6.0). Nothing new is turned on; `apply` names the new options once. To turn the security
+  checks on, add them to `enabled` in `.claude/workspace-kit/choices.json`: the list is in
+  [docs/security.md](docs/security.md#turn-them-on-in-an-existing-project).
+- With the security rule on, the text that every session loads grows by about 250 tokens.
+
+### Added: security checks
+
+On in a new setup, each with its own switch. A scan that could not run says NOT CHECKED, never "clean".
+
+- **A rule for safe code** (`rule.security`) with examples for JavaScript, Python and C#. The reviewer now follows outside
+  input through the change and looks at access, secrets, architecture and weakened protections. [#114]
+- **Vulnerable packages** (`check.security-scan`): OSV-Scanner lists known vulnerabilities and malicious packages. [#113]
+- **Fixes at the start of a factory run** (`check.security-fix`): a new run first upgrades packages with a known high or
+  critical vulnerability, in a commit of its own. An upgrade that breaks your checks is undone. `factory.security` sets it to
+  `fix`, `report` or `off`. [#115, #116]
+- **Packages an agent adds** are checked during the run. A malicious one stops it. [#117]
+- **Secrets** (`check.secret-scan`): a new password, token or key blocks the commit, and is found during a run. [#118]
+- **Dangerous code** (`check.code-scan`) in JavaScript, TypeScript, Python and GitHub workflows: a finding goes back to an
+  agent once, then to the reviewer. Python and workflows need uv. [#119, #120]
+- **Checks on GitHub** (`workflow.security`): every pull request and every week, with read-only rights and no paid plan. [#120]
+- **Apps with a chat or an agent** (`rule.ai-features`, `check.injection-test`, off unless the project uses AI): a guide, and
+  ten harmless prompt injection tests that run only when you start them. [#121]
+
+### Changed
+
+- `apply` names a new option together with the new options it needs, and says when an option fits only some projects.
+- The release workflow that the kit installs pins its actions to full commit ids. [#120]
+- The kit's own repository runs the same checks, and `SECURITY.md` says how to report a problem. [#122]
+
 ## 0.6.1 (2026-12-29)
 
 ### Changed
