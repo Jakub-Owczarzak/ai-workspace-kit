@@ -89,6 +89,29 @@ describe('workflow diagrams', () => {
     assert.match(DIAGRAMS.e2e.panel.rows[1].text, /not verified/);
   });
 
+  it('every factory chart shows its security steps, and the scan of a change comes with the checks', () => {
+    for (const name of ['factory-solo', 'factory-team', 'factory-org', 'factory-script']) {
+      const text = DIAGRAMS[name].panel.rows.map((row) => `${row.label} ${row.text}`).join('\n');
+      for (const part of [/vulnerab/, /branch of its own/, /password, token or key/, /dangerous code/, /malicious package stops the run/]) assert.match(text, part, name);
+    }
+  });
+
+  it('the security overview names where each check runs; the check by hand never pushes, and a person approves before the fix', () => {
+    assert.deepEqual(DIAGRAMS.security.stages.map((stage) => stage.title), ['Any time', 'Write', 'Commit', 'Factory run', 'Pull request', 'Every week']);
+    const titles = DIAGRAMS['security-check'].stages.map((stage) => stage.title);
+    assert.deepEqual(titles, ['Check', 'Explain', 'Approve', 'Fix', 'Prove', 'Report']);
+    assert.deepEqual(DIAGRAMS['security-check'].stages[2].actors, ['YOU']);
+    assert.match(DIAGRAMS['security-check'].footer, /never pushes, merges/);
+  });
+
+  it('a panel ends above the legend', () => {
+    for (const [name, spec] of Object.entries(DIAGRAMS)) {
+      if (!spec.panel) continue;
+      const end = spec.panel.rows.reduce((y, row) => y + Math.max(26, wrap(row.text, 142).length * 16 + 12), spec.panel.y + 18);
+      assert.ok(end <= spec.height - 136, `${name}: the panel ends at ${end}, the legend starts at ${spec.height - 136}`);
+    }
+  });
+
   it('no note, subtitle or loop label is long enough to collide with a neighbour', () => {
     for (const [name, spec] of Object.entries(DIAGRAMS)) {
       const lay = layoutFor(spec.stages.length);

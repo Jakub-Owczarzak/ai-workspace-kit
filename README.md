@@ -57,6 +57,7 @@ To have fewer "allow this command?" pop-ups, read [permissions](docs/permissions
 | `/wk-code-rules` (0.6.0) | Drafts code rules for your versions; saved after you approve. Not yet run with a model |
 | `/wk-karpathy-explainer` (0.6.0) | Explains a topic, code or paper as text, diagram, page, video or cheat sheet ([chart](docs/profile-flows.md#explaining-something-the-explainer-skill)) |
 | `/wk-wrap-up` (0.6.0) | Writes a handoff and the prompt for the next session |
+| `/wk-security-check` (0.7.0) | Checks the whole project for security problems and fixes what you approve ([how](docs/security.md#check-an-existing-project-step-by-step)) |
 | `/wk-pr-description`, `/wk-changelog-bump` | Pull request text from the diff; changelog entries and version bump |
 | `/wk-readable-fix-plan`, `/wk-ultra-code-quality-review` | One scannable fix plan; a harsh maintainability review on request |
 | `/wk-write-project-overview`, `/wk-figma-sync` | Keeps `AGENTS.md` true; turns UI changes into Figma frames (off by default) |
@@ -68,15 +69,14 @@ To have fewer "allow this command?" pop-ups, read [permissions](docs/permissions
 
 ## Security
 
-On in a new setup, each part with its own switch. Details and limits: [docs/security.md](docs/security.md).
+On in a new setup, each part with its own switch. Details and limits: [docs/security.md](docs/security.md). Charts: [where the checks run](docs/profile-flows.md#security-where-the-checks-run-and-the-check-that-you-start).
 
-- **While the assistant writes:** a short rule for safe code, and the reviewer looks at security and architecture.
-- **Before a commit:** a new password, token or key blocks it.
+- **Any time, on an existing project too:** ask "is this project secure?" or type `/wk-security-check`. It checks everything, explains it with the most urgent first, and fixes what you approve on a separate branch. No factory needed ([step by step](docs/security.md#check-an-existing-project-step-by-step)). Without an assistant: `node scripts/security-check.mjs`.
+- **While the assistant writes:** a short rule for safe code, and the reviewer looks at security and architecture. **Before a commit:** a new password, token or key blocks it.
 - **In a factory run:** a new run first upgrades packages with a known high or critical vulnerability, and undoes an upgrade that breaks your checks. Packages, secrets and dangerous code that an agent adds are checked too.
 - **On GitHub:** a pull request fails when it adds a vulnerable package, a secret or an unsafe workflow. The whole project is checked every week. No paid plan needed.
-- **For apps with a chat or an agent:** a guide and ten [prompt injection tests](docs/security.md#apps-with-a-chat-or-an-agent) that you start by hand.
 
-It uses OSV-Scanner, Gitleaks, Opengrep, Bandit and zizmor. A clean result does not prove that code is safe; a scan that could not run says NOT CHECKED. Dangerous C# code and GitLab are not covered.
+Apps with a chat or an agent get a guide and ten [prompt injection tests](docs/security.md#apps-with-a-chat-or-an-agent) that you start by hand. The kit uses OSV-Scanner, Gitleaks, Opengrep, Bandit and zizmor. A clean result does not prove that code is safe; a scan that could not run says NOT CHECKED. Dangerous C# code and GitLab are not covered.
 
 ## The factory (optional)
 

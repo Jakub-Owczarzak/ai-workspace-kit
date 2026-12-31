@@ -1,0 +1,81 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 680" width="1200" height="680" role="img" aria-label="Security check by hand: you ask, the scans check the whole project, the assistant explains the findings with the most urgent first, you approve, it fixes on a separate branch, proves it with the scans and your tests, and reports what is left" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, Helvetica, Arial, sans-serif">
+<title>Security check by hand: you ask, the scans check the whole project, the assistant explains the findings with the most urgent first, you approve, it fixes on a separate branch, proves it with the scans and your tests, and reports what is left</title>
+<defs><marker id="arrow" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#9da7b3"/></marker><marker id="arrow-entry" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#e3b341"/></marker><marker id="arrow-fail" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#f0883e"/></marker></defs>
+<rect x="1" y="1" width="1198" height="678" rx="16" fill="#0d1117" stroke="#3d444d" stroke-width="2"/>
+<text x="37" y="48" font-size="24" font-weight="700" fill="#e6edf3">Security check: any time, on any repository</text>
+<text x="37" y="72" font-size="14" fill="#9da7b3">Ask "is this project secure?" or type /wk-security-check. It needs no factory and no plan. Checking changes nothing.</text>
+<line x1="12" y1="238" x2="58" y2="238" stroke="#e3b341" stroke-width="1.8" marker-end="url(#arrow-entry)"/>
+<text x="12" y="230" font-size="11.5" font-weight="700" fill="#e3b341">you ask</text>
+<text x="137" y="125" text-anchor="middle" font-size="12" fill="#9da7b3">packages, secrets, code and</text>
+<text x="137" y="140" text-anchor="middle" font-size="12" fill="#9da7b3">workflows of the whole</text>
+<text x="137" y="155" text-anchor="middle" font-size="12" fill="#9da7b3">project. Old commits when</text>
+<text x="137" y="170" text-anchor="middle" font-size="12" fill="#9da7b3">you want</text>
+<rect x="62" y="196" width="150" height="84" rx="12" fill="#161b22" stroke="#3d444d" stroke-width="1.4"/>
+<text x="137" y="234" text-anchor="middle" font-size="16" font-weight="700" fill="#e6edf3">Check</text>
+<text x="137" y="252" text-anchor="middle" font-size="12" fill="#9da7b3">every installed scan</text>
+<rect x="70" y="187" width="32" height="17" rx="8.5" fill="#3fb950"/><text x="86" y="199.2" text-anchor="middle" font-size="10.5" font-weight="700" fill="#0d1117">RUN</text>
+<line x1="215" y1="238" x2="247.6" y2="238" stroke="#9da7b3" stroke-width="1.6" marker-end="url(#arrow)"/>
+<text x="326.6" y="125" text-anchor="middle" font-size="12" fill="#9da7b3">what is wrong, where, what</text>
+<text x="326.6" y="140" text-anchor="middle" font-size="12" fill="#9da7b3">could happen. It reads the</text>
+<text x="326.6" y="155" text-anchor="middle" font-size="12" fill="#9da7b3">code and names likely false</text>
+<text x="326.6" y="170" text-anchor="middle" font-size="12" fill="#9da7b3">alarms</text>
+<rect x="251.6" y="196" width="150" height="84" rx="12" fill="#161b22" stroke="#3d444d" stroke-width="1.4"/>
+<text x="326.6" y="234" text-anchor="middle" font-size="16" font-weight="700" fill="#e6edf3">Explain</text>
+<text x="326.6" y="252" text-anchor="middle" font-size="12" fill="#9da7b3">most urgent first</text>
+<rect x="259.6" y="187" width="25" height="17" rx="8.5" fill="#58a6ff"/><text x="272.1" y="199.2" text-anchor="middle" font-size="10.5" font-weight="700" fill="#0d1117">AI</text>
+<line x1="404.6" y1="238" x2="437.2" y2="238" stroke="#9da7b3" stroke-width="1.6" marker-end="url(#arrow)"/>
+<text x="516.2" y="140" text-anchor="middle" font-size="12" fill="#9da7b3">nothing changes before this.</text>
+<text x="516.2" y="155" text-anchor="middle" font-size="12" fill="#9da7b3">You say which ones to fix,</text>
+<text x="516.2" y="170" text-anchor="middle" font-size="12" fill="#9da7b3">or all</text>
+<rect x="441.2" y="196" width="150" height="84" rx="12" fill="#161b22" stroke="#3d444d" stroke-width="1.4"/>
+<text x="516.2" y="234" text-anchor="middle" font-size="16" font-weight="700" fill="#e6edf3">Approve</text>
+<text x="516.2" y="252" text-anchor="middle" font-size="12" fill="#9da7b3">you choose</text>
+<rect x="449.2" y="187" width="32" height="17" rx="8.5" fill="#e3b341"/><text x="465.2" y="199.2" text-anchor="middle" font-size="10.5" font-weight="700" fill="#0d1117">YOU</text>
+<line x1="594.2" y1="238" x2="626.8" y2="238" stroke="#9da7b3" stroke-width="1.6" marker-end="url(#arrow)"/>
+<text x="705.8" y="125" text-anchor="middle" font-size="12" fill="#9da7b3">safe package upgrades by a</text>
+<text x="705.8" y="140" text-anchor="middle" font-size="12" fill="#9da7b3">script that undoes a bad</text>
+<text x="705.8" y="155" text-anchor="middle" font-size="12" fill="#9da7b3">one; code and workflows by</text>
+<text x="705.8" y="170" text-anchor="middle" font-size="12" fill="#9da7b3">the assistant</text>
+<rect x="630.8" y="196" width="150" height="84" rx="12" fill="#161b22" stroke="#3d444d" stroke-width="1.4"/>
+<text x="705.8" y="234" text-anchor="middle" font-size="16" font-weight="700" fill="#e6edf3">Fix</text>
+<text x="705.8" y="252" text-anchor="middle" font-size="12" fill="#9da7b3">on a separate branch</text>
+<rect x="638.8" y="187" width="25" height="17" rx="8.5" fill="#58a6ff"/><text x="651.3" y="199.2" text-anchor="middle" font-size="10.5" font-weight="700" fill="#0d1117">AI</text>
+<rect x="668.8" y="187" width="32" height="17" rx="8.5" fill="#3fb950"/><text x="684.8" y="199.2" text-anchor="middle" font-size="10.5" font-weight="700" fill="#0d1117">RUN</text>
+<line x1="783.8" y1="238" x2="816.4" y2="238" stroke="#9da7b3" stroke-width="1.6" marker-end="url(#arrow)"/>
+<text x="895.4" y="140" text-anchor="middle" font-size="12" fill="#9da7b3">everything runs again. A fix</text>
+<text x="895.4" y="155" text-anchor="middle" font-size="12" fill="#9da7b3">that breaks a check that</text>
+<text x="895.4" y="170" text-anchor="middle" font-size="12" fill="#9da7b3">passed before is undone</text>
+<rect x="820.4" y="196" width="150" height="84" rx="12" fill="#161b22" stroke="#3d444d" stroke-width="1.4"/>
+<text x="895.4" y="234" text-anchor="middle" font-size="16" font-weight="700" fill="#e6edf3">Prove</text>
+<text x="895.4" y="252" text-anchor="middle" font-size="12" fill="#9da7b3">scans and your tests</text>
+<rect x="828.4" y="187" width="32" height="17" rx="8.5" fill="#3fb950"/><text x="844.4" y="199.2" text-anchor="middle" font-size="10.5" font-weight="700" fill="#0d1117">RUN</text>
+<line x1="973.4" y1="238" x2="1006" y2="238" stroke="#9da7b3" stroke-width="1.6" marker-end="url(#arrow)"/>
+<text x="1085" y="125" text-anchor="middle" font-size="12" fill="#9da7b3">what is fixed, what is left</text>
+<text x="1085" y="140" text-anchor="middle" font-size="12" fill="#9da7b3">and why, what was not</text>
+<text x="1085" y="155" text-anchor="middle" font-size="12" fill="#9da7b3">checked, and what only you</text>
+<text x="1085" y="170" text-anchor="middle" font-size="12" fill="#9da7b3">can do</text>
+<rect x="1010" y="196" width="150" height="84" rx="12" fill="#161b22" stroke="#3d444d" stroke-width="1.4"/>
+<text x="1085" y="234" text-anchor="middle" font-size="16" font-weight="700" fill="#e6edf3">Report</text>
+<text x="1085" y="252" text-anchor="middle" font-size="12" fill="#9da7b3">with its limits</text>
+<rect x="1018" y="187" width="25" height="17" rx="8.5" fill="#58a6ff"/><text x="1030.5" y="199.2" text-anchor="middle" font-size="10.5" font-weight="700" fill="#0d1117">AI</text>
+<path d="M 895.4 282 V 324 H 705.8 V 284" fill="none" stroke="#f0883e" stroke-width="2" stroke-linejoin="round" marker-end="url(#arrow-fail)"/>
+<text x="729.8" y="341" font-size="12.5" fill="#f0883e">STILL FOUND, OR A TEST FAILS: fix again, or undo</text>
+<text x="37" y="420" font-size="15" font-weight="700" fill="#e6edf3">What needs you</text>
+<rect x="37" y="438" width="78" height="17" rx="8.5" fill="#f85149"/><text x="76" y="450.2" text-anchor="middle" font-size="10.5" font-weight="700" fill="#ffffff">LEAKED KEY</text>
+<text x="127" y="451" font-size="12.5" fill="#9da7b3">Revoke or replace it where it was made. Taking it out of the files is not enough once it was pushed or shared.</text>
+<rect x="37" y="466" width="98" height="17" rx="8.5" fill="#f0883e"/><text x="86" y="478.2" text-anchor="middle" font-size="10.5" font-weight="700" fill="#ffffff">MAJOR UPGRADE</text>
+<text x="147" y="479" font-size="12.5" fill="#9da7b3">A fix that needs a new major version can break the project, so the assistant asks first.</text>
+<rect x="37" y="494" width="98" height="17" rx="8.5" fill="#a371f7"/><text x="86" y="506.2" text-anchor="middle" font-size="10.5" font-weight="700" fill="#ffffff">DEEPER REVIEW</text>
+<text x="147" y="507" font-size="12.5" fill="#9da7b3">Only when you ask for it: the assistant reads the code for missing access checks and similar. It uses far more tokens.</text>
+<rect x="37" y="544" width="32" height="17" rx="8.5" fill="#e3b341"/><text x="53" y="556.2" text-anchor="middle" font-size="10.5" font-weight="700" fill="#0d1117">YOU</text>
+<text x="79" y="557" font-size="12.5" fill="#9da7b3">a person decides or acts: approves, asks, pushes, merges</text>
+<rect x="597" y="544" width="25" height="17" rx="8.5" fill="#58a6ff"/><text x="609.5" y="556.2" text-anchor="middle" font-size="10.5" font-weight="700" fill="#0d1117">AI</text>
+<text x="632" y="557" font-size="12.5" fill="#9da7b3">the assistant, working under the rules and skills</text>
+<rect x="37" y="570" width="32" height="17" rx="8.5" fill="#3fb950"/><text x="53" y="582.2" text-anchor="middle" font-size="10.5" font-weight="700" fill="#0d1117">RUN</text>
+<text x="79" y="583" font-size="12.5" fill="#9da7b3">a script, a git hook or a CI job</text>
+<rect x="597" y="570" width="38" height="17" rx="8.5" fill="#f85149"/><text x="616" y="582.2" text-anchor="middle" font-size="10.5" font-weight="700" fill="#ffffff">HARD</text>
+<text x="645" y="583" font-size="12.5" fill="#9da7b3">something blocks (only where the hook or tool is installed)</text>
+<rect x="37" y="596" width="34" height="17" rx="6" fill="none" stroke="#9da7b3" stroke-width="1.4" stroke-dasharray="4 3"/>
+<text x="81" y="609" font-size="12.5" fill="#9da7b3">dashed box: happens only in some cases (the note says when)</text>
+<text x="37" y="636" font-size="12.5" fill="#9da7b3">It never pushes, merges or rewrites the git history. Without an assistant: node scripts/security-check.mjs</text>
+</svg>

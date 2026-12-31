@@ -329,6 +329,11 @@ const FACTORY_LOOPS = [
 ];
 const FACTORY_FOOTER = 'The factory never merges, deploys or force-pushes. A person merges the pull requests, bottom layer first. It is off until you set factory.mode.';
 
+const FACTORY_SECURITY = [
+  { label: 'FIRST', color: COLOR.hard, text: 'A new run upgrades packages with a known high or critical vulnerability on a branch of its own, and undoes it when a check breaks (factory.security).' },
+  { label: 'EACH CHANGE', color: COLOR.orange, text: 'A new password, token or key, a vulnerable new package or dangerous code goes back to an agent. A malicious package stops the run.' },
+];
+
 const F_BUILD = { title: 'Build', sub: 'fresh builder per bucket', actors: ['AI'] };
 const F_VERIFY = { title: 'Verify', sub: 'by the orchestrator', actors: ['AI'], note: 'lint, types and the whole suite run again here. The builder\'s report is not trusted' };
 const F_COMMIT = { title: 'Commit', sub: 'one per bucket, hooks', actors: ['AI', 'RUN'], hard: true, note: 'through the normal hooks, never --no-verify. The plan file goes in the same commit' };
@@ -350,6 +355,8 @@ const FACTORY_SOLO = {
     { title: 'Watch CI', sub: 'bottom layer first', actors: ['RUN', 'AI'], conditional: true, note: 'red: up to 3 fixes (factory.ciFixAttempts), then it stops. Green: you merge' },
   ],
   loops: FACTORY_LOOPS,
+  height: 730,
+  panel: { y: 490, title: 'Security in a run (each scan that is installed)', rows: FACTORY_SECURITY },
   footer: FACTORY_FOOTER,
 };
 
@@ -369,6 +376,8 @@ const FACTORY_TEAM = {
     { title: 'Watch CI', sub: 'bottom layer first', actors: ['RUN', 'AI'], conditional: true, note: 'red: up to 3 fixes (factory.ciFixAttempts), then it stops. Green: your team merges' },
   ],
   loops: FACTORY_LOOPS,
+  height: 730,
+  panel: { y: 490, title: 'Security in a run (each scan that is installed)', rows: FACTORY_SECURITY },
   footer: FACTORY_FOOTER,
 };
 
@@ -388,6 +397,8 @@ const FACTORY_ORG = {
     { title: 'Watch CI', sub: 'bottom layer first', actors: ['RUN', 'AI'], conditional: true, note: 'red: up to 2 fixes, then it stops. Often a policy issue here' },
   ],
   loops: FACTORY_LOOPS,
+  height: 730,
+  panel: { y: 490, title: 'Security in a run (each scan that is installed)', rows: FACTORY_SECURITY },
   footer: FACTORY_FOOTER,
 };
 
@@ -411,11 +422,12 @@ const FACTORY_SCRIPT = {
     { name: 'changes', from: 3, to: 1, y: LOOP_TOP + 92, arriveOffset: -17, color: COLOR.blue, limitX: lay8.centerX(7), label: 'CHANGES: a fixer works on the findings, then the review runs again (3 rounds at most)' },
     { name: 'ci', from: 7, to: 1, y: LOOP_TOP + 140, arriveOffset: -34, color: COLOR.hard, limitX: WIDTH - 40, label: 'RED CI: the failed log goes to a fixer, then checks, review, commit and push' },
   ],
-  height: 900,
+  height: 960,
   panel: {
     y: 490,
-    title: 'What else the script does',
+    title: 'Security, and what else the script does',
     rows: [
+      ...FACTORY_SECURITY,
       { label: 'BEFORE', color: COLOR.solo, text: 'Preflight checks the plan and the programs and keys it needs. The plan audit warns when plan and design disagree. Design numbers are saved.' },
       { label: 'STUCK', color: COLOR.orange, text: 'Supervisor: a short worker for a blocker that no known repair covers (factory.supervisor, 1.5 dollars per call). Diagnoser: finds the cause before the third fix round.' },
       { label: 'SCREENS', color: COLOR.browser, text: 'With tests.e2e on: end-to-end tests and screenshots, design comparison pair by pair, and an interaction check that clicks through a web app.' },
@@ -489,8 +501,68 @@ const EXPLAIN = {
   footer: 'Video is the one format that needs extra Python packages; the assistant asks before it installs one.',
 };
 
+// ---- security ----------------------------------------------------------------------------------------------------
+
+const SECURITY = {
+  ariaLabel: 'Where the security checks run: any time when you ask, while the assistant writes, before a commit, in a factory run, on every pull request and every week on GitHub',
+  title: 'Security: where each check runs',
+  subtitle: 'Six independent places. Use the ones that you want: each check has its own switch, and none of them needs the factory.',
+  height: 700,
+  stages: [
+    { title: 'Any time', sub: '/wk-security-check', actors: ['YOU', 'AI', 'RUN'], note: 'the whole project, also an old one: every scan, one report, fixes that you approve' },
+    { title: 'Write', sub: 'rule for safe code', actors: ['AI'], note: 'the assistant follows the rule; the reviewer looks at access, input, secrets and design' },
+    { title: 'Commit', sub: 'secret scan', actors: ['RUN'], hard: true, note: 'a new password, token or key blocks the commit (with the pre-commit hook)' },
+    { title: 'Factory run', sub: 'fix first, then scan', actors: ['RUN', 'AI'], conditional: true, note: 'only with the factory: upgrades packages first, then scans the change of each agent' },
+    { title: 'Pull request', sub: 'GitHub', actors: ['RUN'], hard: true, conditional: true, note: 'red for a new serious problem. It stops the merge when you make it a required check' },
+    { title: 'Every week', sub: 'GitHub', actors: ['RUN'], conditional: true, note: 'the whole project, because new vulnerabilities become known without a change' },
+  ],
+  loops: [],
+  panel: {
+    y: 330,
+    title: 'What the scans look for',
+    rows: [
+      { label: 'PACKAGES', color: COLOR.hard, text: 'Known vulnerabilities and malicious packages in the lockfiles, C# included (OSV-Scanner). Names and versions go to OSV.dev, never source code.' },
+      { label: 'SECRETS', color: COLOR.orange, text: 'Passwords, tokens and keys in every language (Gitleaks). Old commits too, when you ask for it with --history.' },
+      { label: 'CODE', color: COLOR.blue, text: 'SQL or commands built from text, eval, unsafe HTML and similar in JavaScript, TypeScript and Python (Opengrep, Bandit). Not C#.' },
+      { label: 'WORKFLOWS', color: COLOR.team, text: 'GitHub Actions without a fixed version, with too many rights, or with outside text in a script (zizmor).' },
+      { label: 'NOT CHECKED', color: COLOR.off, text: 'What a scan could not check is named, and is never shown as clean.' },
+      { label: 'LIMIT', color: COLOR.org, text: 'Scans know common mistakes only. They do not see, for example, that one user can open the data of another. Ask for the deeper review.' },
+    ],
+  },
+  footer: 'A clean result does not prove that a project is safe.',
+};
+
+const SECURITY_CHECK = {
+  ariaLabel: 'Security check by hand: you ask, the scans check the whole project, the assistant explains the findings with the most urgent first, you approve, it fixes on a separate branch, proves it with the scans and your tests, and reports what is left',
+  title: 'Security check: any time, on any repository',
+  subtitle: 'Ask "is this project secure?" or type /wk-security-check. It needs no factory and no plan. Checking changes nothing.',
+  entry: 'you ask',
+  height: 680,
+  stages: [
+    { title: 'Check', sub: 'every installed scan', actors: ['RUN'], note: 'packages, secrets, code and workflows of the whole project. Old commits when you want' },
+    { title: 'Explain', sub: 'most urgent first', actors: ['AI'], note: 'what is wrong, where, what could happen. It reads the code and names likely false alarms' },
+    { title: 'Approve', sub: 'you choose', actors: ['YOU'], note: 'nothing changes before this. You say which ones to fix, or all' },
+    { title: 'Fix', sub: 'on a separate branch', actors: ['AI', 'RUN'], note: 'safe package upgrades by a script that undoes a bad one; code and workflows by the assistant' },
+    { title: 'Prove', sub: 'scans and your tests', actors: ['RUN'], note: 'everything runs again. A fix that breaks a check that passed before is undone' },
+    { title: 'Report', sub: 'with its limits', actors: ['AI'], note: 'what is fixed, what is left and why, what was not checked, and what only you can do' },
+  ],
+  loops: [{ name: 'fail', from: 4, to: 3, y: LOOP_TOP + 44, arriveOffset: 0, color: COLOR.orange, limitX: WIDTH - 40, label: 'STILL FOUND, OR A TEST FAILS: fix again, or undo' }],
+  panel: {
+    y: 420,
+    title: 'What needs you',
+    rows: [
+      { label: 'LEAKED KEY', color: COLOR.hard, text: 'Revoke or replace it where it was made. Taking it out of the files is not enough once it was pushed or shared.' },
+      { label: 'MAJOR UPGRADE', color: COLOR.orange, text: 'A fix that needs a new major version can break the project, so the assistant asks first.' },
+      { label: 'DEEPER REVIEW', color: COLOR.team, text: 'Only when you ask for it: the assistant reads the code for missing access checks and similar. It uses far more tokens.' },
+    ],
+  },
+  footer: 'It never pushes, merges or rewrites the git history. Without an assistant: node scripts/security-check.mjs',
+};
+
 export const DIAGRAMS = {
   explain: EXPLAIN,
+  security: SECURITY,
+  'security-check': SECURITY_CHECK,
   solo: SOLO,
   team: TEAM,
   org: ORG,
