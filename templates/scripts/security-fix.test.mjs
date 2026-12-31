@@ -1,7 +1,7 @@
 // Run: node --test templates/scripts/security-fix.test.mjs
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { afterEach, test } from 'node:test';
@@ -148,12 +148,7 @@ test('a failed install and a refused commit put everything back', async () => {
 
   const refused = project(LODASH);
   refused.write('.git/hooks/pre-commit', '#!/bin/sh\necho "hook says no" >&2\nexit 1\n');
-  execFileSync('git', ['update-index', '--refresh'], { cwd: refused.root });
-  try {
-    execFileSync('chmod', ['+x', '.git/hooks/pre-commit'], { cwd: refused.root });
-  } catch {
-    // Windows without chmod: git runs the hook anyway.
-  }
+  chmodSync(join(refused.root, '.git/hooks/pre-commit'), 0o755);
   const beforeCommit = refused.snapshot();
   const committed = await refused.run({ upgrade: refused.upgradingTo({ lodash: '4.17.21' }) });
   assert.equal(committed.status, 'undone');
@@ -264,8 +259,8 @@ test('a malicious package stops everything, even next to a fixable one', async (
 });
 
 test('uncommitted changes and a folder without git are refused before any scan', async () => {
-  const app = project(LODASH);
-  app.write('new.txt', 'work in progress');
+  const app = project({ ...LODASH, files: { 'app.js': 'start' } });
+  app.write('app.js', 'work in progress');
   const scan = () => assert.fail('must not scan');
   assert.deepEqual([(await app.run({ scan })).status, (await app.run({ scan })).exitCode], ['refused', 2]);
 
@@ -276,6 +271,43 @@ test('uncommitted changes and a folder without git are refused before any scan',
   const plain = mkdtempSync(join(tmpdir(), 'wk-plain-'));
   roots.push(plain);
   assert.equal((await fixDependencies({ root: plain, scan, log: () => {} })).status, 'refused');
+});
+
+test('an edited PLAN.md and untracked files are neither in the way nor in the commit', async () => {
+  const app = project({ ...LODASH, files: { 'PLAN.md': 'old plan' } });
+  app.write('PLAN.md', 'new plan');
+  app.write('notes.txt', 'mine');
+  const result = await app.run({ upgrade: app.upgradingTo({ lodash: '4.17.21' }) });
+  assert.equal(result.status, 'fixed');
+  assert.equal(app.git('diff', '--name-only', 'main..HEAD'), 'package-lock.json');
+  assert.equal(readFileSync(join(app.root, 'PLAN.md'), 'utf8'), 'new plan');
+  assert.match(app.git('status', '--porcelain'), /M PLAN\.md\n\?\? notes\.txt/);
+
+  const staged = project({ ...LODASH, files: { 'PLAN.md': 'old plan' } });
+  staged.write('PLAN.md', 'new plan');
+  staged.git('add', 'PLAN.md');
+  assert.equal((await staged.run({})).status, 'refused', 'a staged plan would end up in the commit');
+});
+
+test('a changelog entry written for a refused commit is taken back', async () => {
+  const app = project({ ...LODASH, files: { 'CHANGELOG.md': '# Changelog\n' } });
+  const before = app.snapshot();
+  const beforeCommit = (env) => {
+    app.write('CHANGELOG.md', `# Changelog\n- ${env.CHANGELOG_ENTRY}\n`);
+    app.git('add', 'CHANGELOG.md');
+    app.write('.git/hooks/pre-commit', '#!/bin/sh\nexit 1\n');
+    chmodSync(join(app.root, '.git/hooks/pre-commit'), 0o755);
+  };
+  const result = await app.run({ upgrade: app.upgradingTo({ lodash: '4.17.21' }), beforeCommit });
+  assert.equal(result.status, 'undone');
+  assert.deepEqual(app.snapshot(), before);
+});
+
+test('the result names the checks that proved the upgrade and those that could not', async () => {
+  const app = project(LODASH);
+  const result = await app.run({ upgrade: app.upgradingTo({ lodash: '4.17.21' }), runChecks: app.checks({ lint: 1, test: 0 }) });
+  assert.match(formatResult(result), /passed before and after: test\.[\s\S]*already failed before.*: lint\./);
+  assert.equal(result.base, app.git('rev-parse', 'main'));
 });
 
 test('a dry run names the plan and changes nothing', async () => {

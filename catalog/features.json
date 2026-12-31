@@ -53,7 +53,7 @@
       "group": "quality",
       "title": "Dependency security fix",
       "what": "Upgrades packages with a known high or critical vulnerability, proves the upgrade with your own checks and commits it to a branch of its own.",
-      "impact": "Installs the fix scripts, plus the scan and the factory guard they need; you start the fix yourself. It never applies a major upgrade and never pushes. A failed check puts everything back.",
+      "impact": "Installs the fix scripts, plus the scan and the factory guard they need. A new factory run starts the fix (the factory.security setting), and you can start it yourself. It never applies a major upgrade and never pushes. A failed check puts everything back.",
       "options": ["check.security-fix"],
       "controls": {}
     },
@@ -192,6 +192,7 @@
     "control.factory.pushConfirm",
     "control.factory.fastFix",
     "control.factory.untrustedText",
+    "control.factory.security",
     "control.factory.supervisor",
     "control.factory.supervisorCalls",
     "control.factory.supervisorBudgetUsd",

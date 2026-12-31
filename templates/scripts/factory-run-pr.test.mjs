@@ -114,6 +114,107 @@ process.exit(code);
     assert.equal(project.gh().prs.length, 2, 'no new pull request for a fix');
   });
 
+  describe('the security step at the start', () => {
+    const BRANCH = 'factory/security-2026-12-30';
+    /** Stands in for security-start.mjs: the first call commits an upgrade to its own branch, a continued one only looks. */
+    const upgrade = (project, seen = []) => async ({ root, continued }) => {
+      seen.push(continued);
+      if (continued) return { status: 'clean', summary: 'Security: looked again.' };
+      const base = git(root, 'rev-parse', 'HEAD');
+      git(root, 'switch', '-q', '-c', BRANCH);
+      writeFileSync(join(root, 'package-lock.json'), '{}');
+      git(root, 'add', 'package-lock.json');
+      git(root, 'commit', '-q', '-m', 'Upgrade 1 package');
+      mkdirSync(join(root, '.claude', 'factory'), { recursive: true });
+      writeFileSync(join(root, '.claude', 'factory', 'pr-security.md'), '## Upgrade 1 package\n\nws 1 to 2\n');
+      return { status: 'fixed', branch: BRANCH, base, summary: 'Security: 1 fixed.' };
+    };
+
+    it('gets the lowest pull request, and the plan is built on top of it', async () => {
+      const project = prProject({});
+      const result = await project.runPr({ securityCheck: upgrade(project) });
+      assert.equal(result.status, 'done', JSON.stringify(result));
+      assert.deepEqual(project.gh().prs.map(({ head, base }) => [head, base]), [[BRANCH, 'main'], ['factory/1-alpha', BRANCH], ['factory/2-beta', 'factory/1-alpha']]);
+      assert.equal(project.gh().prs[0].title, 'Upgrade 1 package');
+      assert.equal(git(project.root, 'diff', '--name-only', `main..${BRANCH}`), 'package-lock.json');
+      assert.equal(spawnSync('git', ['-C', project.root, 'merge-base', '--is-ancestor', BRANCH, 'factory/1-alpha']).status, 0);
+      const summary = readFileSync(join(project.root, '.claude', 'factory', 'summary.md'), 'utf8');
+      assert.match(summary, /- Security: 1 fixed\.\n {2}Pull request: https/);
+    });
+
+    it('with one pull request per run it is a commit of its own in it, and its branch is gone', async () => {
+      const project = prProject({});
+      const result = await project.runPr({ securityCheck: upgrade(project) }, { FACTORY_PR_LAYOUT: 'single' });
+      assert.equal(result.status, 'done', JSON.stringify(result));
+      const { prs } = project.gh();
+      assert.equal(prs.length, 1);
+      assert.equal(prs[0].base, 'main');
+      assert.match(prs[0].body, /## Upgrade 1 package\n\nws 1 to 2/);
+      assert.match(git(project.root, 'log', '--format=%s', `main..${prs[0].head}`), /Upgrade 1 package/);
+      assert.equal(git(project.root, 'branch', '--list', 'factory/security-*'), '');
+    });
+
+    it('a red security layer gets no fixer; the layers above are still watched, then the run says so', async () => {
+      const project = prProject({ ci: { checks: { 1: ['fail', 'fail', 'fail', 'fail'] } } });
+      const result = await project.runPr({ securityCheck: upgrade(project) }, { FACTORY_SUPERVISOR: 'off' });
+      assert.equal(result.status, 'stopped');
+      assert.match(result.reason, /CI is red on the security upgrade/);
+      assert.equal(project.calls().filter((call) => call.role === 'fixer').length, 0);
+      assert.ok(project.output.some((line) => /factory\/2-beta: CI is green/.test(line)));
+    });
+
+    it('waits for the yes to push like every other branch, and a second start only looks', async () => {
+      const project = prProject({});
+      const seen = [];
+      const securityCheck = upgrade(project, seen);
+      const asked = await project.runPr({ securityCheck }, { FACTORY_PUSH_CONFIRM: 'ask' });
+      assert.match(asked.reason, /Waiting for your yes/);
+      assert.match(reportText(project), new RegExp(`- ${BRANCH} -> main: "Upgrade 1 package"`));
+      const result = await project.runPr({ securityCheck, pushApproved: true }, { FACTORY_PUSH_CONFIRM: 'ask' });
+      assert.equal(result.status, 'done', JSON.stringify(result));
+      assert.deepEqual(seen, [false, true]);
+      assert.equal(project.gh().prs.length, 3);
+    });
+
+    it('a malicious package stops the start before any check or worker runs', async () => {
+      const project = prProject({});
+      const result = await project.runPr({ securityCheck: async () => ({ status: 'malicious', summary: 'Security: MALICIOUS package: bad@1.0.0.' }) });
+      assert.equal(result.status, 'not-ready');
+      assert.match(result.problems[0], /bad@1\.0\.0/);
+      assert.equal(project.calls().length, 0);
+      assert.equal(existsSync(join(project.root, '.claude', 'factory', 'baseline.json')), false);
+    });
+
+    it('a check that crashes does not stop the run, and the summary says it was not checked', async () => {
+      const project = prProject({});
+      const result = await project.runPr({ securityCheck: async () => { throw new Error('fetch failed'); } });
+      assert.equal(result.status, 'done', JSON.stringify(result));
+      assert.match(readFileSync(join(project.root, '.claude', 'factory', 'summary.md'), 'utf8'), /NOT CHECKED: fetch failed/);
+    });
+
+    it('does not upgrade on top of the commits of another branch, where the plan cannot start either', async () => {
+      const project = prProject({});
+      git(project.root, 'switch', '-q', '-c', 'someone/else');
+      writeFileSync(join(project.root, 'other.txt'), 'x');
+      git(project.root, 'add', 'other.txt');
+      git(project.root, 'commit', '-q', '-m', 'Other work');
+      const seen = [];
+      const result = await project.runPr({ securityCheck: upgrade(project, seen) }, { FACTORY_SUPERVISOR: 'off' });
+      assert.equal(result.status, 'stopped');
+      assert.deepEqual(seen, [true]);
+      git(project.root, 'switch', '-q', 'main');
+      assert.equal((await project.runPr({ securityCheck: upgrade(project, seen) })).status, 'done');
+      assert.deepEqual(seen, [true, false], 'from the default branch the upgrade is made after all');
+    });
+
+    it('without the option nothing about security is said or saved', async () => {
+      const project = prProject({});
+      assert.equal((await project.runPr()).status, 'done');
+      assert.equal(project.output.filter((line) => /security/i.test(line)).length, 0);
+      assert.equal(JSON.parse(readFileSync(join(project.root, '.claude', 'factory', 'driver-state.json'), 'utf8')).security, undefined);
+    });
+  });
+
   it('waits for checks that appear late instead of calling the repository one without CI', async () => {
     const project = prProject({ ci: { checks: { 1: ['none', 'none', 'pass'] } } });
     const result = await project.runPr();
