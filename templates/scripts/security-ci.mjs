@@ -15,13 +15,14 @@ const HERE = dirname(fileURLToPath(import.meta.url));
 const MOST_LINES = 100;
 
 /** The scan scripts beside this one. Each comes with an option of the kit, so one can be missing. */
-async function installedScans() {
+export async function installedScans() {
   const load = async (name) => (existsSync(join(HERE, name)) ? import(`./${name}`) : null);
   const [scan, changes, secrets, code] = await Promise.all(['security-scan.mjs', 'security-changes.mjs', 'security-secrets.mjs', 'security-code.mjs'].map(load));
   return {
     allPackages: scan?.scanDependencies,
     newPackages: changes?.checkChangedPackages,
     secrets: secrets?.checkNewSecrets,
+    history: secrets?.checkHistorySecrets,
     code: code?.checkNewCode,
   };
 }
@@ -89,7 +90,7 @@ export async function runSecurityChecks({ root, all = false, scans }) {
   return { failed: results.some(({ status }) => status === 'failed'), sections: results };
 }
 
-const LABELS = { failed: '❌ failed', warning: '⚠️ to look at', 'not checked': '❔ NOT CHECKED', ok: '✅ nothing found', 'not installed': 'not installed' };
+export const LABELS = { failed: '❌ failed', warning: '⚠️ to look at', 'not checked': '❔ NOT CHECKED', ok: '✅ nothing found', 'not installed': 'not installed' };
 
 const place = ({ file, line }) => (line ? `${file}:${line}` : file);
 
@@ -106,9 +107,9 @@ function linesOf({ status, findings, notChecked, settings, advice, option }) {
 /** File names and messages come from the pull request. `::` at the start of a line and `##[` are orders to the runner. */
 const harmless = (text) => text.replace(/[\r\n]+/g, ' ').replaceAll('::', ': :').replaceAll('##[', '# #[');
 
-export function consoleText({ sections: results }, all) {
+export function consoleText({ sections: results }, all, labels = LABELS) {
   const lines = [`Security checks of ${all ? 'the whole project' : 'what the pull request adds'}`];
-  for (const section of results) lines.push('', `${section.title}: ${LABELS[section.status]}`, ...linesOf(section));
+  for (const section of results) lines.push('', `${section.title}: ${labels[section.status]}`, ...linesOf(section));
   return lines.map(harmless).join('\n');
 }
 

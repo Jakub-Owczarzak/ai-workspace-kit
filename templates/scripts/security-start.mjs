@@ -11,8 +11,7 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { recordBaseline } from './factory-guard.mjs';
-import { addChangelogEntry, changelogMode, startServices } from './factory-run.mjs';
-import { fixDependencies, formatResult } from './security-fix.mjs';
+import { addChangelogEntry, changelogMode, startServices } from './factory-project.mjs';
 import { loadWorkflowConfig } from './workflow-config.mjs';
 
 export const PR_TEXT_FILE = '.claude/factory/pr-security.md';
@@ -59,11 +58,18 @@ export function pullRequestText(result) {
   return `${lines.join('\n')}\n`;
 }
 
-/** Returns null when the setting is off, otherwise { status, branch?, base?, summary }. */
-export async function securityAtStart({ root, env = process.env, out = console.log, continued = false, fix = fixDependencies }) {
+/** The package fix comes with an option of its own (check.security-fix), so it can be missing. */
+const installedFix = async () => (existsSync(new URL('./security-fix.mjs', import.meta.url)) ? import('./security-fix.mjs') : null);
+
+/** Returns null when the setting is off or the package fix is not installed, otherwise { status, branch?, base?, summary }. */
+export async function securityAtStart({ root, env = process.env, out = console.log, continued = false, fix, loadFix = installedFix }) {
   const { controls } = loadWorkflowConfig(root, env);
   const setting = controls['factory.security'].value;
   if (setting === 'off') return null;
+  const packageFix = await loadFix();
+  if (!packageFix) return null;
+  const { formatResult } = packageFix;
+  const runFix = fix ?? packageFix.fixDependencies;
 
   const wantsFix = setting === 'fix' && !continued;
   const mayFix = wantsFix && controls['review.mode'].value !== 'required';
@@ -71,9 +77,10 @@ export async function securityAtStart({ root, env = process.env, out = console.l
   if (wantsFix && !mayFix) out(`note: ${REVIEW_REQUIRED}`);
 
   const attempt = (dryRun) =>
-    fix({
+    runFix({
       root,
       dryRun,
+      branchName: 'factory/security',
       log: (line) => out(`  ${line}`),
       runChecks: () => {
         const agents = join(root, 'AGENTS.md');
@@ -107,7 +114,7 @@ async function main() {
   const root = resolve(rootIndex >= 0 ? args[rootIndex + 1] : '.');
   try {
     const result = await securityAtStart({ root, continued: args.includes('--continued') });
-    console.log(result ? result.summary : 'Security: factory.security is off, so nothing was checked.');
+    console.log(result ? result.summary : 'Security: nothing was checked, because factory.security or the kit option check.security-fix is off.');
     if (result?.status === 'malicious') process.exitCode = 3;
   } catch (error) {
     console.log(`Security: NOT CHECKED: ${error.message}`);

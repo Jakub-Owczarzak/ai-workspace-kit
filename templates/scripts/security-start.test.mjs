@@ -48,6 +48,12 @@ test('a new run fixes; a continued one and the report setting only look; off doe
   assert.deepEqual([off.result, off.dryRuns], [null, []]);
 });
 
+test('without the package fix installed it does nothing and does not stop the run', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'wk-start-'));
+  roots.push(root);
+  assert.equal(await securityAtStart({ root, env: {}, out: () => {}, loadFix: async () => null }), null);
+});
+
 test('with a required review it only reports, and says why', async () => {
   const { dryRuns, output } = await start({ env: { REVIEW_MODE: 'required' } });
   assert.deepEqual(dryRuns, [true]);

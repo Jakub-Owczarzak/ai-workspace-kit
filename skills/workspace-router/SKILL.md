@@ -49,6 +49,7 @@ what order things are true. Fill the tables in section 2 for this project (the s
 | `code-rules` | Setting up or refreshing the project's code rules for the versions it uses, checked against the official documentation (changes no code) |
 | `readable-fix-plan` | Turning review findings or a bug list into one scannable plan with verified links |
 | `ultra-code-quality-review` | A deliberately harsh maintainability review: structure, size, spaghetti growth (only when asked) |
+| `security-check` | The user asks whether the project is secure, or wants to find and fix vulnerable packages, leaked secrets or dangerous code in the whole repository, at any time |
 | `pr-description` | Writing the pull request text from the real diff (never opens the PR) |
 | `changelog-bump` | A commit needs a changelog entry, or a release should bump the version |
 | `figma-sync` | UI changes are pending in the design-sync file, or the user asks to align the design with the app |
