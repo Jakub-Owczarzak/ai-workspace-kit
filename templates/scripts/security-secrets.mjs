@@ -13,12 +13,12 @@
 // count here and the comments are not honoured, so uncommitted work cannot hide its own secret. Gitleaks reads an ignore
 // file from the folder it scans whatever its options say, so it scans copies in a temporary folder without such files.
 import { spawnSync } from 'node:child_process';
-import { copyFileSync, lstatSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join, posix } from 'node:path';
+import { join, posix } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { changedFiles, hasCommit, listFiles, runGit } from './security-git.mjs';
+import { allFiles, changedFiles, copyFromDisk, exportFromCommit, exportFromIndex, hasCommit, listFiles, placeInRepository, runGit } from './security-git.mjs';
 import { ensureTool, TOOLS } from './security-tools.mjs';
 
 const SETTINGS = '.gitleaks.toml';
@@ -32,40 +32,6 @@ const MOST_LINES = 50;
 
 function runGitleaks(program, args, cwd) {
   return spawnSync(program, args, { cwd, encoding: 'utf8', maxBuffer: 256 * 1024 * 1024, timeout: SCAN_TIMEOUT_MS, windowsHide: true });
-}
-
-/** Writes files as git stores them (from `env`'s index) into `folder`. */
-function exportFromIndex(top, paths, folder, env) {
-  mkdirSync(folder, { recursive: true });
-  // No download of large files from an LFS server: their pointer holds no secret.
-  const settings = ['-c', 'core.longpaths=true', '-c', 'filter.lfs.smudge=', '-c', 'filter.lfs.process=', '-c', 'filter.lfs.required=false'];
-  const prefix = `--prefix=${folder.replaceAll('\\', '/')}/`;
-  const written = runGit(top, [...settings, 'checkout-index', '-f', '-z', '--stdin', prefix], { env, input: paths.join('\0') });
-  if (written === null) throw new Error('git could not write out the files to check');
-}
-
-/** Copies files from the working tree into `folder`. Returns the ones that could not be read. */
-function copyFromDisk(top, paths, folder) {
-  mkdirSync(folder, { recursive: true });
-  const unreadable = [];
-  for (const path of paths) {
-    try {
-      if (!lstatSync(join(top, path)).isFile()) continue;
-      mkdirSync(dirname(join(folder, path)), { recursive: true });
-      copyFileSync(join(top, path), join(folder, path));
-    } catch (error) {
-      if (error.code !== 'ENOENT') unreadable.push({ path, reason: error.code ?? error.message });
-    }
-  }
-  return unreadable;
-}
-
-/** The files of a commit, through an index of our own, so the project's index is not touched. */
-function exportFromCommit(top, commit, paths, folder, index) {
-  const env = { ...process.env, GIT_INDEX_FILE: index };
-  if (runGit(top, ['read-tree', commit], { env }) === null) throw new Error(`git could not read ${commit}`);
-  const present = new Set(listFiles(top, ['ls-files', '--cached', '-z'], { env }));
-  exportFromIndex(top, paths.filter((path) => present.has(path)), folder, env);
 }
 
 function parseFindings({ status, stdout, stderr, error }) {
@@ -82,7 +48,7 @@ function textOf({ mode, findings, settings, notChecked }) {
     if (findings.length > MOST_LINES) lines.push(`- and ${findings.length - MOST_LINES} more (--json shows all)`);
     parts.push(
       mode === 'all'
-        ? `${findings.length} possible secrets in the project:\n${lines.join('\n')}\nA real one that was pushed has leaked: revoke it, then take it out.`
+        ? `${findings.length} possible secret${findings.length === 1 ? '' : 's'} in the project:\n${lines.join('\n')}\nA real one that was pushed has leaked: revoke it, then take it out.`
         : `The change contains what looks like a secret:\n${lines.join('\n')}\n` +
             'Take it out: read the value from an environment variable, and keep it in a file that git ignores. For a test, use a value that is clearly fake. ' +
             'A gitleaks:allow comment does not count here. Only the owner accepts a false alarm: in .gitleaks.toml or .gitleaksignore, committed before the change.',
@@ -110,14 +76,12 @@ export async function checkNewSecrets({ root, mode = 'changes', skip = [], getSc
     return { ...result, kind: isProblem ? 'fix' : 'ok', exitCode: isProblem ? 1 : 0, text: textOf(result) };
   };
 
-  const place = runGit(root, ['rev-parse', '--show-toplevel', '--show-prefix']);
-  if (place === null) throw new Error('this is not a git repository');
-  const [top, prefix = ''] = place.split(/\r?\n/);
+  const { top, prefix } = placeInRepository(root);
   const skipped = new Set(skip.map((path) => posix.join(prefix, path)));
   const listed = {
     changes: () => changedFiles(top),
     staged: () => listFiles(top, ['diff', '--cached', '--name-only', '--no-renames', '-z']),
-    all: () => listFiles(top, ['ls-files', '--cached', '--others', '--exclude-standard', '-z']),
+    all: () => allFiles(top),
   }[mode]();
   const isSettings = (path) => path === SETTINGS || path === IGNORE_LIST;
   const settings = mode === 'all' ? [] : listed.filter((path) => isSettings(path) && !skipped.has(path));

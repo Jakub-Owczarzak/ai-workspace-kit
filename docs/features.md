@@ -17,7 +17,7 @@ A **variant** is a profile (**Solo**, **Team** or **Org**), with or without the 
 
 **How you change things.** Every ✅ and ⬜ row is yours to switch. A *feature* (option) is chosen in the setup questions, or later by editing the `enabled` list in `.claude/workspace-kit/choices.json` and running `node .claude/workspace-kit/bin/cli.mjs apply --choices .claude/workspace-kit/choices.json`. A *setting* (control) is changed with `overrides` in `.claude/workflow.json` (for example `"factory.mode": "pr"`), or for one command with the environment variable in the last column (for example `FACTORY_MODE=pr`). The *fixed safeguards* below are not settings.
 
-<details><summary>Features you can switch on or off (55)</summary>
+<details><summary>Features you can switch on or off (56)</summary>
 
 **Rules**
 
@@ -83,6 +83,7 @@ A **variant** is a profile (**Solo**, **Team** or **Org**), with or without the 
 | Dependency security scan (`check.security-scan`) *new in 0.7.0* | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ |   |
 | Dependency security fix (`check.security-fix`) *new in 0.7.0* | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | `check.security-scan`, `factory-core` |
 | Secret scan (`check.secret-scan`) *new in 0.7.0* | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ |   |
+| Dangerous code scan (`check.code-scan`) *new in 0.7.0* | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ |   |
 | Claude-powered checks (`check.claude`) | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | `check.static` |
 | Test-edit guard script and hook (`check.test-edit-guard`) | ⬜ | ✅ | ✅ | ⬜ | ✅ | ✅ | `tests.guard` |
 
