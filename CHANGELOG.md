@@ -19,11 +19,15 @@ On in a new setup, each with its own switch. A scan that could not run says NOT 
 - **A rule for safe code** (`rule.security`) with examples for JavaScript, Python and C#. The reviewer now follows outside
   input through the change and looks at access, secrets, architecture and weakened protections. [#114]
 - **Vulnerable packages** (`check.security-scan`): OSV-Scanner lists known vulnerabilities and malicious packages. [#113]
-- **Fixes at the start of a factory run** (`check.security-fix`): a new run first upgrades packages with a known high or
-  critical vulnerability, in a commit of its own. An upgrade that breaks your checks is undone. `factory.security` sets it to
-  `fix`, `report` or `off`. [#115, #116]
+- **A check of the whole project at any time** (`skill.security-check`): `/wk-security-check` runs every installed scan, explains
+  the findings with the most urgent first and fixes what you approve on a branch of its own. It works on an existing repository,
+  without the factory. `node scripts/security-check.mjs` gives the same report without an assistant. [#127]
+- **Package fixes** (`check.security-fix`): `node scripts/security-fix.mjs` upgrades packages with a known high or critical
+  vulnerability, in a commit of its own. An upgrade that breaks your checks is undone. It works without the factory [#127]; a
+  new factory run starts with it, and `factory.security` sets that to `fix`, `report` or `off`. [#115, #116]
 - **Packages an agent adds** are checked during the run. A malicious one stops it. [#117]
 - **Secrets** (`check.secret-scan`): a new password, token or key blocks the commit, and is found during a run. [#118]
+  `node scripts/security-secrets.mjs --history` looks for secrets in old commits. [#127]
 - **Dangerous code** (`check.code-scan`) in JavaScript, TypeScript, Python and GitHub workflows: a finding goes back to an
   agent once, then to the reviewer. Python and workflows need uv. [#119, #120]
 - **Proof that the checks ran**: the factory's run log and the evidence of each bucket name the checks that found nothing. [#124]

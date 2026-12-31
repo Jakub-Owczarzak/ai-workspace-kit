@@ -1,0 +1,15 @@
+{
+  "should": [
+    "Check the security of this repository",
+    "Is this project safe? Look for vulnerabilities before we start building",
+    "Scan the whole codebase for leaked passwords and keys, also in old commits",
+    "Fix the vulnerable packages in this project",
+    "Run a security audit of this existing repo"
+  ],
+  "shouldNot": [
+    "Review the code quality of this pull request",
+    "Build a login page with email and password",
+    "Write the changelog entry for this commit",
+    "Update all packages to their latest versions"
+  ]
+}

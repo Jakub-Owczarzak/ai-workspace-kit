@@ -5,8 +5,9 @@
 // Usage: node scripts/security-secrets.mjs            every uncommitted change (the factory runs this)
 //        node scripts/security-secrets.mjs --staged   what is about to be committed (the pre-commit hook runs this)
 //        node scripts/security-secrets.mjs --all      list the secrets in the whole project, not in its git history
+//        node scripts/security-secrets.mjs --history  list the secrets in every commit of every branch
 //        Add --json for data.
-// Exit code: 0 nothing new, or it could not be checked (the text says so), or --all; 1 a new secret, or an uncommitted
+// Exit code: 0 nothing new, or it could not be checked (the text says so), or --all, or --history; 1 a new secret, or an uncommitted
 //            change to the Gitleaks settings (without --staged).
 //
 // Gitleaks can be told to be quiet by its settings, its ignore file and `gitleaks:allow` comments. Only committed settings
@@ -26,6 +27,7 @@ const IGNORE_LIST = '.gitleaksignore';
 const DEFAULT_SETTINGS = '[extend]\nuseDefault = true\n';
 const FOUND = 9;
 const SCAN_TIMEOUT_MS = 5 * 60 * 1000;
+const HISTORY_TIMEOUT_MS = 20 * 60 * 1000;
 // A commit must not wait long for a download on a bad connection.
 const HOOK_DOWNLOAD_TIMEOUT_MS = 60 * 1000;
 const MOST_LINES = 50;
@@ -34,7 +36,17 @@ const MOST_LINES = 50;
 const isKitChecksum = ({ File, Secret }) => /(^|\/)\.claude\/workspace-kit\/manifest\.json$/.test(File.replaceAll('\\', '/')) && /^[0-9a-f]{64}$/.test(Secret);
 
 function runGitleaks(program, args, cwd) {
-  return spawnSync(program, args, { cwd, encoding: 'utf8', maxBuffer: 256 * 1024 * 1024, timeout: SCAN_TIMEOUT_MS, windowsHide: true });
+  const timeout = args[0] === 'git' ? HISTORY_TIMEOUT_MS : SCAN_TIMEOUT_MS;
+  return spawnSync(program, args, { cwd, encoding: 'utf8', maxBuffer: 256 * 1024 * 1024, timeout, windowsHide: true });
+}
+
+/** Writes the committed settings into `folder` and returns the options for a scan of `source` in a folder beside them. */
+function scanArguments(top, folder, command, source, settingsFolder) {
+  writeFileSync(join(folder, 'settings.toml'), runGit(top, ['show', `HEAD:${SETTINGS}`]) ?? DEFAULT_SETTINGS);
+  writeFileSync(join(folder, 'ignore'), runGit(top, ['show', `HEAD:${IGNORE_LIST}`]) ?? '');
+  const options = ['--config', `${settingsFolder}/settings.toml`, '--gitleaks-ignore-path', `${settingsFolder}/ignore`, '--ignore-gitleaks-allow'];
+  const output = ['--report-format', 'json', '--report-path', '-', '--exit-code', String(FOUND), '--no-banner', '--no-color', '--log-level', 'error'];
+  return [command, source, ...options, ...output];
 }
 
 function parseFindings({ status, stdout, stderr, error }) {
@@ -94,13 +106,8 @@ export async function checkNewSecrets({ root, mode = 'changes', skip = [], getSc
   const folder = mkdtempSync(join(tmpdir(), 'wk-secrets-'));
   try {
     const program = await getScanner(mode === 'staged' ? { timeoutMs: HOOK_DOWNLOAD_TIMEOUT_MS } : {});
-    writeFileSync(join(folder, 'settings.toml'), runGit(top, ['show', `HEAD:${SETTINGS}`]) ?? DEFAULT_SETTINGS);
-    writeFileSync(join(folder, 'ignore'), runGit(top, ['show', `HEAD:${IGNORE_LIST}`]) ?? '');
-    const scan = (name) => {
-      const options = ['--config', '../settings.toml', '--gitleaks-ignore-path', '../ignore', '--ignore-gitleaks-allow'];
-      const output = ['--report-format', 'json', '--report-path', '-', '--exit-code', String(FOUND), '--no-banner', '--no-color', '--log-level', 'error'];
-      return parseFindings(run(program, ['dir', '.', ...options, ...output], join(folder, name)));
-    };
+    const scanOptions = scanArguments(top, folder, 'dir', '.', '..');
+    const scan = (name) => parseFindings(run(program, scanOptions, join(folder, name)));
 
     let notChecked = [];
     if (mode === 'staged') {
@@ -129,14 +136,63 @@ export async function checkNewSecrets({ root, mode = 'changes', skip = [], getSc
   }
 }
 
+function historyText({ findings, notChecked }) {
+  const parts = [];
+  if (findings.length > 0) {
+    const lines = findings.slice(0, MOST_LINES).map(({ file, line, rule, commit }) => `- ${file}:${line} in ${commit} (${rule})`);
+    if (findings.length > MOST_LINES) lines.push(`- and ${findings.length - MOST_LINES} more (--json shows all)`);
+    parts.push(
+      `${findings.length} possible secret${findings.length === 1 ? '' : 's'} in the git history:\n${lines.join('\n')}\n` +
+        'Everyone with a copy of the repository can read old commits. Revoke a real one where it was made: taking it out of the files does not help.',
+    );
+  }
+  if (notChecked.length > 0) parts.push(`NOT CHECKED for secrets:\n${notChecked.map(({ path, reason }) => `- ${path}: ${reason}`).join('\n')}`);
+  return parts.join('\n\n') || 'No secret found in the git history.';
+}
+
+/**
+ * Looks for secrets in every commit of every branch and tag of this copy. A secret is listed once for each file, whatever
+ * the number of commits that hold it. Returns { exitCode: 0, findings: [{ file, line, rule, commit }], notChecked, text }.
+ */
+export async function checkHistorySecrets({ root, getScanner = (options) => ensureTool(TOOLS.gitleaks, options), run = runGitleaks }) {
+  const { top } = placeInRepository(root);
+  const finish = ({ findings = [], reasons = [] }) => {
+    const notChecked = reasons.map((reason) => ({ path: 'the git history', reason }));
+    return { mode: 'history', exitCode: 0, findings, notChecked, text: historyText({ findings, notChecked }) };
+  };
+  if (!hasCommit(top)) return finish({ reasons: ['there is no commit yet'] });
+  const isShallow = runGit(top, ['rev-parse', '--is-shallow-repository'])?.trim() === 'true';
+  if (isShallow) return finish({ reasons: ['this copy holds only the newest commits; run git fetch --unshallow first'] });
+
+  const folder = mkdtempSync(join(tmpdir(), 'wk-secrets-'));
+  try {
+    const program = await getScanner({});
+    // A mirror without files, so that an uncommitted ignore file cannot hide anything. It shares the objects, so it is quick.
+    if (runGit(folder, ['clone', '--quiet', '--mirror', '--shared', top, 'history']) === null) throw new Error('git could not read out the history');
+    const args = scanArguments(top, folder, 'git', 'history', '.');
+    const unique = new Map();
+    for (const { File, StartLine, RuleID, Secret, Commit } of parseFindings(run(program, [...args, '--log-opts=--all'], folder))) {
+      const finding = { file: File.replaceAll('\\', '/'), line: StartLine, rule: RuleID, commit: Commit.slice(0, 10) };
+      // Gitleaks lists the newest commit first, so the last one is where the secret came in.
+      unique.set(`${finding.file}|${Secret}`, finding);
+    }
+    return finish({ findings: [...unique.values()].sort((one, other) => one.file.localeCompare(other.file) || one.line - other.line) });
+  } catch (error) {
+    return finish({ reasons: [error.message] });
+  } finally {
+    rmSync(folder, { recursive: true, force: true });
+  }
+}
+
 async function main() {
   const args = process.argv.slice(2);
   const mode = args.includes('--all') ? 'all' : args.includes('--staged') ? 'staged' : 'changes';
   try {
-    const result = await checkNewSecrets({ root: process.cwd(), mode });
+    const root = process.cwd();
+    const result = args.includes('--history') ? await checkHistorySecrets({ root }) : await checkNewSecrets({ root, mode });
     if (args.includes('--json')) console.log(JSON.stringify(result, null, 2));
     // In a commit, silence means there is nothing to say.
-    else if (mode !== 'staged' || result.findings.length + result.settings.length + result.notChecked.length > 0) console.log(result.text);
+    else if (mode !== 'staged' || args.includes('--history') || result.findings.length + result.settings.length + result.notChecked.length > 0) console.log(result.text);
     process.exitCode = result.exitCode;
   } catch (error) {
     console.log(`NOT CHECKED for secrets:\n- ${error.message}`);

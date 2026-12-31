@@ -13,7 +13,7 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { restoreDependencies } from './dependency-install.mjs';
-import { recordBaseline } from './factory-guard.mjs';
+import { runProjectChecks } from './project-checks.mjs';
 import { compareVersions, FAILING, isBreaking, scanDependencies } from './security-scan.mjs';
 import { canUpgrade, MINIMUM_AGE_DAYS, upgradePackage } from './security-upgrade.mjs';
 
@@ -164,8 +164,8 @@ function installAll(root, lockfiles, install) {
   return folders.map((folder) => install(folder)).find((result) => !result.ok) ?? { ok: true };
 }
 
-function freeBranchName(root, now) {
-  const base = `factory/security-${new Date(now).toISOString().slice(0, 10)}`;
+function freeBranchName(root, now, branchName) {
+  const base = `${branchName}-${new Date(now).toISOString().slice(0, 10)}`;
   const taken = (name) => runGit(root, ['rev-parse', '--verify', '--quiet', `refs/heads/${name}`]).ok;
   let name = base;
   for (let number = 2; taken(name); number += 1) name = `${base}-${number}`;
@@ -182,10 +182,10 @@ function commitMessage(accepted, fixed) {
 }
 
 /** Returns { branch } or { error }. After an error the checkout is on the branch it started from, with nothing staged. */
-function commitUpgrade({ root, now, accepted, fixed, beforeCommit }) {
+function commitUpgrade({ root, now, branchName, accepted, fixed, beforeCommit }) {
   const start = runGit(root, ['symbolic-ref', '--short', '-q', 'HEAD']).output.trim();
   const startCommit = runGit(root, ['rev-parse', 'HEAD']).output.trim();
-  const branch = freeBranchName(root, now);
+  const branch = freeBranchName(root, now, branchName);
   const created = runGit(root, ['switch', '--quiet', '-c', branch]);
   if (!created.ok) return { error: created.error };
 
@@ -219,8 +219,9 @@ export async function fixDependencies({
   scan = scanDependencies,
   upgrade = upgradePackage,
   install = restoreDependencies,
-  runChecks = recordBaseline,
+  runChecks = runProjectChecks,
   beforeCommit = () => {},
+  branchName = 'security/upgrade',
   now = Date.now(),
   log = console.error,
 }) {
@@ -284,7 +285,7 @@ export async function fixDependencies({
 
     const stillThere = new Set(after.findings.map((finding) => `${finding.lockfile}|${finding.package}|${finding.id}`));
     const fixed = serious.filter((finding) => !stillThere.has(`${finding.lockfile}|${finding.package}|${finding.id}`));
-    const commit = commitUpgrade({ root, now, accepted, fixed, beforeCommit });
+    const commit = commitUpgrade({ root, now, branchName, accepted, fixed, beforeCommit });
     if (commit.error) return undone(`The commit was refused: ${commit.error}`);
     const provenBy = Object.keys(checksBefore).filter((name) => checksBefore[name].exit === 0);
     const notProvenBy = Object.keys(checksBefore).filter((name) => checksBefore[name].exit !== 0);

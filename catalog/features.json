@@ -53,8 +53,17 @@
       "group": "quality",
       "title": "Dependency security fix",
       "what": "Upgrades packages with a known high or critical vulnerability, proves the upgrade with your own checks and commits it to a branch of its own.",
-      "impact": "Installs the fix scripts, plus the scan and the factory guard they need. A new factory run starts the fix (the factory.security setting), and you can start it yourself. It never applies a major upgrade and never pushes. A failed check puts everything back.",
+      "impact": "Installs the fix scripts, plus the scan they need. You can start it yourself, and a new factory run starts it (the factory.security setting). It never applies a major upgrade and never pushes. A failed check puts everything back.",
       "options": ["check.security-fix"],
+      "controls": {}
+    },
+    {
+      "id": "security-check",
+      "group": "quality",
+      "title": "Security check of the whole project",
+      "what": "Checks the whole project when you ask (/wk-security-check), explains the findings and fixes what you approve.",
+      "impact": "Installs a skill and the script node scripts/security-check.mjs, plus the dependency scan. Works on an existing repository without the factory. It never pushes or merges.",
+      "options": ["skill.security-check"],
       "controls": {}
     },
     {

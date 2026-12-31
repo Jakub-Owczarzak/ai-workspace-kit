@@ -101,8 +101,7 @@ for the chosen profile.
 3. **Round 3: what to install.** One group per message, as a short list, then ask "accept the preselection or
    change it?": rules; skills; hooks and CI; review gate and checks; templates and settings. If the user
    wants changes, ask which ids. Options marked `appliesWhen` are off unless that condition is true for this
-   project, whatever their `default` says: `check.security-fix` only after a yes in Round 1b (it would add the whole
-   factory), `workflow.security` only when the git remote is on GitHub. When it is true, preselect those with `default` on
+   project, whatever their `default` says: `workflow.security` only when the git remote is on GitHub. When it is true, preselect those with `default` on
    and offer the others. For the two about AI models, `node .claude/workspace-kit/templates/scripts/injection-test.mjs --detect` shows
    what the project uses. Options in `requires` are added automatically; say which.
 4. **Round 4: project facts for what was chosen.** Ask only for what a chosen option needs, using what you

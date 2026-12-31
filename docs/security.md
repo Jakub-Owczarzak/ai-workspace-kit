@@ -6,9 +6,10 @@ Each one is an option with its own switch. A new setup preselects those marked "
 |---|---|---|---|
 | `rule.security` | tells the assistant how to write safe code | in every session | on |
 | `check.security-scan` | finds packages with known vulnerabilities, and malicious packages | by hand, in a factory run | on |
-| `check.security-fix` | upgrades the vulnerable ones | at the start of a factory run | on with the factory |
-| `check.secret-scan` | finds passwords, tokens and keys | before a commit, in a factory run | on |
-| `check.code-scan` | finds dangerous JavaScript, TypeScript, Python and GitHub workflows | in a factory run | on |
+| `check.security-fix` | upgrades the vulnerable ones | by hand, at the start of a factory run | on |
+| `skill.security-check` | runs every scan above and below on the whole project, explains the findings and fixes what you approve | when you ask: `/wk-security-check` | on |
+| `check.secret-scan` | finds passwords, tokens and keys | by hand, before a commit, in a factory run | on |
+| `check.code-scan` | finds dangerous JavaScript, TypeScript, Python and GitHub workflows | by hand, in a factory run | on |
 | `workflow.security` | runs the scans above that are on | on GitHub: every pull request, every week | on for a project on GitHub |
 | `rule.ai-features` | tells the assistant how to build a chat or an agent safely | when such a feature changes | when the project uses AI |
 | `check.injection-test` | tries whether a stranger's text can give orders to your own chat or agent | by hand | when the project uses AI |
@@ -27,10 +28,10 @@ Each one is an option with its own switch. A new setup preselects those marked "
 An upgrade turns nothing on. Add the ones you want to `enabled` in `.claude/workspace-kit/choices.json` and run `apply` again:
 
 ```text
-"rule.security", "check.security-scan", "check.secret-scan", "check.code-scan", "workflow.security", "check.security-fix"
+"rule.security", "check.security-scan", "check.secret-scan", "check.code-scan", "check.security-fix", "skill.security-check", "workflow.security"
 ```
 
-Leave out `workflow.security` without GitHub, and `check.security-fix` without the factory. Secrets and problems that are
+Leave out `workflow.security` without GitHub. Secrets and problems that are
 already in the project block nothing: only new ones do. The weekly run on GitHub does turn red for a vulnerable package.
 
 ## On GitHub
@@ -49,7 +50,7 @@ A pull request is compared with its target branch.
 - The scan scripts are taken from the target branch, so a pull request cannot change them for its own check. It can change the
   workflow file itself: read such a change before you merge.
 - Only the end result of a pull request is searched for secrets. One that an earlier commit added and a later one removed is
-  not found, although it has leaked.
+  not found, although it has leaked. `node scripts/security-check.mjs --history` finds it.
 - GitLab is not covered.
 
 ## Apps with a chat or an agent

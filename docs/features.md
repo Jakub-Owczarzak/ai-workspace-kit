@@ -17,7 +17,7 @@ A **variant** is a profile (**Solo**, **Team** or **Org**), with or without the 
 
 **How you change things.** Every ✅ and ⬜ row is yours to switch. A *feature* (option) is chosen in the setup questions, or later by editing the `enabled` list in `.claude/workspace-kit/choices.json` and running `node .claude/workspace-kit/bin/cli.mjs apply --choices .claude/workspace-kit/choices.json`. A *setting* (control) is changed with `overrides` in `.claude/workflow.json` (for example `"factory.mode": "pr"`), or for one command with the environment variable in the last column (for example `FACTORY_MODE=pr`). The *fixed safeguards* below are not settings.
 
-<details><summary>Features you can switch on or off (59)</summary>
+<details><summary>Features you can switch on or off (60)</summary>
 
 **Rules**
 
@@ -58,6 +58,7 @@ A **variant** is a profile (**Solo**, **Team** or **Org**), with or without the 
 | Run the factory (`skill.run-factory`) | ⬜ | ⬜ | ⬜ | ✅ | ✅ | ✅ | `factory-core`, `review-gate`, `skill.pr-description` |
 | Run the script-driven factory (experimental) (`skill.run-factory-driver`) *new in 0.6.0* | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | `factory-driver` |
 | Run the script-driven factory on a local model (experimental) (`skill.run-factory-driver-local`) *new in 0.6.0* | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | `factory-driver`, `check.local-llm-check` |
+| Security check of the whole project (`skill.security-check`) *new in 0.7.0* | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | `check.security-scan` |
 
 **Hooks and CI**
 
@@ -83,7 +84,7 @@ A **variant** is a profile (**Solo**, **Team** or **Org**), with or without the 
 | Screenshot helper (`check.e2e-shots`) | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ |   |
 | Config checks (`check.static`) | ✅ | ✅ | ✅ | 🔒 | 🔒 | 🔒 |   |
 | Dependency security scan (`check.security-scan`) *new in 0.7.0* | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |   |
-| Dependency security fix (`check.security-fix`) *new in 0.7.0* | ⬜ | ⬜ | ⬜ | ✅ | ✅ | ✅ | `check.security-scan`, `factory-core` |
+| Dependency security fix (`check.security-fix`) *new in 0.7.0* | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | `check.security-scan` |
 | Secret scan (`check.secret-scan`) *new in 0.7.0* | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |   |
 | Dangerous code scan (`check.code-scan`) *new in 0.7.0* | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |   |
 | Prompt injection tests (`check.injection-test`) *new in 0.7.0* | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ |   |

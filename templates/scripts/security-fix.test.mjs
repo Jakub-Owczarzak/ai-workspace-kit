@@ -90,7 +90,7 @@ test('a compatible fix ends as one commit on its own branch', async () => {
   const result = await app.run({ upgrade: app.upgradingTo({ lodash: '4.17.21' }) });
   assert.equal(result.status, 'fixed');
   assert.equal(result.exitCode, 0);
-  assert.equal(result.branch, 'factory/security-2026-12-30');
+  assert.equal(result.branch, 'security/upgrade-2026-12-30');
   assert.equal(app.git('branch', '--show-current'), result.branch);
   assert.equal(app.git('rev-list', '--count', 'main..HEAD'), '1');
   assert.equal(app.git('diff', '--name-only', 'main..HEAD'), 'package-lock.json');
@@ -101,9 +101,9 @@ test('a compatible fix ends as one commit on its own branch', async () => {
 
 test('a second fix on the same day gets its own branch name', async () => {
   const app = project(LODASH);
-  app.git('branch', 'factory/security-2026-12-30');
+  app.git('branch', 'security/upgrade-2026-12-30');
   const { branch } = await app.run({ upgrade: app.upgradingTo({ lodash: '4.17.21' }) });
-  assert.equal(branch, 'factory/security-2026-12-30-2');
+  assert.equal(branch, 'security/upgrade-2026-12-30-2');
 });
 
 test('a check that passed before and fails after puts everything back', async () => {

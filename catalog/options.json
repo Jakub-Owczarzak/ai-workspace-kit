@@ -679,7 +679,7 @@
       "impact": "Only used when the factory is on (factory.mode is local or pr). It never merges or deploys. Keeps its counts and report in .claude/factory/, which is git-ignored. The builder subagent is a Claude Code feature.",
       "default": false,
       "requires": ["check.static"],
-      "installs": ["templates/scripts/factory-guard.mjs", "templates/scripts/design-guard.mjs", "templates/scripts/autonomy.mjs", "templates/scripts/factory-manager.mjs", "templates/scripts/dependency-install.mjs", "templates/agents/factory-builder.md"],
+      "installs": ["templates/scripts/factory-guard.mjs", "templates/scripts/project-checks.mjs", "templates/scripts/factory-project.mjs", "templates/scripts/security-start.mjs", "templates/scripts/design-guard.mjs", "templates/scripts/autonomy.mjs", "templates/scripts/factory-manager.mjs", "templates/scripts/dependency-install.mjs", "templates/agents/factory-builder.md"],
       "touches": ["scripts/factory-guard.mjs", "scripts/design-guard.mjs", "scripts/autonomy.mjs (the deny lists of the autonomous mode)", "scripts/factory-manager.mjs (starts the AI manager headless: clean, no permission prompts, deny list, cost recorded)", ".claude/agents/factory-builder.md", ".claude/factory/ (git-ignored)"]
     },
     {
@@ -841,20 +841,33 @@
       "kind": "check",
       "title": "Dependency security fix",
       "what": "A script that upgrades packages with a known high or critical vulnerability when a compatible fixed version exists, runs the project's own checks before and after, and commits the new lockfile to a branch of its own. When a check fails, it puts everything back.",
-      "impact": "A new factory run starts it (the factory.security setting), and you can: node scripts/security-fix.mjs (add --dry-run to only see the plan). It upgrades with npm, pnpm and uv; for others it names the packages to upgrade. It installs the new versions, so their normal install scripts run. It never applies a major upgrade, never takes a version younger than 3 days, never pushes, and stops at a known malicious package.",
+      "impact": "Works without the factory: node scripts/security-fix.mjs (add --dry-run to only see the plan). A new factory run also starts it (the factory.security setting). It upgrades with npm, pnpm and uv; for others it names the packages to upgrade. It installs the new versions, so their normal install scripts run. It never applies a major upgrade, never takes a version younger than 3 days, never pushes, and stops at a known malicious package.",
       "default": true,
-      "appliesWhen": "The factory is chosen",
       "since": "0.7.0",
-      "requires": ["check.security-scan", "factory-core"],
-      "installs": ["templates/scripts/security-fix.mjs", "templates/scripts/security-upgrade.mjs", "templates/scripts/security-start.mjs"],
-      "touches": ["scripts/", "your lockfiles, on a branch named factory/security-<date>"]
+      "requires": ["check.security-scan"],
+      "installs": ["templates/scripts/security-fix.mjs", "templates/scripts/security-upgrade.mjs", "templates/scripts/project-checks.mjs", "templates/scripts/dependency-install.mjs"],
+      "touches": ["scripts/", "your lockfiles, on a branch named security/upgrade-<date> (factory/security-<date> in a factory run)"]
+    },
+    {
+      "id": "skill.security-check",
+      "kind": "skill",
+      "source": "skills/security-check",
+      "installAs": "wk-security-check",
+      "title": "Security check of the whole project",
+      "what": "Checks the whole project at any time, with /wk-security-check or in your own words: runs every installed scan, explains the findings in plain words with the most urgent first, and fixes what you approve on a separate branch. Works on an existing repository, without the factory or a plan.",
+      "impact": "Runs only when you ask for it. node scripts/security-check.mjs gives the same report without an assistant; --history also looks for secrets in old commits. It runs the scans that are on and names the others. It never pushes or merges. A deeper review of the code by the assistant is offered and costs more tokens.",
+      "default": true,
+      "since": "0.7.0",
+      "requires": ["check.security-scan"],
+      "installs": ["templates/scripts/security-check.mjs", "templates/scripts/security-ci.mjs"],
+      "touches": [".claude/skills/wk-security-check/", "scripts/"]
     },
     {
       "id": "check.secret-scan",
       "kind": "check",
       "title": "Secret scan",
       "what": "Finds passwords, tokens and keys in uncommitted changes, in every language. A new one blocks the commit (with the pre-commit hook option) and goes back to an agent during a factory run. One that is already committed blocks nothing.",
-      "impact": "Commits take a second or two longer. node scripts/security-secrets.mjs --all lists secrets in the whole project, not in its git history. The first run downloads Gitleaks (about 9 MB, checksum verified) to a cache folder in your home; when that fails, the commit goes through with a warning. Nothing about the project is sent anywhere, and the secret itself is never printed. To accept a false alarm, commit a .gitleaks.toml or .gitleaksignore first.",
+      "impact": "Commits take a second or two longer. node scripts/security-secrets.mjs --all lists secrets in the whole project, and --history those in old commits. The first run downloads Gitleaks (about 9 MB, checksum verified) to a cache folder in your home; when that fails, the commit goes through with a warning. Nothing about the project is sent anywhere, and the secret itself is never printed. To accept a false alarm, commit a .gitleaks.toml or .gitleaksignore first.",
       "default": true,
       "since": "0.7.0",
       "installs": [
