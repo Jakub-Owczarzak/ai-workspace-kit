@@ -40,6 +40,15 @@
       "controls": { "static.checks": { "on": true, "off": false } }
     },
     {
+      "id": "security-scan",
+      "group": "quality",
+      "title": "Dependency security scan",
+      "what": "Finds packages with known vulnerabilities and known malicious packages in the project's lockfiles.",
+      "impact": "Installs the scan scripts; you start the scan yourself. The first run downloads OSV-Scanner to a cache folder in your home. Package names and versions are sent to OSV.dev unless you use --offline.",
+      "options": ["check.security-scan"],
+      "controls": {}
+    },
+    {
       "id": "claude-checks",
       "group": "quality",
       "title": "Checks that run Claude locally",
