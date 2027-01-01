@@ -41,6 +41,8 @@ together, and run the checks as one command. Decide what you need before you rea
    user-visible "Done when" items (one test each, finding elements by role or text, a screenshot saved to
    `e2e-out/<feature>-<state>.png`), run that command, and report its real result. If the platform is missing (no
    browser, no emulator, no device), report `blocked` with what is missing; never report e2e as passing.
+   While fixing a failed Playwright test, run only what failed (`--last-failed`, or the spec file), not the whole suite
+   again: a full suite can take a long time, and the caller's verification runs it whole.
    When the bucket has a `Journeys:` line, each e2e test starts at the plan's entry point and clicks through the
    journey; it does not open the screen by its URL. If nothing links to the screen, add the link: that is part of
    the bucket.
