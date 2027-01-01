@@ -1632,6 +1632,13 @@ describe('preflight', () => {
         assert.equal(phoneNote(preflight(root, native(join(root, 'bin')))), undefined);
       }, { plan: E2E_PLAN, files: { 'AGENTS.md': AGENTS_WITH, ...tools } });
     });
+
+    it('finds the adb of an Android SDK that is not on the PATH', () => {
+      withProject((root) => {
+        const { env, run } = native(join(root, 'bin'));
+        assert.equal(phoneNote(preflight(root, { env: { ...env, ANDROID_HOME: join(root, 'sdk') }, run })), undefined);
+      }, { plan: E2E_PLAN, files: { 'AGENTS.md': AGENTS_WITH, 'bin/maestro': '', 'bin/maestro.cmd': '', 'sdk/platform-tools/adb': '' } });
+    });
   });
 
   it('never throws when a command cannot be started', () => {

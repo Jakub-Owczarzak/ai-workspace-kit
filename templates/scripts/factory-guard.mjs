@@ -769,6 +769,12 @@ export function e2eBucketNote(root, planText, buckets) {
   return { wanted, none };
 }
 
+/** Whether an Android SDK holds adb: Android Studio installs it without adding it to the PATH. */
+function sdkAdb(env) {
+  const sdks = [env.ANDROID_HOME, env.ANDROID_SDK_ROOT, env.LOCALAPPDATA && join(env.LOCALAPPDATA, 'Android', 'Sdk'), env.HOME && join(env.HOME, 'Library', 'Android', 'sdk'), env.HOME && join(env.HOME, 'Android', 'Sdk')];
+  return sdks.filter(Boolean).some((sdk) => ['adb', 'adb.exe'].some((name) => existsSync(join(sdk, 'platform-tools', name))));
+}
+
 /**
  * Phone testing this run cannot do, said at the start and not when a command fails hours in. Notes only: a plan may name
  * Maestro for a check the owner does by hand, and a project's own command may reach a phone in a way not seen here.
@@ -780,8 +786,8 @@ function phoneNotes(result, planText, wanted, env) {
   }
   if (!wanted.length) return [];
   const has = toolFinder(env, process.platform);
-  const missing = [!has('maestro') && 'maestro', !has('adb') && !has('xcrun') && 'adb (Android) or xcrun (iOS)'].filter(Boolean);
-  return missing.length ? [`tests.e2e is native, but this machine does not have on its PATH: ${missing.join(', ')}. The run stops at the first phone test. Set it up before the run reaches that bucket.`] : [];
+  const missing = [!has('maestro') && 'maestro', !has('adb') && !has('xcrun') && !sdkAdb(env) && 'adb (Android) or xcrun (iOS)'].filter(Boolean);
+  return missing.length ? [`tests.e2e is native, but this machine does not have: ${missing.join(', ')}. The run stops at the first phone test. Set it up before the run reaches that bucket.`] : [];
 }
 
 /**
