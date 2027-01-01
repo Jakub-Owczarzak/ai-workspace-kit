@@ -3,6 +3,13 @@
 What changes for a user of the kit, per release. Numbers in brackets are pull requests. **Experimental** means
 it has run with stand-in workers or a few real runs only. Releases before 0.6.0 have no entry here.
 
+## Unreleased
+
+### Changed
+
+- The Maestro guide of `e2e-tests` says what one real run showed (Expo Go on an Android emulator): where `adb` is, how to
+  start the app, the exit code, where the screenshots go. Native testing stays experimental. [#136]
+
 ## 0.7.1 (2026-12-31)
 
 ### Upgrading
