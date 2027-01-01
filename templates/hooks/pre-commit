@@ -24,7 +24,9 @@ else
   # Git hooks run Node without a terminal, so the prompt is read here from /dev/tty and passed on as
   # environment variables. Non-terminal commits (assistants, GUI clients, CI) must set the variables.
   if [ -z "$CHANGELOG_BUMP" ] || [ -z "$CHANGELOG_ENTRY" ]; then
-    if { : < /dev/tty; } 2>/dev/null; then
+    # In a subshell: ":" is a special built-in, so a failed redirect on it in this shell ends the whole hook at once,
+    # with the error thrown away.
+    if ( : < /dev/tty ) 2>/dev/null; then
       printf 'Bump type (patch/minor/major) [patch]: ' > /dev/tty
       # Husky runs this with `sh -e`, so a failed read must not stop the script here.
       read -r CHANGELOG_BUMP < /dev/tty || true

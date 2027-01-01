@@ -3,6 +3,17 @@
 What changes for a user of the kit, per release. Numbers in brackets are pull requests. **Experimental** means
 it has run with stand-in workers or a few real runs only. Releases before 0.6.0 have no entry here.
 
+## Unreleased
+
+### Upgrading
+
+- Apps that installed the commit hook get the fix when the kit applies its hooks again.
+
+### Fixed
+
+- A commit without a terminal (an assistant, a Git program with a window) and without `CHANGELOG_BUMP` and
+  `CHANGELOG_ENTRY` says what is missing. Before, the commit hook ended with no message at all. [#133]
+
 ## 0.7.1 (2026-12-31)
 
 ### Upgrading
