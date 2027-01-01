@@ -73,7 +73,7 @@ describe('the time a check gets', () => {
 });
 
 describe('the browser workers of the e2e command', () => {
-  function ran(freeGigabytes, settings) {
+  function ran(freeGigabytes, settings, others = []) {
     const root = project('npm run e2e   # e2e');
     writeFileSync(join(root, 'package.json'), JSON.stringify({ scripts: { e2e: 'playwright test' } }));
     if (settings) {
@@ -85,9 +85,18 @@ describe('the browser workers of the e2e command', () => {
       commands.push(command);
       return { status: 0 };
     };
-    verifyBucket(root, '1', { e2e: true, run, freeBytes: freeGigabytes * 2 ** 30 });
+    const e2eRunsDir = join(root, 'runs');
+    mkdirSync(e2eRunsDir);
+    for (const pid of others) writeFileSync(join(e2eRunsDir, String(pid)), '');
+    verifyBucket(root, '1', { e2e: true, run, freeBytes: freeGigabytes * 2 ** 30, e2eRunsDir });
     return commands.at(-1);
   }
+
+  it('are shared with another run that is testing now, and not with one that is gone', () => {
+    // The parent of this process is alive and is not this process; no process has the second id.
+    assert.equal(ran(20, undefined, [process.ppid]), 'npm run e2e -- --workers=4');
+    assert.equal(ran(20, undefined, [2 ** 30]), 'npm run e2e -- --workers=8');
+  });
 
   it('fit the free memory, from 2 to 8', () => {
     for (const [free, workers] of [[0.5, 2], [4.2, 3], [5.5, 4], [20, 8]]) {
