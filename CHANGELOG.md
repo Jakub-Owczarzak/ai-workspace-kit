@@ -3,6 +3,13 @@
 What changes for a user of the kit, per release. Numbers in brackets are pull requests. **Experimental** means
 it has run with stand-in workers or a few real runs only. Releases before 0.6.0 have no entry here.
 
+## Unreleased
+
+### Changed
+
+- While fixing failed browser tests, a factory run is told to run only what failed and to run the whole suite at
+  verification. [#137]
+
 ## 0.7.1 (2026-12-31)
 
 ### Upgrading

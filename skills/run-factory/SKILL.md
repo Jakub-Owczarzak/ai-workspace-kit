@@ -144,7 +144,8 @@ The preflight lists the buckets still to build. For each one:
    a result that is not in the evidence file was not verified. Run the commands on the bucket's "Verify by" line too, when it has one. A command
    that failed at the baseline and fails again is shown as "as before the run" and does not fail the verification. If it
    exits 1, give the real failing output to a new builder run (same handoff path) and verify again, at most 3 times per
-   bucket, then stop (section 4). **A check whose program "was not found" never ran:** that is the setup of your shell, not
+   bucket, then stop (section 4). When browser tests failed, the builder gets them passing on their own first
+   (`--last-failed`) and only then do you verify again, which runs the whole suite. **A check whose program "was not found" never ran:** that is the setup of your shell, not
    the code, so it goes to no builder and does not count as a try. Put the program on `PATH` for the verify command, or
    stop and tell the owner which one is missing.
    A `new packages` line looks at packages the builder added, before anything else runs. When it fails, give its text to the
