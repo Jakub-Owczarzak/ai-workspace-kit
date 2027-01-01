@@ -3,6 +3,13 @@
 What changes for a user of the kit, per release. Numbers in brackets are pull requests. **Experimental** means
 it has run with stand-in workers or a few real runs only. Releases before 0.6.0 have no entry here.
 
+## Unreleased
+
+### Fixed
+
+- Two runs testing in a browser on one machine share the workers. Before, each fitted them to the free memory on its own,
+  so together they started up to sixteen browsers. [#135]
+
 ## 0.7.1 (2026-12-31)
 
 ### Upgrading
