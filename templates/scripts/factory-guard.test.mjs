@@ -1598,6 +1598,40 @@ describe('preflight', () => {
         assert.ok(result.notes.some((note) => /3a/.test(note) && /tests\.e2e is off/.test(note)));
       }, { plan: E2E_PLAN, files: { 'AGENTS.md': AGENTS_WITHOUT } });
     });
+
+    const PHONE_PLAN = E2E_PLAN.replace('- E2E: yes', '- E2E: yes\n- Proven on a phone by Maestro.');
+    const phoneNote = (result) => result.notes.find((note) => /phone/.test(note));
+
+    it('says that a plan naming Maestro is not tested on a phone when tests.e2e is browser', () => {
+      withProject((root) => {
+        const result = preflight(root, options);
+        assert.equal(result.ok, true);
+        assert.match(phoneNote(result) ?? '', /names Maestro.*tests nothing on a phone/);
+      }, { plan: PHONE_PLAN, files: { 'AGENTS.md': AGENTS_WITH } });
+    });
+
+    it('says nothing about a phone when the plan does not name one', () => {
+      withProject((root) => {
+        assert.equal(phoneNote(preflight(root, options)), undefined);
+      }, { plan: E2E_PLAN, files: { 'AGENTS.md': AGENTS_WITH } });
+    });
+
+    const native = (path) => ({ env: { ...pr, TEST_E2E: 'native', PATH: path, Path: path }, run: fakeRun({ ...GOOD_GIT, ...GOOD_GH }) });
+
+    it('names the phone tools a native run does not have', () => {
+      withProject((root) => {
+        const result = preflight(root, native(join(root, 'bin')));
+        assert.equal(result.ok, true);
+        assert.match(phoneNote(result) ?? '', /maestro, adb \(Android\) or xcrun \(iOS\)/);
+      }, { plan: E2E_PLAN, files: { 'AGENTS.md': AGENTS_WITH } });
+    });
+
+    it('says nothing when a native run has Maestro and a way to reach a phone', () => {
+      const tools = Object.fromEntries(['maestro', 'maestro.cmd', 'adb', 'adb.cmd'].map((name) => [`bin/${name}`, '']));
+      withProject((root) => {
+        assert.equal(phoneNote(preflight(root, native(join(root, 'bin')))), undefined);
+      }, { plan: E2E_PLAN, files: { 'AGENTS.md': AGENTS_WITH, ...tools } });
+    });
   });
 
   it('never throws when a command cannot be started', () => {

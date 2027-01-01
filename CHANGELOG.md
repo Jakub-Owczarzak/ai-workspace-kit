@@ -3,6 +3,13 @@
 What changes for a user of the kit, per release. Numbers in brackets are pull requests. **Experimental** means
 it has run with stand-in workers or a few real runs only. Releases before 0.6.0 have no entry here.
 
+## Unreleased
+
+### Fixed
+
+- Preflight says at the start when a run cannot test on a phone: the plan names Maestro but `tests.e2e` is not `native`,
+  or the phone tools are missing. Before, a missing tool showed only when a test command failed. [#132]
+
 ## 0.7.1 (2026-12-31)
 
 ### Upgrading
