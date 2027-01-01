@@ -3,6 +3,13 @@
 What changes for a user of the kit, per release. Numbers in brackets are pull requests. **Experimental** means
 it has run with stand-in workers or a few real runs only. Releases before 0.6.0 have no entry here.
 
+## Unreleased
+
+### Fixed
+
+- The cleanup at the end of a run keeps reference images in a `design/` folder that a tracked file of the project
+  reads, and names that file. Before, it deleted them and the test that compared against them failed. [#134]
+
 ## 0.7.1 (2026-12-31)
 
 ### Upgrading

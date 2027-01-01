@@ -1571,6 +1571,16 @@ export function cleanRunFiles(root, { run = spawnSync } = {}) {
         .filter((path) => /\.png$/i.test(path))
     : [];
   for (const path of unpublished) candidates.delete(path);
+  // Reference images a committed test or script reads by their folder are not leftovers: deleting them turns that test red.
+  const needed = [];
+  const images = [...new Set([...exported, ...exporterNamed])].filter((path) => !tracked.has(path) && existsSync(join(root, path)));
+  for (const folder of new Set(images.map((path) => dirname(path)))) {
+    const reader = folder === 'design' || folder.startsWith('design/sources') ? undefined : readerOf(root, folder, run);
+    if (!reader) continue;
+    const kept = images.filter((path) => dirname(path) === folder);
+    for (const path of kept) candidates.delete(path);
+    needed.push({ folder, reader, files: kept.length });
+  }
   let removed = 0;
   const folders = new Set();
   for (const path of candidates) {
@@ -1587,7 +1597,20 @@ export function cleanRunFiles(root, { run = spawnSync } = {}) {
   rmSync(join(root, EXPORTED_IMAGES), { force: true });
   // A leftover folder that held no file at all was not reached by the loop above.
   for (const name of [...leftovers, 'shots']) removeEmptyFolders(join(factoryDir, name));
-  return unpublished.length ? { removed, unpublished: unpublished.length } : { removed };
+  return { removed, ...(unpublished.length && { unpublished: unpublished.length }), ...(needed.length && { needed }) };
+}
+
+/** A tracked file of the project that names `folder`: not a document, a design file or a file the kit wrote. Undefined when none does. */
+function readerOf(root, folder, run) {
+  const found = run('git', ['grep', '-lzF', '-e', folder, '--', '.', ':(exclude)design', ':(exclude).claude', ':(exclude)*.md'], { cwd: root, encoding: 'utf8' });
+  if (found.status !== 0) return undefined;
+  let kit = {};
+  try {
+    kit = JSON.parse(readFileSync(join(root, KIT_MANIFEST), 'utf8')).files ?? {};
+  } catch {
+    // No manifest: every file that names the folder is the project's.
+  }
+  return String(found.stdout ?? '').split('\0').filter(Boolean).find((path) => !Object.hasOwn(kit, path));
 }
 
 const RUN_LEFTOVER = /^(figma-raw\.json|evidence|other-plan-sources|other-plan-backup.*|prompts|clean|crawl|refs|shots-dark|shots-design|shots-md-.*\.md|pr-body-.*\.md|report\.(stale|recovered)\.md)$/;
@@ -1636,6 +1659,9 @@ export function finishRun(root, { run = spawnSync, env = process.env } = {}) {
   if (cleaned.kept) return { ok: true, text: `finish: nothing was deleted: ${cleaned.kept}.` };
   const lines = [`finish: deleted ${cleaned.removed} file(s) the run had left on disk.`];
   if (cleaned.unpublished) lines.push(`finish: warning: kept ${cleaned.unpublished} screenshot(s) in .claude/factory/shots that were never published. Publish them (node scripts/e2e-shots.mjs publish) and run finish again.`);
+  for (const { folder, reader, files } of cleaned.needed ?? []) {
+    lines.push(`finish: warning: kept ${files} image(s) in ${folder}: ${reader} reads that folder. They are not in git, so that file fails in CI and in a fresh clone: commit them, or remove what reads them.`);
+  }
   const factoryDir = join(root, FACTORY_DIR);
   if (existsSync(factoryDir)) {
     writeFileSync(join(factoryDir, 'finished.json'), `${JSON.stringify({ verified }, null, 2)}\n`);

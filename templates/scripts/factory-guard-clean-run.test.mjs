@@ -84,6 +84,17 @@ describe('cleanRunFiles', () => {
     assert.ok(!has('.claude/factory/shots/2'));
   });
 
+  it('keeps the images a tracked test reads by their folder, and names the test', () => {
+    const { root, has } = project();
+    mkdirSync(join(root, 'e2e'));
+    writeFileSync(join(root, 'e2e', 'match.spec.ts'), "const REFS = 'design/list';\n");
+    writeFileSync(join(root, 'notes.md'), 'design/empty\n');
+    execFileSync('git', ['add', 'e2e', 'notes.md'], { cwd: root });
+    assert.deepEqual(cleanRunFiles(root).needed, [{ folder: 'design/list', reader: 'e2e/match.spec.ts', files: 1 }]);
+    assert.ok(has('design/list/web-1440-dark.png'));
+    assert.ok(!has('design/empty'), 'a document that names a folder does not keep it');
+  });
+
   it('keeps everything while a bucket of the plan is pending', () => {
     const { root, has } = project({ second: 'pending' });
     assert.match(cleanRunFiles(root).kept, /still pending/);
