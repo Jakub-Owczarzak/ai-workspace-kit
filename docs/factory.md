@@ -220,6 +220,8 @@ bottom to top, with a normal push. The factory never force-pushes.
   `--yes` installs Playwright and Chromium, writes a config and a first test, and adds the `# e2e` command).
 - `native` (experimental): Maestro against a platform you supply and run (Expo, Android Studio, Xcode or a device). The recipe is
   written from the tool's documentation. **Not proven** on a device, and the factory never calls it verified.
+- Preflight notes phone testing the run cannot do: a plan that names Maestro while `tests.e2e` is not `native`, and a
+  `native` run with no `maestro`, or neither `adb` nor `xcrun`, on the PATH. It is a note and does not stop the run.
 - Screenshots go to a separate `factory-screenshots` branch, linked by commit SHA in the PR body. The PR says the
   images were published, not seen in a browser.
 

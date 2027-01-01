@@ -344,11 +344,16 @@ export function bucketNeeds(planText, id) {
     });
 }
 
-/** What pending buckets need and this machine does not have, so the owner hears it at the start. Names only, never values. */
-export function needsNotes(root, planText, buckets, { env = process.env, platform = process.platform } = {}) {
+/** Whether a program is on the PATH, found by its file: nothing is started. */
+function toolFinder(env, platform) {
   const extensions = platform === 'win32' ? ['.exe', '.cmd', '.bat', '.com'] : [''];
   const folders = String(env.PATH ?? env.Path ?? '').split(platform === 'win32' ? ';' : ':').filter(Boolean);
-  const hasTool = (tool) => folders.some((folder) => extensions.some((extension) => existsSync(join(folder, `${tool}${extension}`))));
+  return (tool) => folders.some((folder) => extensions.some((extension) => existsSync(join(folder, `${tool}${extension}`))));
+}
+
+/** What pending buckets need and this machine does not have, so the owner hears it at the start. Names only, never values. */
+export function needsNotes(root, planText, buckets, { env = process.env, platform = process.platform } = {}) {
+  const hasTool = toolFinder(env, platform);
   const hasKey = ({ key, file }) => {
     if (!file) return Boolean(env[key]);
     try {
@@ -764,11 +769,32 @@ export function e2eBucketNote(root, planText, buckets) {
   return { wanted, none };
 }
 
+/** Whether an Android SDK holds adb: Android Studio installs it without adding it to the PATH. */
+function sdkAdb(env) {
+  const sdks = [env.ANDROID_HOME, env.ANDROID_SDK_ROOT, env.LOCALAPPDATA && join(env.LOCALAPPDATA, 'Android', 'Sdk'), env.HOME && join(env.HOME, 'Library', 'Android', 'sdk'), env.HOME && join(env.HOME, 'Android', 'Sdk')];
+  return sdks.filter(Boolean).some((sdk) => ['adb', 'adb.exe'].some((name) => existsSync(join(sdk, 'platform-tools', name))));
+}
+
+/**
+ * Phone testing this run cannot do, said at the start and not when a command fails hours in. Notes only: a plan may name
+ * Maestro for a check the owner does by hand, and a project's own command may reach a phone in a way not seen here.
+ */
+function phoneNotes(result, planText, wanted, env) {
+  if (result.e2e !== 'native') {
+    const named = /\bmaestro\b/i.test(planText) && !/\bmaestro\b/i.test(result.e2eCommand ?? '');
+    return named ? [`PLAN.md names Maestro, but tests.e2e is ${result.e2e} and the e2e command does not run it: this run tests nothing on a phone. Set tests.e2e to native with a Maestro command, or check the phone yourself.`] : [];
+  }
+  if (!wanted.length) return [];
+  const has = toolFinder(env, process.platform);
+  const missing = [!has('maestro') && 'maestro', !has('adb') && !has('xcrun') && !sdkAdb(env) && 'adb (Android) or xcrun (iOS)'].filter(Boolean);
+  return missing.length ? [`tests.e2e is native, but this machine does not have: ${missing.join(', ')}. The run stops at the first phone test. Set it up before the run reaches that bucket.`] : [];
+}
+
 /**
  * What the e2e settings mean for this run. A bucket marked `E2E: yes` needs `tests.e2e` on and an e2e command in
  * AGENTS.md; otherwise it is a problem (tests.e2e on) or a note that nothing will run (tests.e2e off).
  */
-function checkE2e(root, result, complete) {
+function checkE2e(root, result, complete, env) {
   const { problems, notes } = result;
   let agentsText = '';
   try {
@@ -784,6 +810,7 @@ function checkE2e(root, result, complete) {
     // No plan: reported by the caller.
   }
   const { wanted, none } = e2eBucketNote(root, planText, result.buckets);
+  notes.push(...phoneNotes(result, planText, wanted, env));
   const names = wanted.map((bucket) => bucket.id).join(', ');
   const subject = `${wanted.length === 1 ? 'Bucket' : 'Buckets'} ${names} ${wanted.length === 1 ? 'is' : 'are'}`;
   if (result.e2e === 'off') {
@@ -1085,7 +1112,7 @@ export function preflight(root, { env = process.env, run, complete = (text) => t
     }
   }
 
-  checkE2e(root, result, complete);
+  checkE2e(root, result, complete, env);
   checkAgents(root, result);
   return finish();
 }
