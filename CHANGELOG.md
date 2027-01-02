@@ -3,6 +3,13 @@
 What changes for a user of the kit, per release. Numbers in brackets are pull requests. **Experimental** means
 it has run with stand-in workers or a few real runs only. Releases before 0.6.0 have no entry here.
 
+## Unreleased
+
+### Changed
+
+- The reviewer now treats a change that can lose or clear something the user saved (data, a key, a sign-in), or
+  report it saved when it was not, as blocking. As a `[bug]` it could be carried to a later bucket.
+
 ## 0.7.1 (2026-12-31)
 
 ### Upgrading
