@@ -135,7 +135,8 @@ Other findings (at most five, most useful first; then "and N more"). Start each 
 behaviour (a race, a missed case, a broken or unreliable test, an accessibility failure, an input the code does not
 handle and leaves undefined, such as a wrong type or an out-of-range number) or [nit] when it is style,
 naming or taste. Anything that makes the software do the wrong thing is a [bug], even when the checklist does not
-call it blocking. A problem in code this change did not touch is [pre-existing], whatever its kind: list it, but it
+call it blocking. One case is always a blocking finding, however rare the trigger: the change can lose, overwrite
+or clear something the user saved (their data, a key, a sign-in), or say it was saved when it was not. A problem in code this change did not touch is [pre-existing], whatever its kind: list it, but it
 is not this change's to fix and never counts as blocking.
 1. [bug|nit|pre-existing] <file:line>  <...>
 
