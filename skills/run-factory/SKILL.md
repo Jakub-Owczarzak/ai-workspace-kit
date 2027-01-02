@@ -141,7 +141,8 @@ The preflight lists the buckets still to build. For each one:
    `.claude/factory/evidence/<id>.md`. With `--e2e`, run it in the background and wait for it to end: the e2e command gets
    up to 120 minutes, longer than a foreground command of your own. It fits Playwright's browser workers to the free
    memory (2 to 8, divided between the projects on this machine that are running browser tests; `limits.e2eWorkers` of
-   `.claude/orchestrator.json` sets a number instead). Do not trust the builder's report and do not run those commands one by one yourself:
+   `.claude/orchestrator.json` sets a number instead). To run only some Playwright tests yourself, use
+   `node scripts/factory-guard.mjs e2e <playwright arguments>`, which has the same limit; `playwright test` directly has none. Do not trust the builder's report and do not run those commands one by one yourself:
    a result that is not in the evidence file was not verified. Run the commands on the bucket's "Verify by" line too, when it has one. A command
    that failed at the baseline and fails again is shown as "as before the run" and does not fail the verification. If it
    exits 1, give the real failing output to a new builder run (same handoff path) and verify again, at most 3 times per

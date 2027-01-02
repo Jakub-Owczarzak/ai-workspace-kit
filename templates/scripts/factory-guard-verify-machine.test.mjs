@@ -1,11 +1,11 @@
 // What verify makes of a check that never really ran: a command missing at the baseline, or a machine that ran out of
 // something. Run: node --test factory-guard-verify-machine.test.mjs
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, it } from 'node:test';
-import { failedAtBaseline, missingProgram, recordBaseline, verifyBucket } from './factory-guard.mjs';
+import { failedAtBaseline, missingProgram, recordBaseline, runPlaywright, verifyBucket } from './factory-guard.mjs';
 
 const folders = [];
 afterEach(() => {
@@ -98,8 +98,34 @@ describe('the browser workers of the e2e command', () => {
     assert.equal(ran(20, undefined, [2 ** 30]), 'npm run e2e -- --workers=8');
   });
 
-  it('fit the free memory, from 2 to 8', () => {
-    for (const [free, workers] of [[0.5, 2], [4.2, 3], [5.5, 4], [20, 8]]) {
+  it('cap a playwright run started by hand, keeping its arguments and a smaller number it asked for', () => {
+    const root = project('npm run e2e   # e2e');
+    mkdirSync(join(root, 'node_modules', '@playwright', 'test'), { recursive: true });
+    writeFileSync(join(root, 'node_modules', '@playwright', 'test', 'cli.js'), '');
+    const e2eRunsDir = join(root, 'runs');
+    const started = (args) => {
+      let seen;
+      const run = (command, argv) => {
+        seen = argv.slice(1);
+        return { status: 3 };
+      };
+      assert.equal(runPlaywright(root, args, { run, freeBytes: 9 * 2 ** 30, e2eRunsDir }), 3);
+      return seen;
+    };
+    assert.deepEqual(started(['a.spec.ts', '--last-failed']), ['test', 'a.spec.ts', '--last-failed', '--workers=6']);
+    for (const asked of [['--workers=8'], ['--workers', '8'], ['-j', '8'], ['-j8']]) assert.deepEqual(started(asked), ['test', '--workers=6']);
+    assert.deepEqual(started(['--workers=2']), ['test', '--workers=2']);
+    assert.deepEqual(readdirSync(e2eRunsDir), []);
+  });
+
+  it('are not started in a project without Playwright', () => {
+    const root = project('maestro test   # e2e');
+    const run = () => assert.fail('nothing to start');
+    assert.equal(runPlaywright(root, [], { run, e2eRunsDir: join(root, 'runs') }), 1);
+  });
+
+  it('fit the free memory, from 2 to 8, keeping 3 GB for the rest of the machine', () => {
+    for (const [free, workers] of [[0.5, 2], [5.5, 2], [7, 4], [9, 6], [20, 8]]) {
       assert.equal(ran(free), `npm run e2e -- --workers=${workers}`);
     }
   });
