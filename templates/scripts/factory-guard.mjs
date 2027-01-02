@@ -26,6 +26,8 @@
 //                                                         and entry set for this one commit only (- reads the message on
 //                                                         standard input). For a manager that cannot export variables
 //                                                         and must not repeat one entry: the hook turns a repeat down
+//   node scripts/factory-guard.mjs e2e [playwright arguments]     `playwright test` with the browser workers limited as in
+//                                                         verify --e2e, for one spec file or --last-failed
 //   node scripts/factory-guard.mjs verify --bucket <id> [--e2e]   Run the project's checks (and the e2e command with --e2e) and
 //                                                         the handoff check, ONE simple command for a manager that must not
 //                                                         write compound shell: prints each exit code, keeps the evidence in
@@ -1765,9 +1767,40 @@ function e2eWorkerCap(root, freeBytes, others = 0) {
   return Math.max(2, Math.floor(workersForMemory(freeBytes) / (others + 1)));
 }
 
-/** One browser worker for each free gigabyte, less one kept for the build and the test server: from 2 to 8. */
+/**
+ * One browser worker for each free gigabyte, less three kept for the build, the test server and what starts after the
+ * count is taken (Playwright cannot lower it during a run): from 2 to 8.
+ */
 export function workersForMemory(freeBytes) {
-  return Math.min(8, Math.max(2, Math.floor(freeBytes / 2 ** 30) - 1));
+  return Math.min(8, Math.max(2, Math.floor(freeBytes / 2 ** 30) - 3));
+}
+
+/**
+ * `playwright test` for a run by hand (one spec file, --last-failed): the same cap as `verify --e2e`, counted with the other
+ * runs. A smaller --workers of the caller is kept, a larger one is lowered. Returns the exit code.
+ */
+export function runPlaywright(root, args, { run = spawnSync, freeBytes = freemem(), e2eRunsDir = join(tmpdir(), 'ai-workspace-kit-e2e') } = {}) {
+  const cli = join(root, 'node_modules', '@playwright', 'test', 'cli.js');
+  if (!existsSync(cli)) {
+    console.error('Playwright is not installed in this project (node_modules/@playwright/test), so nothing was run.');
+    return 1;
+  }
+  const rest = [];
+  let asked;
+  for (let index = 0; index < args.length; index += 1) {
+    const joined = args[index].match(/^(?:--workers=|-j=?)(.+)$/);
+    if (joined) asked = joined[1];
+    else if (args[index] === '--workers' || args[index] === '-j') asked = args[(index += 1)];
+    else rest.push(args[index]);
+  }
+  const shared = joinE2eRuns(e2eRunsDir);
+  try {
+    const cap = e2eWorkerCap(root, freeBytes, shared.others);
+    const workers = Number(asked) > 0 ? Math.min(Number(asked), cap) : cap;
+    return run(process.execPath, [cli, 'test', ...rest, `--workers=${workers}`], { cwd: root, stdio: 'inherit' }).status ?? 1;
+  } finally {
+    shared.leave();
+  }
 }
 
 /**
@@ -2128,6 +2161,8 @@ export async function planCompleter(root) {
 }
 
 async function main(argv) {
+  // Everything after `e2e` is Playwright's own, so it is not parsed as options of this script.
+  if (argv[0] === 'e2e') return runPlaywright(canonicalRoot(process.cwd()), argv.slice(1));
   const options = parseArguments(argv);
   options.root = canonicalRoot(options.root);
   switch (options.command) {

@@ -9,6 +9,9 @@ it has run with stand-in workers or a few real runs only. Releases before 0.6.0 
 
 - Two runs testing in a browser on one machine share the workers. Before, each fitted them to the free memory on its own,
   so together they started up to sixteen browsers. [#135]
+- Browser tests an agent starts by hand are limited too, with `factory-guard.mjs e2e`. The limit applied only to
+  `verify --e2e`, so `playwright test` run directly started as many browsers as its own settings said.
+- The browser limit keeps 3 GB of free memory aside instead of 1, for what starts after the tests do.
 
 ## 0.7.1 (2026-12-31)
 
